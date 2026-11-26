@@ -567,7 +567,7 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
                   {omrReady('homr') ? 'homr：扫描 / 照片更稳，可读歌词与和弦' : 'homr · 未安装（scripts/setup-omr-homr.sh）'}
                 </option>
                 <option value="audiveris" disabled={!omrReady('audiveris')}>
-                  {omrReady('audiveris') ? 'Audiveris：干净矢量谱，可尝试读歌词' : 'Audiveris · 未安装（scripts/setup-omr.sh）'}
+                  {omrReady('audiveris') ? 'Audiveris · 矢量乐队谱，按印刷谱表名和鼓件归轨' : 'Audiveris · 未安装（scripts/setup-omr.sh）'}
                 </option>
               </select>
             </label>

@@ -38,6 +38,10 @@ function bankFor(part: ScorePart): string {
     if (part.instrument.toLowerCase().includes('voice') || part.instrument.toLowerCase().includes('choir'))
       return 'choir_aahs';
   }
+  if (part.program === 4) return 'electric_piano_1';
+  if (part.program === 27) return 'electric_guitar_clean';
+  if (part.program === 33) return 'electric_bass_finger';
+  if (part.program === 98) return 'fx_3_crystal';
   if (part.program >= 52 && part.program <= 54) return 'choir_aahs';
   if (part.program >= 40 && part.program <= 41) return 'violin';
   if (part.program >= 42 && part.program <= 43) return 'cello';
@@ -189,11 +193,14 @@ function percussion(
   gain.connect(destination);
   const low = midi <= 36;
   const snare = [37, 38, 39, 40].includes(midi);
-  if (low) {
+  const toms = [41, 43, 45, 47, 48, 50];
+  const tom = toms.indexOf(midi);
+  if (low || tom >= 0) {
     const osc = context.createOscillator();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(135, time);
-    osc.frequency.exponentialRampToValueAtTime(45, time + 0.16);
+    const fundamental = tom < 0 ? 45 : 78 * 2 ** (tom / 6);
+    osc.frequency.setValueAtTime(tom < 0 ? 135 : fundamental * 1.55, time);
+    osc.frequency.exponentialRampToValueAtTime(fundamental, time + 0.16);
     gain.gain.setValueAtTime(Math.max(0.001, volume * 0.9), time);
     gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.22);
     osc.connect(gain);
@@ -214,7 +221,8 @@ function percussion(
     gain.disconnect();
     filter.disconnect();
   };
-  const duration = snare ? 0.16 : midi === 46 ? 0.24 : 0.065;
+  const cymbal = [49, 51, 52, 53, 55, 57, 59].includes(midi);
+  const duration = snare ? 0.16 : cymbal ? 0.65 : midi === 46 ? 0.24 : 0.065;
   gain.gain.setValueAtTime(Math.max(0.001, volume * (snare ? 0.5 : 0.24)), time);
   gain.gain.exponentialRampToValueAtTime(0.0001, time + duration);
   source.start(time);

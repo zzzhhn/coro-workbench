@@ -1474,6 +1474,11 @@ export function fromMusicXml(xml: string): ScoreProject {
     ),
   );
   const partDefinitions = allNamed(kids(named(children, 'part-list')), 'score-part');
+  const instrumentById = new Map(partDefinitions.flatMap(definition =>
+    allNamed(kids(definition), 'midi-instrument').map(instrument => [attrs(instrument)['@_id'], instrument] as const),
+  ));
+  const audiveris = allNamed(kids(named(kids(named(children, 'identification')), 'encoding')), 'software')
+    .some(node => /Audiveris/i.test(textOf(node)));
   const warnings = new Set<string>();
   let tempoFound = false;
   let meterFound = false;
@@ -1486,8 +1491,13 @@ export function fromMusicXml(xml: string): ScoreProject {
     const originalId = attrs(partNode)['@_id'];
     const definition = partDefinitions.find((item) => attrs(item)['@_id'] === originalId);
     const midiInstrument = named(kids(definition), 'midi-instrument');
-    const channel = childNumber(midiInstrument, 'midi-channel', partIndex + 1);
-    const percussion = channel === 10 || Boolean(named(kids(midiInstrument), 'midi-unpitched'));
+    const channel = childNumber(midiInstrument, 'midi-channel', 0);
+    const kit = allNamed(kids(definition), 'midi-instrument').some(item => named(kids(item), 'midi-unpitched'));
+    // Audiveris also numbers pitched staves sequentially through channel 10.
+    const pitchedStaffOnDrumChannel = audiveris && channel === 10 && !kit &&
+      allNamed(kids(partNode), 'measure').some(measure =>
+        allNamed(kids(measure), 'note').some(note => named(kids(note), 'pitch')));
+    const percussion = kit || (channel === 10 && !pitchedStaffOnDrumChannel);
     const part: ScorePart = {
       id: newId('part'),
       name: childText(definition, 'part-name') || `声部 ${partIndex + 1}`,
@@ -1668,10 +1678,7 @@ export function fromMusicXml(xml: string): ScoreProject {
               transpose;
           } else if (unpitched) {
             const instrumentId = attrs(named(kids(node), 'instrument'))['@_id'];
-            const drumDefinition =
-              allNamed(kids(definition), 'midi-instrument').find(
-                (item) => attrs(item)['@_id'] === instrumentId,
-              ) ?? midiInstrument;
+            const drumDefinition = instrumentById.get(instrumentId) ?? midiInstrument;
             midi = childNumber(drumDefinition, 'midi-unpitched', 39) - 1;
           }
           const voice = childText(node, 'voice') || '1';

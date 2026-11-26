@@ -1510,3 +1510,29 @@ Ranked by the research report (`evidence/research-20261109/REPORT.md`, private):
 - Confidence-driven local review with undo.
 - MuScriptor real-mix recognition experiment. Its weights are CC BY-NC, so it
   is research only.
+
+### 印刷乐队谱的乐器归轨与回放
+
+在「导入乐谱 → 识谱引擎」选 Audiveris 可以处理带文本层的矢量乐队谱。鼓组与有音高乐器可在同一份 MusicXML 中共存。阿卡贝拉谱继承的源录音信息只描述输入；编配版本由编配设置与实际声部决定。
+
+```mermaid
+flowchart TD
+    PDF[矢量 PDF] --> RAW[Audiveris 原始识谱与分页谱表几何]
+    PDF --> LABEL[读取谱表左侧的印刷乐器名]
+    RAW --> MATCH[逐系统对应乐器名与物理谱表]
+    LABEL --> MATCH
+    MATCH --> BOOK[在工程副本中重建声部并导出 MusicXML]
+    RAW --> CHECK{逐小节核对原有音符的音高、起拍、时值}
+    BOOK --> CHECK
+    CHECK -->|一致| KIT[核对 GM 鼓件编号及已有鼓事件]
+    CHECK -->|不一致或缺少证据| ORIGINAL[保留原始转写]
+    PDF --> CROSS[鼓谱上方叉形音头的印刷坐标]
+    CROSS --> KIT
+    KIT -->|同一谱行与唯一识谱拍位| HAT[补记推断的闭镲起音]
+    KIT -->|其余| SCORE[导入总谱]
+    HAT --> SCORE
+    ORIGINAL --> SCORE
+    SCORE --> PLAY[按乐器音色播放，鼓组走鼓件渲染]
+```
+
+同一系统出现多个同名乐器时，轨道序号表示可见谱表从上到下的顺序。跨系统隐藏谱表时，演奏者身份仍需复核。叉形音头用作闭镲的依据限于五线鼓谱的常用位置；开闭镲、同形吊镲、非标准鼓谱和引擎漏掉的整行需要对原谱校订。原始导出、归轨副本及匹配统计保存在本地任务目录。拍号与小节线仍来自识谱引擎。

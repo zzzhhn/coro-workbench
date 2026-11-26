@@ -1,11 +1,14 @@
 export const playbackInstruments = [
   { program: 0, label: '钢琴', bank: 'acoustic_grand_piano' },
+  { program: 4, label: '电钢琴', bank: 'electric_piano_1' },
   { program: 11, label: '颤音琴', bank: 'vibraphone' },
   { program: 12, label: '马林巴', bank: 'marimba' },
   { program: 14, label: '管钟', bank: 'tubular_bells' },
   { program: 19, label: '管风琴', bank: 'church_organ' },
   { program: 24, label: '尼龙吉他', bank: 'acoustic_guitar_nylon' },
+  { program: 27, label: '清音电吉他', bank: 'electric_guitar_clean' },
   { program: 32, label: '原声贝斯', bank: 'acoustic_bass' },
+  { program: 33, label: '指弹电贝斯', bank: 'electric_bass_finger' },
   { program: 40, label: '小提琴', bank: 'violin' },
   { program: 42, label: '大提琴', bank: 'cello' },
   { program: 47, label: '定音鼓', bank: 'timpani' },
@@ -21,4 +24,5 @@ export const playbackInstruments = [
   { program: 73, label: '长笛', bank: 'flute' },
   { program: 81, label: '合成器主音', bank: 'lead_2_sawtooth' },
   { program: 89, label: '合成器铺底', bank: 'pad_2_warm' },
+  { program: 98, label: '水晶合成器', bank: 'fx_3_crystal' },
 ] as const;
