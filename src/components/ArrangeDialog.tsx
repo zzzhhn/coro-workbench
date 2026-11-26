@@ -222,8 +222,8 @@ export default function ArrangeDialog({
           {options.engine === 'groove' && (
             <div className="chant-sources">
               <label className="chant-source">
-                <input type="checkbox" checked={options.groovePhrasing === 'responsive'}
-                  onChange={event => setOptions({ ...options, groovePhrasing: event.target.checked ? 'responsive' : undefined })} />
+                <input type="checkbox" checked={!!options.groovePhrasing}
+                  onChange={event => setOptions({ ...options, groovePhrasing: event.target.checked ? 'pulse' : undefined })} />
                 女高与低音随乐句变化
               </label>
               <label className="chant-bass">低音取自

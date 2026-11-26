@@ -1,3 +1,4 @@
+import { metronomeGrid } from './audio';
 import { frozenFormPlan } from './auditionPlan';
 import { validWrittenSections } from './arrangementEngines';
 import { inferChords, inspectArrangement, recommendLeadPart } from './arrange';
@@ -183,6 +184,31 @@ function clash(a: number, b: number) {
   return 0;
 }
 
+/** A harmony vowel can enter on the shared pulse even when the lead
+ * anticipates it. Preserve written chord accents and the space for a reply. */
+function pulseEntry(task: Task, slot: Span, pulse: number, midi: number, lead: Pitched[], bass: Pitched[],
+                    previous: NoteEvent | undefined): Task {
+  const before = Math.floor(task.start / pulse) * pulse;
+  const candidates = [slot.start, before, before + pulse]
+    .filter(t => t >= slot.start - EPS && Math.abs(t - task.start) <= pulse / 2 + EPS &&
+      task.end - t >= Math.min(pulse, task.end - task.start) - EPS);
+  const answering = !lead.some(n => overlap(n, task) > EPS);
+  const safe = candidates.filter(t => {
+    if (t >= task.start) return true;
+    const extra = { start: t, end: task.start };
+    return !lead.some(n => overlap(n, extra) > EPS && (answering || clash(midi, n.midi) >= 34)) &&
+      !bass.some(n => overlap(n, extra) > EPS && clash(midi, n.midi) >= 34);
+  });
+  // A common tone may continue over the barline. Otherwise enter after the
+  // solo consonant when two equally close pulses would both work.
+  const common = previous?.midi === midi ? endOf(previous) : -Infinity;
+  const rank = (t: number) => Math.abs(t - task.start) / pulse
+    - (Math.abs(t - common) < EPS ? .51 : 0)
+    + (t < task.start && lead.some(n => Math.abs(n.start - t) < EPS) ? .1 : 0);
+  safe.sort((a, b) => rank(a) - rank(b));
+  return safe.length ? { ...task, start: safe[0] } : task;
+}
+
 function chooseVoicing(chord: ChordEvent, tasks: (Task | null)[], lead: Pitched[], bass: Pitched[],
                        motif: Pitched[], previous: number[], style: ArrangementOptions['style']) {
   const classes = [...new Set(chord.pitches.map(pc))];
@@ -249,6 +275,146 @@ function connect(notes: NoteEvent[], voice: Voice, source: ScoreProject, bar: nu
   return planVocalBreaths(notes, source.tempo, bar, seconds, () => `groove-${voice.id}-breath-${++count}`, .2).notes;
 }
 
+/** Keep the opening gesture. Let a breath in the lead invite an answering
+ * line, choosing its pitches together so the last chord has a destination. */
+function shapeSopranoPhrase(project: ScoreProject, span: Span, lead: Pitched[], pulse: number, maxSeconds: number,
+                            extend = false) {
+  const [, soprano, alto, tenor, bass] = project.parts;
+  const original = asPitched(soprano.notes).filter(n => overlap(n, span) > EPS);
+  if (original.length < 3 || original.some(n => n.start < span.start - EPS || endOf(n) > span.end + EPS ||
+    n.id.startsWith('groove-s-cue-'))) return;
+  const length = span.end - span.start;
+  const sung = mono(lead.filter(n => overlap(n, span) > EPS), false);
+  const breaths = sung.slice(1).map((n, i) => ({ start: endOf(sung[i]), end: n.start }))
+    .filter(g => g.end - g.start >= pulse / 2 && g.start >= original[1].start + pulse &&
+      g.start <= span.start + length * .65);
+  const pivot = span.start + length / 2;
+  const breath = breaths.sort((a,b) => Math.abs(a.end - pivot) - Math.abs(b.end - pivot))[0];
+  if (!breath) return;
+  const onPulse = Math.ceil((breath.start - EPS) / pulse) * pulse;
+  const existingEntry = original.find(n => n.start >= breath.start - EPS && n.start < breath.end - EPS);
+  const entry = existingEntry?.start ?? (onPulse < breath.end - EPS ? onPulse : breath.start);
+  const opening = original.filter(n => n.start < entry - EPS);
+  const last = opening.at(-1)!;
+  const end = span.end - pulse / 2;
+  const changes = project.chords.map((chord, i) => ({
+    chord, start: Math.max(entry, chord.start), end: Math.min(end, chord.start + chord.duration,
+      project.chords[i + 1]?.start ?? end),
+  })).filter(c => c.end > c.start + EPS);
+  if (changes.length < 2 || changes.some((c,i) => c.end - c.start < pulse / 2 - EPS ||
+    Math.abs(c.start - (i ? changes[i-1].end : entry)) > EPS) || Math.abs(changes.at(-1)!.end - end) > EPS) return;
+
+  const backing = [alto, tenor, bass].flatMap(p => asPitched(p.notes));
+  // If the lead climbs through this phrase, let the answer approach from
+  // below. Keep the selected pilot's contour reproducible.
+  const rising = extend && sung.at(-1)!.midi - sung[0].midi >= 3;
+  const crest = rising ? Math.max(UPPER[0].range[0], last.midi - 2) : Math.min(UPPER[0].range[1], last.midi + 2);
+  const landing = rising ? Math.min(UPPER[0].range[1], Math.max(original[0].midi, crest + 3))
+    : Math.max(UPPER[0].range[0], Math.min(original[0].midi, crest - 3));
+  const prefix = extend ? `groove-s-answer-at-${span.start}-` : 'groove-s-answer-';
+  let paths = [{ pitch: last.midi, cost: 0, line: [] as number[] }];
+  for (const [i, c] of changes.entries()) {
+    const final = i === changes.length - 1;
+    const rootName = c.chord.symbol.match(/^([A-G][b#]?)/)?.[1];
+    const target = crest + (landing - crest) * (c.start - entry) / (changes.at(-1)!.start - entry);
+    const pitches = pitchesIn(c.chord.pitches.map(pc), UPPER[0].range);
+    const others = backing.filter(n => overlap(n, c) > EPS);
+    const singers = sung.filter(n => overlap(n, c) > EPS);
+    paths = pitches.filter(m => others.every(n => m >= n.midi)).map(m => {
+      const tension = [...singers, ...others].reduce((sum,n) => sum + clash(m,n.midi) * overlap(n,c), 0);
+      const interval = rootName ? pc(m - pitchNameClass(rootName)) : 0;
+      const local = Math.abs(m - target) + tension + (final && ![0,3,4,7].includes(interval) ? 6 : 0);
+      const options = paths.map(p => {
+        const step = Math.abs(m - p.pitch);
+        return { pitch: m, line: [...p.line,m], cost: p.cost + local + step * .36 + Math.max(0,step - 5) * 2 };
+      });
+      return options.sort((a,b) => a.cost - b.cost)[0];
+    });
+    if (!paths.length) return;
+  }
+  const pitches = paths.sort((a,b) => a.cost - b.cost)[0].line;
+  const answer: NoteEvent[] = [];
+  for (const [i,c] of changes.entries()) {
+    const previous = answer.at(-1);
+    if (previous && previous.midi === pitches[i]) previous.duration = c.end - previous.start;
+    else answer.push({ ...last, id: prefix + i, midi: pitches[i], start: c.start, duration: c.end - c.start,
+      lyric: i === 0 ? 'oo' : undefined, velocity: last.velocity * (1 - .1 * i / (changes.length - 1)) });
+  }
+  const keep = soprano.notes.filter(n => n.start < entry - EPS || n.start >= span.end - EPS)
+    .map(n => n.start < entry && endOf(n) > entry ? { ...n, duration: entry - n.start } : n);
+  const joined = [...keep, ...answer].sort((a,b) => a.start - b.start);
+  // Include neighbouring bars in the breath check, but only replace events
+  // inside the requested phrase. A boundary conflict keeps the previous take.
+  let cut = 0;
+  const breathed = planVocalBreaths(joined, project.tempo, beatsPerBar(project), maxSeconds,
+    () => prefix + 'breath-' + ++cut, .2).notes;
+  const outside = (ns: NoteEvent[]) => ns.filter(n => overlap(n, span) < EPS);
+  if (JSON.stringify(outside(breathed)) !== JSON.stringify(outside(soprano.notes))) return;
+  soprano.notes = breathed;
+  return true;
+}
+
+/** Leave a beat to breathe before a new downbeat pitch when a vowel
+ * already carried into and through the entire preceding bar. */
+function releaseCarriedAnswers(notes: NoteEvent[], span: Span, bar: number, pulse: number) {
+  for (const [i,n] of notes.entries()) {
+    const next = notes[i+1];
+    if (!next || !n.id.startsWith('groove-s-answer-') || n.start < span.start || next.start >= span.end ||
+      next.midi === n.midi || n.duration <= bar + EPS || Math.abs(endOf(n) - next.start) > EPS ||
+      Math.abs(next.start - Math.round(next.start / bar) * bar) > EPS) continue;
+    n.duration -= pulse;
+  }
+}
+
+function extendSopranoPhrases(project: ScoreProject, sections: ArrangementSectionPlan[], selected: Span | undefined,
+                              lead: Pitched[], bar: number, pulse: number, maxSeconds: number) {
+  // Prefer a barline with audible space between lead lines. Skip silence,
+  // instrumental cues and unsupported spans instead of forcing a reply.
+  const sung = mono(lead, false);
+  const reserved: Span[] = selected ? [selected] : [];
+  if (selected && sung.filter(n => overlap(n, selected) > EPS).length >= 3) {
+    // An exact return of the lead phrase is stronger phrasing evidence than
+    // a nearby breath. Revoice it against the harmony of this occurrence.
+    const signature = (span: Span) => JSON.stringify(sung.filter(n => overlap(n, span) > EPS)
+      .map(n => [n.start - span.start, n.duration, n.midi]));
+    const reference = signature(selected);
+    for (const section of sections) {
+      if (section.kind === 'intro' || section.kind === 'outro') continue;
+      const limit = (section.startBar - 1 + section.bars) * bar;
+      for (let start = (section.startBar - 1) * bar; start + selected.end - selected.start <= limit + EPS; start += bar) {
+        const span = { start, end: start + (selected.end - selected.start) };
+        if (reserved.some(r => span.start < r.end && span.end > r.start) || signature(span) !== reference) continue;
+        if (shapeSopranoPhrase(project, span, sung, pulse, maxSeconds, true)) {
+          releaseCarriedAnswers(project.parts[1].notes, span, bar, pulse);
+          reserved.push(span);
+        }
+      }
+    }
+    reserved.sort((a,b) => a.start - b.start);
+  }
+  const boundaryGap = (beat: number) => {
+    const index = sung.findIndex(n => n.start >= beat);
+    const before = sung[index - 1], after = sung[index];
+    return before && after && endOf(before) <= beat + EPS ? Math.min(bar, after.start - endOf(before)) : 0;
+  };
+  for (const section of sections) {
+    if (section.kind === 'intro' || section.kind === 'outro') continue;
+    const sectionEnd = (section.startBar - 1 + section.bars) * bar;
+    for (let start = (section.startBar - 1) * bar; start < sectionEnd - EPS;) {
+      const next = reserved.find(r => r.end > start + EPS);
+      if (next && start >= next.start) { start = next.end; continue; }
+      const limit = Math.min(sectionEnd, next?.start ?? sectionEnd);
+      const ends = [2,3,4].map(bars => start + bars * bar).filter(end => end <= limit + EPS)
+        .map(end => ({ end, gap: boundaryGap(end) }))
+        .filter(c => c.gap >= pulse / 2 || Math.abs(c.end - limit) < EPS)
+        .sort((a,b) => b.gap - a.gap || b.end - a.end);
+      const chosen = ends.find(({end}) => shapeSopranoPhrase(project, { start, end }, sung, pulse, maxSeconds, true));
+      if (chosen) releaseCarriedAnswers(project.parts[1].notes, { start, end: chosen.end }, bar, pulse);
+      start = chosen?.end ?? start + bar;
+    }
+  }
+}
+
 export function arrangeGroove(source: ScoreProject, options: ArrangementOptions): ScoreProject {
   const errors = validateProject(source);
   if (errors.length) throw new Error(errors.join('；'));
@@ -285,7 +451,8 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
     chord, start: chord.start,
     end: Math.min(chord.start + chord.duration, project.chords[i + 1]?.start ?? total, total),
   })).filter(slot => slot.end > slot.start + EPS);
-  const levels = options.groovePhrasing === 'responsive' ? phraseLift(leadNotes, sections, source.measures, bar) : undefined;
+  const pulse = metronomeGrid(source).step;
+  const levels = options.groovePhrasing ? phraseLift(leadNotes, sections, source.measures, bar) : undefined;
   // One written chord can sustain through a phrase or section boundary.
   // Reconsider assignments at a barline; common tones still connect below.
   const slots = levels ? chordSpans.flatMap(slot => {
@@ -322,6 +489,9 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
     const next = chooseVoicing(slot.chord, tasks, leadHere, bassHere, motif, voicing, options.style);
     if (!next) continue;
     voicing = next;
+    if (options.groovePhrasing === 'pulse' && tasks[0] && leadHere.length && section.kind !== 'intro' && !motif.length) {
+      tasks[0] = pulseEntry(tasks[0], slot, pulse, voicing[0], leadHere, bassHere, drafts[0].at(-1));
+    }
     for (const [vi, task] of tasks.entries()) {
       if (!task) continue;
       const notes = drafts[vi];
@@ -346,6 +516,16 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
     program: 52, clef: leadPart.clef === 'percussion' ? 'treble' : leadPart.clef, notes: leadNotes, volume: .92, pan: 0,
     muted: false, solo: false, range: [leadNotes.reduce((a, n) => Math.min(a, n.midi), 127), leadNotes.reduce((a, n) => Math.max(a, n.midi), 0)],
   }, ...UPPER.map((voice, i) => voicedPart(voice, connect(drafts[i], voice, source, bar, phraseSeconds))), voicedPart(BASS, connect(bass, BASS, source, bar, phraseSeconds))];
+  const phrase = options.sopranoPhrase;
+  let selectedSpan: Span | undefined;
+  if (options.groovePhrasing === 'pulse' && phrase && phrase.first >= 1 && phrase.last <= project.measures) {
+    selectedSpan = { start: (phrase.first - 1) * bar, end: phrase.last * bar };
+    shapeSopranoPhrase(project, selectedSpan, leadNotes, pulse, phraseSeconds);
+  }
+  if (options.groovePhrasing === 'pulse' && options.sopranoDevelopment === 'whole-song') {
+    if (selectedSpan) releaseCarriedAnswers(project.parts[1].notes, selectedSpan, bar, pulse);
+    extendSopranoPhrases(project, sections, selectedSpan, leadNotes, bar, pulse, phraseSeconds);
+  }
   project.id = newId('arrangement');
   project.title = `${source.title.replace(/ · Solo\+SATB$/, '')} · Solo+SATB`;
   project.key = transposeKey(source.key, transpose);

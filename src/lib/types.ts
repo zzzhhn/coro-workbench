@@ -181,7 +181,11 @@ export interface ArrangementPlan {
 
 export interface ArrangementOptions {
   /** Opt into phrase-responsive Soprano and Bass writing on the groove engine. */
-  groovePhrasing?: 'responsive';
+  groovePhrasing?: 'responsive' | 'pulse';
+  /** Revoice one selected soprano phrase of the pulse arrangement. */
+  sopranoPhrase?: MeasureLock;
+  /** Extend the selected soprano writing to phrases separated by lead breaths. */
+  sopranoDevelopment?: 'whole-song';
   /** Frozen creative input for a reproducible groove or lyrical pilot. */
   formPlan?: { model: string; inputSHA256: string; sections: ArrangementSectionPlan[] };
   /** Zero (or omitted) uses the original voicing. */
