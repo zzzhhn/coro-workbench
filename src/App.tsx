@@ -1664,18 +1664,15 @@ export default function App() {
             </button>
           </div>
           <div className="document-tools">
-            <span
-              className={`source-badge ${project.source.kind === 'audio' || project.source.kind === 'omr' ? 'needs-review' : ''}`}
-            >
-              {project.source.kind === 'demo'
-                ? '原创示例'
-                : project.source.kind === 'audio'
-                  ? '机器转谱 · 待校对'
-                  : project.source.kind === 'omr'
-                    ? '光学识谱 · 待校对'
-                    : project.source.kind === 'manual'
-                      ? '手写乐谱'
-                      : '导入乐谱'}
+            <span className={`source-badge ${!project.arrangement && ['audio', 'omr'].includes(project.source.kind) ? 'needs-review' : ''}`}>
+              {project.arrangement ? '阿卡贝拉编配稿' : ({
+                demo: '原创示例',
+                audio: '机器转谱 · 待校对',
+                omr: '光学识谱 · 待校对',
+                manual: '手写乐谱',
+                midi: '导入乐谱',
+                musicxml: '导入乐谱',
+              } as const)[project.source.kind]}
             </span>
             <button
               className="arrange-cta"

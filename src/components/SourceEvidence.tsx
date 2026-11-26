@@ -190,7 +190,7 @@ export default function SourceEvidence({
           onClick={() => setExpanded((value) => !value)}
         >
           {pages.length ? <FileText size={16} /> : <Info size={16} />}
-          <span>{pages.length ? `原谱对照 · ${pages.length} 页` : '转写修正提案'}</span>
+          <span>{pages.length ? `原谱对照 · ${pages.length} 页` : project.arrangement ? '原曲转写修正提案' : '转写修正提案'}</span>
           {analysis?.uncertaintyIntervals?.length ? (
             <b className="uncertainty-count">{analysis.uncertaintyIntervals.length} 段待定</b>
           ) : null}

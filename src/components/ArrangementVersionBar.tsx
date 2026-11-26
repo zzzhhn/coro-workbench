@@ -43,7 +43,7 @@ export default function ArrangementVersionBar({
     <section className="arrangement-version-bar" aria-label="编配版本与试听">
       <div className="arrangement-version-info">
         <div className="arrangement-version-heading">
-          <strong>{isLatest ? '当前版' : '上一版'} <span>V{revision}</span></strong>
+          <strong>{isLatest ? '当前编配' : '上一版编配'} <span>V{revision}</span></strong>
           <span className="arrangement-method">{arrangementMethods[options.engine ?? 'v2']}{groove && options.groovePhrasing && ' · 随乐句变化'}{groove && options.sopranoEnsemble === 'choir' && ' · 女高随合唱入拍'}{sourceChant && !!options.variant && ` · 变体 ${options.variant}`}</span>
         </div>
         <dl className="arrangement-version-sources">
