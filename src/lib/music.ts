@@ -491,6 +491,7 @@ export function validateProject(project: ScoreProject): string[] {
       (options.engine !== undefined && !Object.hasOwn(arrangementMethods, options.engine)) ||
       (options.groovePhrasing !== undefined && options.groovePhrasing !== 'responsive' && options.groovePhrasing !== 'pulse') ||
       (options.sopranoDevelopment !== undefined && options.sopranoDevelopment !== 'whole-song') ||
+      (options.sopranoEnsemble !== undefined && options.sopranoEnsemble !== 'choir') ||
       (options.sopranoPhrase !== undefined && (!options.sopranoPhrase || !Number.isSafeInteger(options.sopranoPhrase.first) ||
         !Number.isSafeInteger(options.sopranoPhrase.last) || options.sopranoPhrase.first < 1 ||
         options.sopranoPhrase.last < options.sopranoPhrase.first)) ||

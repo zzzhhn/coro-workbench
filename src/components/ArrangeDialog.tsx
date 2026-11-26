@@ -226,6 +226,11 @@ export default function ArrangeDialog({
                   onChange={event => setOptions({ ...options, groovePhrasing: event.target.checked ? 'pulse' : undefined })} />
                 女高与低音随乐句变化
               </label>
+              <label className="chant-source">
+                <input type="checkbox" checked={options.sopranoEnsemble === 'choir'}
+                  onChange={event => setOptions({ ...options, sopranoEnsemble: event.target.checked ? 'choir' : undefined })} />
+                女高随合唱入拍
+              </label>
               <label className="chant-bass">低音取自
                 <select value={options.bassPartId ?? ''} onChange={event => setOptions({ ...options, bassPartId: event.target.value || undefined })}>
                   <option value="">自动匹配低音声部</option>

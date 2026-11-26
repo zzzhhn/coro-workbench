@@ -1,6 +1,7 @@
 import { metronomeGrid } from './audio';
 import { frozenFormPlan } from './auditionPlan';
 import { validWrittenSections } from './arrangementEngines';
+import { ensembleSoprano } from './ensembleSoprano';
 import { inferChords, inspectArrangement, recommendLeadPart } from './arrange';
 import { beatsPerBar, newId, transposeChordSymbol, transposeKey, validateProject } from './music';
 import type { ArrangementOptions, ArrangementSectionPlan, ChordEvent, NoteEvent, ScorePart, ScoreProject } from './types';
@@ -536,6 +537,7 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
     revision: 1,
     report: { warnings: [], changes: [], ranges: [] },
   };
+  if (options.sopranoEnsemble === 'choir') project.parts[1].notes = ensembleSoprano(project).parts[1].notes;
   const report = inspectArrangement(project);
   if (!sourceBass.length) report.warnings.push('没有可用的独立低音轨，Bass 由可用和弦的根音或转位低音支撑。');
   if (!writtenChords.length) report.warnings.push('源谱没有可用的和弦标记，伴唱使用推断和弦，请对照原曲。');

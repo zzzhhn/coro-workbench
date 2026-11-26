@@ -186,6 +186,8 @@ export interface ArrangementOptions {
   sopranoPhrase?: MeasureLock;
   /** Extend the selected soprano writing to phrases separated by lead breaths. */
   sopranoDevelopment?: 'whole-song';
+  /** Groove engine: move Soprano entries and releases onto nearby choir entries. */
+  sopranoEnsemble?: 'choir';
   /** Frozen creative input for a reproducible groove or lyrical pilot. */
   formPlan?: { model: string; inputSHA256: string; sections: ArrangementSectionPlan[] };
   /** Zero (or omitted) uses the original voicing. */
