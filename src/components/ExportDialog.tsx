@@ -46,12 +46,14 @@ export default function ExportDialog({
   project,
   workspace,
   initialFormat = 'musicxml',
+  recordInLibrary = true,
   onClose,
   onDone,
 }: {
   project: ScoreProject;
   workspace?: WorkspaceState;
   initialFormat?: ExportFormat;
+  recordInLibrary?: boolean;
   onClose: () => void;
   onDone: (message: string) => void;
 }) {
@@ -108,7 +110,7 @@ export default function ExportDialog({
         const archive = await createProjectBundle(state, includeStems && Boolean(hasStems), setProgress);
         downloadFile(archive, `${name}.coro`, 'application/zip');
         try {
-          await recordBundleExport(state);
+          if (recordInLibrary) await recordBundleExport(state);
         } catch {
           onDone('便携工程已发起下载。工程库未能记录导出时间，请确认文件已保存。');
           onClose();

@@ -1,0 +1,24 @@
+.audition-opening {
+  margin: 15vh auto;
+  width: min(540px, calc(100% - 32px));
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.audition-opening p {
+  margin: 12px 0 20px;
+  color: var(--muted);
+}
+
+.header-project .audition-identity {
+  display: block;
+  font-size: 10px;
+  overflow-wrap: anywhere;
+  margin: 3px 0 0;
+  max-width: min(42vw, 420px);
+}
+
+.audition-identity strong {
+  font-weight: 600;
+  margin-right: 6px;
+}
