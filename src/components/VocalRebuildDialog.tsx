@@ -157,7 +157,7 @@ export default function VocalRebuildDialog({ project, hasArrangement, onClose, o
       {pending && (
         <section className="job-progress" aria-label="主唱重建进度">
           <div><strong>{complete ? '新副本已就绪' : job?.status === 'cancelled' ? '已取消，原谱不变' : job?.message ?? '正在读取任务进度…'}</strong><span>{job?.progress ?? 0}%</span></div>
-          <progress max={100} value={job?.progress ?? 0} />
+          <progress aria-label="主唱重建进度" max={100} value={job?.progress ?? 0} />
           {running && <p>关闭窗口不会取消任务。完成后可在工程库打开结果，也可再次点击「重建主唱节奏」查看。</p>}
         </section>
       )}
@@ -176,7 +176,17 @@ export default function VocalRebuildDialog({ project, hasArrangement, onClose, o
         <button className="secondary-button" disabled={submitting} onClick={close}>{running ? '后台继续' : complete ? '暂不切换' : '返回原谱'}</button>
         {running ? <button className="secondary-button" disabled={cancelling} onClick={() => void stop()}>{cancelling ? '正在取消…' : '取消重建'}</button>
           : complete ? <button className="primary-button" onClick={open}>打开新副本 <ArrowRight size={17} /></button>
-            : <button className="primary-button" disabled={submitting || !canStart || !vocalRebuildSourceId(snapshot)} onClick={() => void begin()}>{submitting ? <CircleNotch className="spin" size={17} /> : null}另存并重建主唱</button>}
+            : (
+              <button
+                className="primary-button"
+                aria-busy={submitting}
+                disabled={submitting || !canStart || !vocalRebuildSourceId(snapshot)}
+                onClick={() => void begin()}
+              >
+                {submitting && <CircleNotch className="spin" size={17} aria-hidden="true" />}
+                {submitting ? '正在提交重建…' : '另存并重建主唱'}
+              </button>
+            )}
       </div>
     </Modal>
   );

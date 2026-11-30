@@ -8,6 +8,7 @@ import {
   SpeakerHigh,
   Trash,
   WarningCircle,
+  X,
 } from '@phosphor-icons/react';
 import { useEffect, useMemo, useState } from 'react';
 import type { NoteEvent, ScorePart, ScoreProject } from '../lib/types';
@@ -39,6 +40,7 @@ export const durationGlyphs: Record<number, string> = {
 };
 
 interface Props {
+  onDismiss?: () => void;
   project: ScoreProject;
   selection?: Selection;
   part: ScorePart;
@@ -55,6 +57,7 @@ interface Props {
 }
 
 export default function Inspector({
+  onDismiss,
   project,
   selection,
   part,
@@ -102,7 +105,8 @@ export default function Inspector({
   const pitches = part.notes.map((note) => note.midi).filter((midi): midi is number => midi !== null);
   const keyBase = note?.midi !== null && note?.midi !== undefined ? Math.floor(note.midi / 12) * 12 : 60;
   return (
-    <aside className="inspector" aria-label="乐谱检查器">
+    <aside id="score-inspector" className="inspector" aria-label="乐谱检查器">
+      {onDismiss && <button className="inspector-mobile-close" aria-label="关闭编辑面板" onClick={onDismiss}><X size={20} /></button>}
       <div className="inspector-tabs" role="tablist" aria-label="属性面板">
         <button role="tab" aria-selected={tab === 'note'} onClick={() => setTab('note')}>
           音符与声部

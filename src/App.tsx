@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { auditionPart, auditionProject, isVocalBacking, type BackgroundTimbre } from './lib/auditionTimbre';
 import {
@@ -132,10 +132,12 @@ import EnsemblePanel from './components/EnsemblePanel';
 import PracticePanel from './components/PracticePanel';
 import SourceReference from './components/SourceReference';
 import TransportBar from './components/TransportBar';
+import { usePanelFocus } from './components/usePanelFocus';
+import { useWorkspaceMotion } from './components/useWorkspaceMotion';
 import SourceEvidence from './components/SourceEvidence';
 import RepairDialog from './components/RepairDialog';
 import LibraryDialog from './components/LibraryDialog';
-import { archiveWorkspace } from './lib/library';
+import { archiveWorkspace, preserveImportCollision } from './lib/library';
 import { notationReadabilitySummary } from './lib/readability';
 import { recommendLeadPart } from './lib/arrange';
 import ImportDialog, { PENDING_ANALYSIS_KEY } from './components/ImportDialog';
@@ -179,7 +181,6 @@ export default function App() {
   );
   const project = active === 'arrangement' && arrangement ? arrangement : source;
   const [backgroundTimbre, setBackgroundTimbre] = useState<BackgroundTimbre>('piano');
-  const playbackProject = useMemo(() => auditionProject(project, backgroundTimbre), [project, backgroundTimbre]);
   const [selectedPartId, setSelectedPartId] = useState(project.parts[0].id);
   const [selection, setSelection] = useState<Selection>();
   const [visiblePart, setVisiblePart] = useState('all');
@@ -187,8 +188,27 @@ export default function App() {
     readPendingVocalRebuild(localStorage) ? 'vocal-rebuild' : localStorage.getItem(PENDING_ANALYSIS_KEY) ? 'import' : undefined,
   );
   const [mobilePanel, setMobilePanel] = useState<'parts' | 'inspector' | undefined>();
+  usePanelFocus(mobilePanel, setMobilePanel);
+  const [wideDesk, setWideDesk] = useState(() => matchMedia('(min-width: 951px)').matches);
+  useEffect(() => {
+    const media = matchMedia('(min-width: 951px)');
+    const resize = () => setWideDesk(media.matches);
+    media.addEventListener('change', resize);
+    return () => media.removeEventListener('change', resize);
+  }, []);
   const [panelPreference, setPanelPreference] = useState<{ parts?: boolean; inspector?: boolean }>({});
   const [tab, setTab] = useState<'workbench' | 'practice'>('workbench');
+  useWorkspaceMotion(tab, active, source.id);
+  const [exportFromLibrary, setExportFromLibrary] = useState(false);
+  const [practiceListen, setPracticeListen] = useState<{ projectId: string; partId: string }>();
+  const listenId = tab === 'practice' && practiceListen?.projectId === project.id
+    && project.parts.some(p => p.id === practiceListen.partId) ? practiceListen.partId : undefined;
+  const playbackProject = useMemo(() => {
+    const score = auditionProject(project, backgroundTimbre);
+    if (!listenId) return score;
+    return { ...score, parts: score.parts.map(p => ({ ...p, solo: p.id === listenId, muted: p.id !== listenId })) };
+  }, [project, backgroundTimbre, listenId]);
+  const playbackMixer = useRef(playbackProject.parts);
   const [practicePartId, setPracticePartId] = useState('all');
   const [sourceOpen, setSourceOpen] = useState(false);
   const [sourceRegionOpen, setSourceRegionOpen] = useState(false);
@@ -238,6 +258,17 @@ export default function App() {
   const [chordInlineDraft, setChordInlineDraft] = useState('');
   const [chordDraft, setChordDraft] = useState('');
   const engine = useRef<PlaybackEngine | null>(null);
+  const pendingPlayback = useRef<{ startBeat: number } | undefined>(undefined);
+  const clearPlaybackRequest = useCallback(() => {
+    if (!pendingPlayback.current) return;
+    pendingPlayback.current = undefined;
+    setAudioBusy(false);
+  }, []);
+  const stopPlayback = useCallback((beat?: number) => {
+    clearPlaybackRequest();
+    if (beat === undefined) engine.current?.pause();
+    else engine.current?.seek(beat);
+  }, [clearPlaybackRequest]);
   const history = useRef(newHistory());
   const workspaceRef = useRef({ source, arrangement, active });
   workspaceRef.current = { source, arrangement, active };
@@ -261,8 +292,8 @@ export default function App() {
     return !measureRange || (bar >= measureRange.start && bar <= measureRange.end) ? [{ chord, index, bar }] : [];
   });
   const denseScore = project.parts.length >= 8 || project.measures > 24;
-  const partsOpen = panelPreference.parts ?? !denseScore;
-  const inspectorOpen = panelPreference.inspector ?? (!denseScore || Boolean(selection));
+  const partsOpen = panelPreference.parts ?? (wideDesk && !denseScore);
+  const inspectorOpen = panelPreference.inspector ?? (Boolean(selection) && !placing && !stepEntry);
   const sourceTempo = project.originalAudio?.tempo ?? project.tempo;
   const sourceLength = project.originalAudio?.duration ?? scoreDuration(project);
   const readabilityKey = useMemo(() => project.source.kind === 'audio' && project.tempo < 90 ? JSON.stringify({ tempo: project.tempo, meter: project.timeSignature, key: project.key, measures: project.measures, audioTempo: project.originalAudio?.tempo, audioOffset: project.originalAudio?.offsetSeconds, parts: project.parts.map(item => ({ id: item.id, role: item.role, roleSource: item.roleSource, notes: item.notes, staves: item.staves, clef: item.clef })) }) : '', [project]);
@@ -295,17 +326,25 @@ export default function App() {
     // Do not keep the browser's audio device busy from a hidden tab, and close
     // it on unload: a lingering Web Audio output is what Safari has to hand
     // over on a Bluetooth route change.
-    const hidden = () => { if (document.visibilityState === 'hidden') player.handlePageHidden(); };
-    const unload = () => player.dispose();
+    const hidden = () => {
+      if (document.visibilityState !== 'hidden') return;
+      if (pendingPlayback.current) stopPlayback();
+      player.handlePageHidden();
+    };
+    const unload = () => {
+      clearPlaybackRequest();
+      player.dispose();
+    };
     document.addEventListener('visibilitychange', hidden);
     window.addEventListener('pagehide', unload);
     return () => {
       document.removeEventListener('visibilitychange', hidden);
       window.removeEventListener('pagehide', unload);
+      pendingPlayback.current = undefined;
       player.dispose();
       engine.current = null;
     };
-  }, []);
+  }, [clearPlaybackRequest, notify, stopPlayback]);
   useEffect(() => {
     const beforePrint = () => flushSync(() => setPrinting(true));
     const afterPrint = () => setPrinting(false);
@@ -356,9 +395,10 @@ export default function App() {
     window.addEventListener('pagehide', flush);
     return () => window.removeEventListener('pagehide', flush);
   }, []);
-  useEffect(() => {
-    engine.current?.updateMixer(project.parts);
-  }, [project.parts]);
+  useLayoutEffect(() => {
+    playbackMixer.current = playbackProject.parts;
+    engine.current?.updateMixer(playbackProject.parts);
+  }, [playbackProject.parts]);
   useEffect(() => {
     // Decode this score's instrument samples in the background, so pressing
     // play (also after jumping to a bar) does not wait for a full decode.
@@ -501,17 +541,18 @@ export default function App() {
       stack.future = [];
       setHistoryVersion((value) => value + 1);
     }
-    if (stop) engine.current?.pause();
+    if (stop) stopPlayback();
     if (workspaceRef.current.active === 'arrangement') setArrangement(next);
     else setSource(next);
-  }, []);
+  }, [stopPlayback]);
   const resetEditor = (next: ScoreProject) => {
-    engine.current?.seek(0);
+    stopPlayback(0);
     setBarDraft(undefined);
     setSelectedPartId(next.parts[0].id);
     setSelection(undefined);
     setVisiblePart('all');
     setPracticePartId('all');
+    setPracticeListen(undefined);
     setLoop(false);
     setLoopStart(1);
     setLoopEnd(Math.min(4, next.measures));
@@ -519,10 +560,11 @@ export default function App() {
     setPlaybackMode('score');
     setMobilePanel(undefined);
   };
-  const stash = async () => {
+  const stash = async (incoming?: WorkspaceState) => {
     try {
       const snapshot = workspaceRef.current;
       await archiveWorkspace({ ...snapshot, savedAt: new Date().toISOString() });
+      if (incoming) await preserveImportCollision(incoming);
       if (workspaceRef.current.source !== snapshot.source || workspaceRef.current.arrangement !== snapshot.arrangement) {
         notify('保存期间工程有新修改，请再试一次切换。', true);
         return false;
@@ -537,7 +579,7 @@ export default function App() {
     if (switchingWorkspace.current) return false;
     switchingWorkspace.current = true;
     try {
-    if (!await stash()) return false;
+    if (!await stash({ source: next, active: 'source', savedAt: new Date().toISOString() })) return false;
     setSource(next);
     setArrangement(undefined);
     setActive('source');
@@ -549,11 +591,11 @@ export default function App() {
     return true;
     } finally { switchingWorkspace.current = false; }
   };
-  const openWorkspace = async (next: WorkspaceState) => {
+  const openWorkspace = async (next: WorkspaceState, imported = false) => {
     if (switchingWorkspace.current) return false;
     switchingWorkspace.current = true;
     try {
-    if (!await stash()) return false;
+    if (!await stash(imported ? next : undefined)) return false;
     setSource(next.source);
     setArrangement(next.arrangement);
     setActive(next.active);
@@ -575,11 +617,12 @@ export default function App() {
   };
   const arrange = (options: ArrangementOptions) => {
     try {
-      engine.current?.pause();
+      stopPlayback();
       const next = arrangeForVoices(source, options);
       if (arrangement) {
         history.current.arrangement.past.push(arrangement);
         history.current.arrangement.future = [];
+        setHistoryVersion(v => v + 1);
       }
       setArrangement(next);
       setActive('arrangement');
@@ -640,7 +683,7 @@ export default function App() {
     setVisitedIssue((value) => (value?.noteId === next.noteId ? value : undefined));
     setInspectorTab('note');
     if (window.innerWidth <= 1120) setMobilePanel('inspector');
-    if (note && !playingState.playing) engine.current?.seek(beat ?? note.start);
+    if (note && !playingState.playing) stopPlayback(beat ?? note.start);
   };
   const changeNote = (patch: Partial<NoteEvent>) => {
     if (!selection) return;
@@ -650,7 +693,7 @@ export default function App() {
       if (patch.start !== undefined) {
         const moved = next.parts.find((item) => item.id === selection.partId)?.notes
           .find((note) => note.id === selection.noteId);
-        if (moved) engine.current?.seek(moved.start);
+        if (moved) stopPlayback(moved.start);
       }
       if (patch.midi !== undefined && patch.midi !== null)
         void engine.current?.audition(auditionPart(part, backgroundTimbre), patch.midi).catch((error) => notify(cleanError(error), true));
@@ -685,7 +728,7 @@ export default function App() {
       );
       updateProject(result.project);
       setSelection(result.selection);
-      engine.current?.seek(start);
+      stopPlayback(start);
       if (midi !== null)
         void engine.current?.audition(auditionPart(part, backgroundTimbre), midi).catch((error) => notify(cleanError(error), true));
     } catch (error) {
@@ -800,7 +843,7 @@ export default function App() {
       setSelectedPartId(result.selection.partId);
       const placedPart = result.project.parts.find((item) => item.id === target.partId)!;
       if (!placeRest) void engine.current?.audition(auditionPart(placedPart, backgroundTimbre), target.midi).catch(() => undefined);
-      engine.current?.seek(target.beat);
+      stopPlayback(target.beat);
       if (result.kind === 'replaced-rest') notify('已替换该位置的休止符。');
       else if (result.kind === 'chord') notify('与同一拍的音合成和弦（沿用其时值）。');
     } catch (error) {
@@ -889,7 +932,7 @@ export default function App() {
       setSelection(undefined);
       if (issue.partId) setSelectedPartId(issue.partId);
       goToMeasure(issue.measure);
-      engine.current?.seek(measureStart);
+      stopPlayback(measureStart);
     }
     notify(`第 ${issue.measure} 小节 · ${reviewKindLabels[issue.kind]}：${issue.message}`);
   };
@@ -955,16 +998,20 @@ export default function App() {
     });
     updateProject(result.project);
     setSelection(result.selection);
-    engine.current?.seek(newNote.start);
+    stopPlayback(newNote.start);
   };
   const beginPlayback = async (
     startBeat = playingState.beat,
     mode = playbackMode,
     sourceUrl: string | null = stem?.url ?? null,
   ) => {
+    const player = engine.current;
+    if (!player) return;
+    const request = { startBeat };
+    pendingPlayback.current = request;
     setAudioBusy(true);
     try {
-      await engine.current?.play(playbackProject, {
+      await player.play(playbackProject, {
         mode,
         startBeat,
         loop,
@@ -974,35 +1021,36 @@ export default function App() {
         countIn,
         sourceUrl: mode === 'source' ? (sourceUrl ?? undefined) : undefined,
       });
+      // The score's gain nodes are rebuilt after sample decoding.
+      if (mode === 'score' && pendingPlayback.current === request) player.updateMixer(playbackMixer.current);
     } catch (error) {
-      notify(cleanError(error), true);
+      if (pendingPlayback.current === request) notify(cleanError(error), true);
     } finally {
-      setAudioBusy(false);
+      if (pendingPlayback.current === request) clearPlaybackRequest();
     }
   };
-  const togglePlay = (shouldPlay = !playingState.playing) => {
-    if (audioBusy) return;
-    if (shouldPlay) void beginPlayback();
-    else engine.current?.pause();
+  const togglePlay = (shouldPlay = !playingState.playing && !pendingPlayback.current) => {
+    if (!shouldPlay) stopPlayback();
+    else if (!pendingPlayback.current) void beginPlayback();
   };
   const seekBeat = (beat: number) => {
     const next = Math.max(
       0,
       Math.min((playbackMode === 'source' ? sourceBeatLength(project) : totalBeats) - 0.001, beat),
     );
-    if (playingState.playing) void beginPlayback(next);
-    else engine.current?.seek(next);
+    if (playingState.playing || pendingPlayback.current) void beginPlayback(next);
+    else stopPlayback(next);
   };
   const goToMeasure = (bar: number) => {
     setBarDraft(undefined);
     const target = Math.max(1, Math.min(project.measures, Math.round(bar)));
     const beat = (target - 1) * barLength;
     if (
-      playingState.playing &&
+      (playingState.playing || pendingPlayback.current) &&
       (!loop || (target >= loopStart && target <= loopEnd)) &&
       (playbackMode === 'score' || beat < sourceBeatLength(project))
     ) void beginPlayback(beat);
-    else engine.current?.seek(beat);
+    else stopPlayback(beat);
   };
   const seekSource = (fraction: number) => {
     const next =
@@ -1010,8 +1058,8 @@ export default function App() {
     setPlaybackMode('source');
     setStem(undefined);
     // React has not committed setStem yet; explicitly seek the original recording.
-    if (playingState.playing) void beginPlayback(next, 'source', null);
-    else engine.current?.seek(next);
+    if (playingState.playing || pendingPlayback.current) void beginPlayback(next, 'source', null);
+    else stopPlayback(next);
   };
   const setTempo = (tempo: number) => {
     if (!Number.isFinite(tempo) || tempo < 30 || tempo > 240) return;
@@ -1019,6 +1067,7 @@ export default function App() {
   };
   const changeWorkspaceMode = (mode: 'workbench' | 'practice') => {
     setTab(mode);
+    if (mode !== 'practice') setPracticeListen(undefined);
     setMobilePanel(undefined);
     if (mode === 'practice') {
       setSelection(undefined);
@@ -1029,21 +1078,25 @@ export default function App() {
     setTab('workbench');
     setInspectorTab(mode);
     setPanelPreference((value) => ({ ...value, inspector: true }));
-    setMobilePanel('inspector');
+    if (window.innerWidth <= 1120) setMobilePanel('inspector');
   };
   const setRehearsalRange = (start: number, end: number, enable = false) => {
-    engine.current?.pause();
+    stopPlayback();
     setLoopStart(Math.max(1, Math.min(project.measures, start)));
     setLoopEnd(Math.max(start, Math.min(project.measures, end)));
     if (enable) {
       setLoop(true);
-      engine.current?.seek((start - 1) * barLength);
+      stopPlayback((start - 1) * barLength);
     }
   };
   const changePlaybackMode = (mode: PlaybackMode) => {
-    engine.current?.pause();
+    if (mode === playbackMode && !stem) return;
+    if (mode === 'source' && !project.originalAudio?.url) return;
     setPlaybackMode(mode);
     setStem(undefined);
+    const pending = pendingPlayback.current;
+    if (playingState.playing || pending)
+      void beginPlayback(pending?.startBeat ?? playingState.beat, mode, null);
   };
   const addPart = () => {
     if (project.parts.length >= 16) {
@@ -1217,7 +1270,7 @@ export default function App() {
       if (event.code === 'Space') {
         if (target.closest('button, a[href], summary')) return;
         event.preventDefault();
-        togglePlay();
+        if (!event.repeat) togglePlay();
         return;
       }
       if (event.key === '?') {
@@ -1234,7 +1287,7 @@ export default function App() {
         setRange(undefined);
         setSpan(undefined);
         setStepEntry(false);
-        engine.current?.pause();
+        stopPlayback();
         return;
       }
       if (tab === 'practice') {
@@ -1433,6 +1486,7 @@ export default function App() {
 
   return (
     <div
+      data-workspace-mode={tab}
       className={`app-shell ${tab === 'practice' ? 'practice-mode' : ''} ${mobilePanel ? `show-${mobilePanel}` : ''} ${partsOpen ? '' : 'parts-collapsed'} ${inspectorOpen ? '' : 'inspector-collapsed'}`}
     >
       <a className="skip-link" href="#score-workspace">
@@ -1440,7 +1494,7 @@ export default function App() {
       </a>
       <header className="app-header">
         <button className="brand" onClick={() => setDialog('library')} aria-label="Coro 合声，打开工程库">
-          <span className="brand-mark">c</span>
+          <span className="brand-mark" aria-hidden="true">C</span>
           <span className="brand-word">
             coro<span className="brand-chinese">合声</span>
           </span>
@@ -1478,6 +1532,9 @@ export default function App() {
           </button>
         </nav>
         <div className="header-right">
+          <button className="header-import" aria-label="导入乐谱或音频" title="导入乐谱或音频" onClick={() => setDialog('import')}>
+            <UploadSimple size={17} /><span>导入</span>
+          </button>
           <span className={`save-status ${saved === 'error' ? 'save-error' : ''}`}>
             {saved === 'saved' ? (
               <CheckCircle size={14} />
@@ -1496,7 +1553,7 @@ export default function App() {
           >
             <Keyboard size={20} />
           </button>
-          <button className="primary-button compact" onClick={() => setDialog('export')}>
+          <button className="primary-button compact" onClick={() => { setExportFromLibrary(false); setDialog('export'); }}>
             <ArrowDown size={16} />
             导出
           </button>
@@ -1541,12 +1598,13 @@ export default function App() {
               setMobilePanel(undefined);
             }}
             onSolo={(id) => {
+              setPracticeListen(undefined);
               const target = project.parts.find((item) => item.id === id)!;
               updateProject(changePart(project, id, { solo: !target.solo }), false, false);
             }}
             onSection={(start, end) => setRehearsalRange(start, end, true)}
             onWhole={() => {
-              engine.current?.pause();
+              stopPlayback();
               setLoop(false);
             }}
             onEdit={() => changeWorkspaceMode('workbench')}
@@ -1559,6 +1617,7 @@ export default function App() {
             sourceMode={playbackMode === 'source'}
             onSelect={(id) => {
               setSelectedPartId(id);
+              setPanelPreference(v => ({ ...v, inspector: true }));
               setSelection(undefined);
               setInspectorTab('note');
             }}
@@ -1569,7 +1628,7 @@ export default function App() {
               setSelection(undefined);
             }}
             onStem={(item) => {
-              engine.current?.pause();
+              stopPlayback();
               setStem({ url: item.stemUrl!, name: item.name });
               setPlaybackMode('source');
               setSourceOpen(true);
@@ -1610,7 +1669,7 @@ export default function App() {
             </button>
           </div>
         )}
-        <div className="document-bar">
+        <div className={`document-bar ${arrangement ? 'has-arrangement' : 'new-arrangement'}`}>
           <button
             className="mobile-toggle icon-button"
             aria-label="显示声部面板"
@@ -1654,18 +1713,15 @@ export default function App() {
             </button>
           </div>
           <div className="document-tools">
-            <span
-              className={`source-badge ${project.source.kind === 'audio' || project.source.kind === 'omr' ? 'needs-review' : ''}`}
-            >
-              {project.source.kind === 'demo'
-                ? '原创示例'
-                : project.source.kind === 'audio'
-                  ? '机器转谱 · 待校对'
-                  : project.source.kind === 'omr'
-                    ? '光学识谱 · 待校对'
-                    : project.source.kind === 'manual'
-                      ? '手写乐谱'
-                      : '导入乐谱'}
+            <span className={`source-badge ${!project.arrangement && ['audio', 'omr'].includes(project.source.kind) ? 'needs-review' : ''}`}>
+              {project.arrangement ? '阿卡贝拉编配稿' : ({
+                demo: '原创示例',
+                audio: '机器转谱 · 待校对',
+                omr: '光学识谱 · 待校对',
+                manual: '手写乐谱',
+                midi: '导入乐谱',
+                musicxml: '导入乐谱',
+              } as const)[project.source.kind]}
             </span>
             <button
               className="arrange-cta"
@@ -1690,6 +1746,7 @@ export default function App() {
                 </button>
                 <button
                   className="icon-button inspector-toggle"
+                  aria-controls="score-inspector"
                   aria-label="显示编辑面板"
                   aria-expanded={mobilePanel === 'inspector'}
                   title="音符属性与校对"
@@ -1704,15 +1761,26 @@ export default function App() {
         {tab === 'practice' && (
           <div className="practice-banner">
             <div>
-              <span className="practice-mode-tag">只读排练</span>
+              <span className="practice-mode-tag">看谱</span>
               <strong>
                 {practicePartId === 'all'
-                  ? '完整合唱'
+                  ? '完整总谱'
                   : project.parts.find((item) => item.id === practicePartId)?.name.split(' · ')[0]}
               </strong>
               <span>{loop ? `循环 ${loopStart}–${loopEnd} 小节` : '全曲练习'}</span>
             </div>
-            <p>点击音符定位，空格开始 / 暂停</p>
+            <div className="practice-listening">
+              <Headphones size={15} aria-hidden="true" />
+              <span>{playbackMode === 'source' ? stem?.name ?? '原音频' : listenId
+                ? `单听 · ${project.parts.find(p => p.id === listenId)?.shortName}`
+                : project.parts.some(p => p.solo) ? '独奏混音' : project.parts.some(p => p.muted) ? '声部混音' : '全体声部'}</span>
+              {playbackMode === 'score' && (listenId || practicePartId !== 'all') && <button
+                aria-pressed={Boolean(listenId && listenId === practicePartId)}
+                onClick={() => setPracticeListen(listenId && (listenId === practicePartId || practicePartId === 'all')
+                  ? undefined : { projectId: project.id, partId: practicePartId })}>
+                {listenId && (listenId === practicePartId || practicePartId === 'all') ? '恢复混音' : '单听此部'}
+              </button>}
+            </div>
             <div className="practice-zoom">
               <button
                 className="icon-button"
@@ -2055,13 +2123,25 @@ export default function App() {
               </option>
             ))}
           </select>
+          {tab === 'workbench' && <details className="measure-tools" onBlur={event => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) event.currentTarget.open = false;
+          }} onKeyDown={event => {
+            if (event.key === 'Escape') { event.stopPropagation(); event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus(); }
+          }}>
+            <summary aria-label="小节操作" title="小节操作"><DotsThree size={19} weight="bold" /></summary>
+            <div className="measure-menu" onClick={event => {
+              if (event.target instanceof Element && event.target.closest('button')) {
+                const menu = event.currentTarget.closest('details');
+                if (menu) { menu.open = false; menu.querySelector('summary')?.focus(); }
+              }
+            }}>
           <button
             className="icon-button measure-edit-action"
             aria-label="在后面插入小节"
             title="在当前小节后插入一个空小节 (⌘B；⇧⌘B 插在前面)"
             onClick={() => insertBars(true)}
           >
-            <Plus size={15} />
+            <Plus size={15} />插入小节
           </button>
           <button
             className={`icon-button measure-edit-action ${layoutOf(project).systemBreaks.includes(breakBar()) ? 'active-tool' : ''}`}
@@ -2071,7 +2151,7 @@ export default function App() {
             disabled={breakBar() < 2}
             onClick={() => toggleBreak('system')}
           >
-            <ArrowElbowDownLeft size={15} />
+            <ArrowElbowDownLeft size={15} />从此小节换行
           </button>
           <button
             className={`icon-button measure-edit-action ${layoutOf(project).pageBreaks.includes(breakBar()) ? 'active-tool' : ''}`}
@@ -2081,7 +2161,7 @@ export default function App() {
             disabled={breakBar() < 2}
             onClick={() => toggleBreak('page')}
           >
-            <FileArrowDown size={15} />
+            <FileArrowDown size={15} />从此小节换页
           </button>
           <button
             className="icon-button measure-edit-action"
@@ -2090,7 +2170,7 @@ export default function App() {
             disabled={project.measures <= 1}
             onClick={deleteBars}
           >
-            <Minus size={15} />
+            <Minus size={15} />删除小节
           </button>
           <button
             className="icon-button duplicate-bar measure-edit-action"
@@ -2098,8 +2178,10 @@ export default function App() {
             title="在后方复制当前小节"
             onClick={() => updateProject(duplicateMeasure(project, currentBar))}
           >
-            <Copy size={15} />
+            <Copy size={15} />复制小节
           </button>
+            </div>
+          </details>}
         </div>
         <div className={`score-split ${sourceRegionOpen && hasSourcePages && tab === 'workbench' ? 'with-source' : ''}`}>
         <div className="score-scroll" data-testid="score-scroll">
@@ -2244,22 +2326,22 @@ export default function App() {
           onImportCopy={importProject}
           onMessage={notify}
           onReanalyze={() => {
-            engine.current?.pause();
+            stopPlayback();
             setDialog('import');
           }}
           onVocalRebuild={vocalRebuildSourceId(source) ? () => {
-            engine.current?.pause();
+            stopPlayback();
             setDialog('vocal-rebuild');
           } : undefined}
           onSeek={(seconds) => seekSource(Math.max(0, Math.min(1, seconds / sourceLength)))}
           onAudio={(url, name) => {
-            engine.current?.pause();
+            stopPlayback();
             setStem({ url, name });
             setPlaybackMode('source');
             notify(`已选择${name}，点击底部播放。`);
           }}
           onPitchReview={(seconds) => {
-            engine.current?.pause();
+            stopPlayback();
             setPitchReviewSeconds(seconds);
             setActive('source');
             setTab('workbench');
@@ -2270,18 +2352,10 @@ export default function App() {
       </main>
 
       {mobilePanel && (
-        <button className="panel-scrim" aria-label="关闭侧边面板" onClick={() => setMobilePanel(undefined)} />
-      )}
-      {mobilePanel === 'inspector' && (
-        <button
-          className="inspector-mobile-close"
-          aria-label="关闭编辑面板"
-          onClick={() => setMobilePanel(undefined)}
-        >
-          <X size={20} />
-        </button>
+        <button className="panel-scrim" tabIndex={-1} aria-label="关闭侧边面板" onClick={() => setMobilePanel(undefined)} />
       )}
       <Inspector
+        onDismiss={mobilePanel === 'inspector' ? () => setMobilePanel(undefined) : undefined}
         project={project}
         part={part}
         tab={inspectorTab}
@@ -2301,7 +2375,7 @@ export default function App() {
       <TransportBar
         project={project}
         backgroundTimbre={project.parts.some(isVocalBacking) ? backgroundTimbre : undefined}
-        onBackgroundTimbre={(value) => { engine.current?.pause(); setBackgroundTimbre(value); }}
+        onBackgroundTimbre={(value) => { stopPlayback(); setBackgroundTimbre(value); }}
         state={playingState}
         mode={playbackMode}
         busy={audioBusy}
@@ -2314,13 +2388,14 @@ export default function App() {
         countIn={countIn}
         onMode={changePlaybackMode}
         onPlay={togglePlay}
-        onStop={() => engine.current?.seek(0)}
+        onStop={() => stopPlayback(0)}
+        onSeekBar={goToMeasure}
         onPrevious={() => seekBeat(Math.max(0, currentBar - 2) * barLength)}
         onTempo={setTempo}
         onMetronome={() => setMetronome((value) => !value)}
         onCountIn={setCountIn}
         onLoop={() => {
-          engine.current?.pause();
+          stopPlayback();
           setLoop((value) => !value);
         }}
         onRange={setRehearsalRange}
@@ -2339,7 +2414,7 @@ export default function App() {
         <ImportDialog
           onClose={() => setDialog(undefined)}
           onImport={importProject}
-          onWorkspace={openWorkspace}
+          onWorkspace={state => openWorkspace(state, true)}
           onDemo={() => {
             generatedDemo.current = undefined;
             importProject(createDemoProject());
@@ -2356,6 +2431,7 @@ export default function App() {
       )}
       {dialog === 'export' && (
         <ExportDialog
+          initialFormat={exportFromLibrary ? 'bundle' : 'musicxml'}
           project={project}
           workspace={{ source, arrangement, active, savedAt: new Date().toISOString() }}
           onClose={() => setDialog(undefined)}
@@ -2541,9 +2617,9 @@ export default function App() {
       {dialog === 'library' && (
         <LibraryDialog workspace={{ source, arrangement, active, savedAt: new Date().toISOString() }}
           onClose={() => setDialog(undefined)} onOpen={openWorkspace} onImport={importProject}
-          onNew={() => { void importProject(createBlankProject()); }}
-          onDemo={() => { generatedDemo.current = undefined; void importProject(createDemoProject()); }}
-          onExport={() => setDialog('export')} onChooseImport={() => setDialog('import')} />
+          onNew={() => importProject(createBlankProject())}
+          onDemo={() => { generatedDemo.current = undefined; return importProject(createDemoProject()); }}
+          onExport={() => { setExportFromLibrary(true); setDialog('export'); }} onChooseImport={() => setDialog('import')} />
       )}
       {dialog === 'delete-part' && (
         <Modal title="删除这个声部？" onClose={() => setDialog(undefined)}>
@@ -2658,7 +2734,7 @@ export default function App() {
             setVisiblePart('all');
             setPracticePartId('all');
             if (next.tempo !== project.tempo || next.measures !== project.measures) {
-              engine.current?.seek(0); setLoop(false); setLoopStart(1); setLoopEnd(Math.min(4, next.measures));
+              stopPlayback(0); setLoop(false); setLoopStart(1); setLoopEnd(Math.min(4, next.measures));
             }
             notify('整理已应用，可撤销。原始音频保持不变。');
           }}

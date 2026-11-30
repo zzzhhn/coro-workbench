@@ -4,7 +4,7 @@ import { expect, test, vi } from 'vitest';
 import ImportDialog from '../src/components/ImportDialog';
 import { analyzeAudio } from '../src/lib/api';
 
-test('opening audio import selects whole-song transcription before any file is chosen', () => {
+test('opening import prompts for a file before presenting recognition settings', () => {
   const html = renderToStaticMarkup(createElement(ImportDialog, {
     onClose() {},
     onDemo() {},
@@ -12,14 +12,11 @@ test('opening audio import selects whole-song transcription before any file is c
     async onWorkspace() { return true; },
   }));
 
-  const modes = Array.from(html.matchAll(/<button\b([^>]*\brole="radio"[^>]*)>([\s\S]*?)<\/button>/g));
-  expect(modes[0]?.[2]).toContain('多声部总谱');
-  expect(modes.filter(([, attrs]) => attrs.includes('aria-checked="true"')).map((mode) => mode[2])).toEqual([
-    expect.stringContaining('多声部总谱'),
-  ]);
-  expect(html).toMatch(/<option value="600" selected="">完整歌曲/);
-  expect(html).toMatch(/<option value="auto" selected="">GAME Medium/);
-  expect(html).toContain('歌词辅助');
+  expect(html).toContain('选择音乐文件');
+  expect(html).toContain('把音乐拖到这里，或点击选择');
+  expect(html).not.toContain('转谱设置');
+  expect(html).not.toContain('识谱引擎');
+  expect(html).not.toContain('开始转谱');
 });
 
 test('multi upload transmits GAME selection and optional timed lyrics unchanged', async () => {

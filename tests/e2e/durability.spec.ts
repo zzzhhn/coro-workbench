@@ -115,6 +115,9 @@ test('whole-song multi import defaults to 600 seconds and clamps other modes', a
   await page.getByRole('button', { name: '工程库', exact: true }).click();
   await page.getByRole('button', { name: '导入音乐', exact: true }).click();
   await page.getByLabel('选择音乐文件').setInputFiles({ name: 'full-song.wav', mimeType: 'audio/wav', buffer: Buffer.from('RIFF-test-audio') });
+  await expect(page.getByText('完整歌曲（最长 10 分钟）', { exact: false })).toBeVisible();
+  await expect(page.getByLabel('分析长度')).toBeHidden();
+  await page.getByText('转谱设置', { exact: true }).click();
   await expect(page.getByRole('radio', { name: /多声部总谱/ })).toHaveAttribute('aria-checked', 'true');
   await expect(page.getByLabel('分析长度')).toHaveValue('600');
   await expect(page.getByRole('button', { name: '开始转谱', exact: true })).toBeEnabled();
@@ -155,6 +158,7 @@ for (const ready of [false, true]) {
     await page.getByLabel('选择音乐文件').setInputFiles({
       name: 'synthetic.wav', mimeType: 'audio/wav', buffer: Buffer.from('RIFF-test-audio'),
     });
+    await page.getByText('转谱设置', { exact: true }).click();
     await page.getByRole('radio', { name: /分轨转谱/ }).click();
     await expect(page.getByLabel('主唱分段策略')).toHaveValue('game');
     await expect(page.getByRole('button', { name: '开始转谱', exact: true })).toBeDisabled();
@@ -207,6 +211,7 @@ test('review survives closing and reload; undo, status and apply preserve source
 test('named versions open as copies and deleting requires an explicit choice', async ({ page }) => {
   await page.goto('/tests/browser-review.html');
   await page.getByRole('button', { name: '工程库', exact: true }).click();
+  await page.getByRole('button', { name: '保存一个版本', exact: true }).click();
   await page.getByLabel('版本名称').fill('排练前');
   await page.getByRole('button', { name: '保存命名版本' }).click();
   await expect(page.getByRole('button', { name: /排练前.*打开为副本/ })).toBeVisible();
@@ -254,11 +259,119 @@ test('a newer source blocks draft recovery and the old draft remains exportable'
       mimeType: 'application/json',
       buffer: Buffer.from(JSON.stringify(newer)),
     });
-  await page.getByRole('button', { name: /导入乐谱|导入工程|开始导入|打开乐谱/ }).click();
+  await page.getByRole('dialog').getByRole('button', { name: /导入乐谱|导入工程|开始导入|打开乐谱/ }).click();
   await page.getByRole('button', { name: '校对原曲主唱音高', exact: false }).click();
   await expect(page.getByText('原谱在上次校对后已改变。', { exact: false })).toBeVisible();
   await expect(page.getByRole('button', { name: '应用到原曲', exact: true })).toBeDisabled();
   const pending = page.waitForEvent('download');
   await page.getByRole('button', { name: '导出旧草稿', exact: true }).click();
   expect(JSON.parse(await readFile((await (await pending).path())!, 'utf8')).parts[0].notes[0].midi).toBe(62);
+});
+
+test('failed workspace save keeps completed transcription ready to open again', async ({ page }) => {
+  const jobId = 'd'.repeat(32);
+  const result = createBlankProject();
+  result.title = '识别结果恢复测试';
+  await page.route('**/api/health', (route) => route.fulfill({ json: {
+    status: 'ok', engines: { ffmpeg: true, yourMT3: true, game: true, demucs: true, quality: true },
+  } }));
+  await page.route('**/api/analyze', (route) => route.fulfill({ json: {
+    id: jobId, status: 'queued', progress: 0, stage: 'queued', message: '',
+  } }));
+  await page.route(`**/api/jobs/${jobId}`, (route) => route.fulfill({ json: {
+    id: jobId, status: 'complete', progress: 100, stage: 'complete', message: '', project: result,
+  } }));
+  await page.goto('/tests/browser-storage.html');
+  await page.getByRole('button', { name: '工程库', exact: true }).click();
+  await page.getByRole('button', { name: '导入音乐', exact: true }).click();
+  await page.getByLabel('选择音乐文件').setInputFiles({
+    name: 'resume.wav', mimeType: 'audio/wav', buffer: Buffer.from('RIFF-test-audio'),
+  });
+  await page.getByRole('button', { name: '开始转谱', exact: true }).click();
+  await expect(page.getByRole('alert').filter({ hasText: '识别结果已保留' })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('coro.pending-analysis.v1'))).toBe(jobId);
+  await page.getByRole('button', { name: '关闭对话框' }).click();
+  await expect(page.getByRole('heading', { name: 'Storage Guard Fixture', exact: true, level: 1 })).toBeVisible();
+  await page.getByRole('button', { name: 'Allow archival', exact: true }).click();
+  await page.getByRole('button', { name: '工程库', exact: true }).click();
+  await page.getByRole('button', { name: '导入音乐', exact: true }).click();
+  await expect(page.getByRole('heading', { name: result.title, exact: true, level: 1 })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('coro.pending-analysis.v1'))).toBeNull();
+  await page.getByRole('button', { name: '工程库', exact: true }).click();
+  await page.getByRole('button', { name: /^Storage Guard Fixture/ }).click();
+  expect((await exportProject(page)).parts[0].notes[0].lyric).toBe('keep this edit');
+});
+
+test('library backup opens whole-workspace export and downloads a portable bundle', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: '工程库', exact: true }).click();
+  await page.getByRole('button', { name: '导出备份', exact: true }).click();
+  await expect(page.getByRole('radio', { name: /^便携工程/ })).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByLabel('导出声部')).toBeHidden();
+  await expect(page.getByLabel('包含分离音轨', { exact: false })).toBeHidden();
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: '导出文件', exact: true }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect((await download).suggestedFilename()).toMatch(/^Blue Hour.*\.coro$/);
+  await page.getByRole('button', { name: '工程库', exact: true }).click();
+  await expect(page.getByText('当前版本已生成便携工程', { exact: false })).toBeVisible();
+});
+
+test('a score completed during cancellation remains available with a tempo choice', async ({ page }) => {
+  const jobId = 'e'.repeat(32);
+  const musicxml = await readFile('tests/fixtures/omr-review/twinkle/source.musicxml', 'utf8');
+  const running = { id: jobId, status: 'running', progress: 80, stage: 'transcribing', message: '' };
+  const completed = {
+    ...running, status: 'complete', progress: 100, musicxml,
+    source: { filename: '识谱速度测试.pdf', engine: 'homr' },
+  };
+  let ready = false;
+  await page.route('**/api/health', (route) => route.fulfill({ json: {
+    status: 'ok', engines: { omr: { ready: true, engines: { homr: { ready: true } } } },
+  } }));
+  await page.route('**/api/omr', (route) => route.fulfill({ json: running }));
+  await page.route(`**/api/omr/jobs/${jobId}`, (route) => {
+    if (route.request().method() === 'DELETE') ready = true;
+    return route.fulfill({ json: ready ? completed : running });
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: '工程库', exact: true }).click();
+  await page.getByRole('button', { name: '导入音乐', exact: true }).click();
+  await page.getByLabel('选择音乐文件').setInputFiles({
+    name: 'score.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 fixture'),
+  });
+  await expect(page.getByRole('combobox', { name: '识谱引擎' })).toBeHidden();
+  await page.getByRole('button', { name: '识别并生成乐谱', exact: true }).click();
+  await page.getByRole('button', { name: '取消识谱', exact: true }).click();
+  await expect(page.getByText('原谱未标注速度', { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('coro.pending-analysis.v1'))).toBe(`omr:${jobId}`);
+  await page.reload();
+  await page.getByRole('button', { name: '以 100 BPM 打开', exact: true }).click();
+  await expect(page.getByRole('heading', { name: '识谱速度测试', exact: true, level: 1 })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('coro.pending-analysis.v1'))).toBeNull();
+});
+
+test('importing a different score with the same ID keeps the saved edit recoverable', async ({ page }) => {
+  const source = createBlankProject();
+  source.title = '同编号原稿';
+  source.parts[0].notes = [{ id: 'edited', midi: 64, start: 0, duration: 1, velocity: .8, lyric: '保留这句' }];
+  const incoming = structuredClone(source);
+  incoming.title = '同编号导入稿';
+  incoming.parts[0].notes[0].lyric = '新歌词';
+  await page.goto('/tests/browser-review.html');
+  for (const score of [source, incoming]) {
+    await page.getByRole('button', { name: '工程库', exact: true }).click();
+    await page.getByRole('button', { name: '导入音乐', exact: true }).click();
+    await page.getByLabel('选择音乐文件').setInputFiles({
+      name: 'score.coro.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(score)),
+    });
+    await page.getByRole('button', { name: '导入乐谱', exact: true }).click();
+    await expect(page.getByRole('heading', { name: score.title, exact: true, level: 1 })).toBeVisible();
+  }
+  await page.getByRole('button', { name: '工程库', exact: true }).click();
+  await page.getByRole('button', { name: '命名版本', exact: true }).click();
+  await page.getByRole('button', { name: /重新导入前的备份.*同编号原稿/ }).click();
+  const recovered = await exportProject(page);
+  expect(recovered.parts[0].notes[0].lyric).toBe('保留这句');
+  expect(recovered.id).not.toBe(source.id);
 });

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   CircleNotch,
   Headphones,
@@ -17,6 +17,7 @@ import type { PlaybackMode, PlaybackState } from '../lib/audio';
 import { metronomeGrid } from '../lib/audio';
 import type { ScoreProject } from '../lib/types';
 import { beatsPerBar } from '../lib/music';
+import ScoreNavigator from './ScoreNavigator';
 import { timeLabel } from './Waveform';
 import BackgroundTimbreSelect from './BackgroundTimbreSelect';
 import type { BackgroundTimbre } from '../lib/auditionTimbre';
@@ -71,6 +72,28 @@ function NumberSetting({
   );
 }
 
+const PositionDisplay = memo(function PositionDisplay({
+  bar,
+  beat,
+  elapsed,
+  duration,
+}: {
+  bar: number;
+  beat: number;
+  elapsed: string;
+  duration: string;
+}) {
+  return (
+    <div className="position-display">
+      <strong>
+        <b className="position-digit" key={bar}>{String(bar).padStart(2, '0')}</b>
+        <span>:<b className="position-digit" key={beat}>{String(beat).padStart(2, '0')}</b></span>
+      </strong>
+      <small>{elapsed} / {duration}</small>
+    </div>
+  );
+});
+
 interface Props {
   project: ScoreProject;
   backgroundTimbre?: BackgroundTimbre;
@@ -89,6 +112,7 @@ interface Props {
   onPlay: (shouldPlay: boolean) => void;
   onStop: () => void;
   onPrevious: () => void;
+  onSeekBar: (bar: number) => void;
   onTempo: (tempo: number) => void;
   onMetronome: () => void;
   onCountIn: (enabled: boolean) => void;
@@ -114,6 +138,7 @@ export default function TransportBar({
   onPlay,
   onStop,
   onPrevious,
+  onSeekBar,
   onTempo,
   onMetronome,
   onCountIn,
@@ -124,21 +149,29 @@ export default function TransportBar({
   const settingsId = useId();
   const settingsTrigger = useRef<HTMLButtonElement>(null);
   const settingsPanel = useRef<HTMLDivElement>(null);
+  const closeSettings = useCallback(() => {
+    settingsPanel.current?.hidePopover();
+    settingsTrigger.current?.focus({ preventScroll: true });
+  }, []);
   useEffect(() => {
     // Native popovers are not focus traps: Tab can leave the last input while
     // the panel remains open. Handle Escape for that state too, before the
     // score editor's global keyboard shortcuts or native dismissal run.
     const onEscape = (event: KeyboardEvent) => {
       const panel = settingsPanel.current;
-      if (event.key !== 'Escape' || !panel?.matches(':popover-open')) return;
+      if (
+        event.key !== 'Escape' ||
+        !panel?.matches(':popover-open') ||
+        panel.contains(event.target as Node) ||
+        document.querySelector('dialog[open]')
+      ) return;
       event.preventDefault();
       event.stopPropagation();
-      panel.hidePopover();
-      settingsTrigger.current?.focus();
+      closeSettings();
     };
     document.addEventListener('keydown', onEscape, true);
     return () => document.removeEventListener('keydown', onEscape, true);
-  }, []);
+  }, [closeSettings]);
   const barLength = beatsPerBar(project);
   const currentBar = Math.min(project.measures, Math.floor(state.beat / barLength) + 1);
   const sourceTempo = project.originalAudio?.tempo ?? project.tempo;
@@ -149,6 +182,7 @@ export default function TransportBar({
       : (state.beat * 60) / project.tempo;
   const grid = metronomeGrid(project);
   const beatIndex = Math.floor((state.beat % barLength) / grid.step);
+  const playLabel = busy ? '正在载入音频' : state.playing ? '暂停' : '播放';
   return (
     <footer
       className={`transport transport-compact ${state.playing ? 'is-playing' : ''}`}
@@ -165,7 +199,8 @@ export default function TransportBar({
         </button>
         <button
           className={`play-button ${busy ? 'loading' : ''}`}
-          aria-label={state.playing ? '暂停' : '播放'}
+          aria-label={playLabel}
+          aria-busy={busy}
           disabled={busy}
           onPointerDown={() => {
             // Committing a focused tempo/range input pauses audio on blur.
@@ -184,29 +219,27 @@ export default function TransportBar({
             onPlay(shouldPlay);
           }}
         >
-          {busy ? (
-            <CircleNotch className="spin" size={21} />
-          ) : state.playing ? (
-            <Pause size={21} weight="fill" />
-          ) : (
-            <Play size={21} weight="fill" />
-          )}
+          <span className="play-icon" key={playLabel} aria-hidden="true">
+            {busy ? (
+              <CircleNotch className="spin" size={21} />
+            ) : state.playing ? (
+              <Pause size={21} weight="fill" />
+            ) : (
+              <Play size={21} weight="fill" />
+            )}
+          </span>
           <span>{busy ? '载入' : state.playing ? '暂停' : '播放'}</span>
         </button>
         <button className="icon-button" aria-label="停止并回到开始" title="停止并回到开始" onClick={onStop}>
           <Stop size={17} weight="fill" />
         </button>
       </div>
-      <div className="position-display">
-        <strong>
-          {String(currentBar).padStart(2, '0')}
-          <span>:{String(beatIndex + 1).padStart(2, '0')}</span>
-        </strong>
-        <small>
-          {timeLabel(currentSeconds)} /{' '}
-          {timeLabel(mode === 'source' ? (project.originalAudio?.duration ?? scoreSeconds) : scoreSeconds)}
-        </small>
-      </div>
+      <PositionDisplay
+        bar={currentBar}
+        beat={beatIndex + 1}
+        elapsed={timeLabel(currentSeconds)}
+        duration={timeLabel(mode === 'source' ? (project.originalAudio?.duration ?? scoreSeconds) : scoreSeconds)}
+      />
       <div className="transport-mode" aria-label="试听来源">
         <button
           aria-label="选择谱曲播放"
@@ -241,6 +274,7 @@ export default function TransportBar({
           ))}
         </div>}
       </div>
+      <ScoreNavigator project={project} bar={currentBar} onSeek={onSeekBar} />
       <button
         className="playback-settings-trigger"
         ref={settingsTrigger}
@@ -269,14 +303,20 @@ export default function TransportBar({
         className="playback-settings"
         popover="auto"
         aria-label="播放设置"
-        onKeyDown={(event) => event.stopPropagation()}
+        onKeyDown={(event) => {
+          event.stopPropagation();
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            closeSettings();
+          }
+        }}
       >
         <div className="playback-settings-heading">
           <strong>播放设置</strong>
           <button
             className="icon-button"
-            popoverTarget={settingsId}
-            popoverTargetAction="hide"
+            type="button"
+            onClick={closeSettings}
             aria-label="关闭播放设置"
           >
             <X size={17} />

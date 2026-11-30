@@ -12,6 +12,8 @@ import App from './App';
 import './styles.css';
 import './workspace.css';
 import './components/TransportBar.css';
+import './score-desk.css';
+import './motion.css';
 
 class ErrorBoundary extends React.Component<React.PropsWithChildren, { error?: Error }> {
   state: { error?: Error } = {};

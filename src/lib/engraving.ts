@@ -309,7 +309,7 @@ export interface EngravingBox {
 /** Opt-in reading correction: multi-voice staff names can sit above their staff
  * in abcjs 6.7.2. Match the rendered staff's line/voice identity, not note Y. */
 export function alignEngravingStaffNames(systems: SVGSVGElement[]): number {
-  let moved = 0;
+  const adjustments: Array<{ label: SVGTextElement; delta: number }> = [];
   for (const svg of systems) {
     for (const label of svg.querySelectorAll<SVGTextElement>('text.abcjs-voice-name')) {
       if (label.hasAttribute('transform')) continue;
@@ -321,13 +321,12 @@ export function alignEngravingStaffNames(systems: SVGSVGElement[]): number {
       if (!staff) continue;
       const staffBox = staff.getBBox(), labelBox = label.getBBox();
       const delta = staffBox.y + staffBox.height / 2 - labelBox.y - labelBox.height / 2;
-      if (Number.isFinite(delta) && Math.abs(delta) > 1) {
-        label.setAttribute('transform', `translate(0 ${delta})`);
-        moved++;
-      }
+      if (Number.isFinite(delta) && Math.abs(delta) > 1) adjustments.push({ label, delta });
     }
   }
-  return moved;
+  // Apply after all geometry reads so one label does not invalidate the next read.
+  for (const { label, delta } of adjustments) label.setAttribute('transform', `translate(0 ${delta})`);
+  return adjustments.length;
 }
 
 /** abcjs 6.7.2 moves every "ornament" above a beamed note clear of its beam.
@@ -338,10 +337,18 @@ export function alignEngravingStaffNames(systems: SVGSVGElement[]): number {
 export function alignEngravingArpeggios(systems: SVGSVGElement[]): number {
   let moved = 0;
   for (const svg of systems) {
-    for (const note of svg.querySelectorAll<SVGGElement>('g.abcjs-note')) {
-      const segments = [...note.querySelectorAll<SVGPathElement>('path[data-name="scripts.arpeggio"]')];
+    const segmentsByNote = new Map<SVGGElement, SVGPathElement[]>();
+    for (const segment of svg.querySelectorAll<SVGPathElement>('path[data-name="scripts.arpeggio"]')) {
+      const note = segment.closest<SVGGElement>('g.abcjs-note');
+      if (!note) continue;
+      const segments = segmentsByNote.get(note);
+      if (segments) segments.push(segment);
+      else segmentsByNote.set(note, [segment]);
+    }
+    const adjustments: Array<{ segment: SVGPathElement; delta?: number }> = [];
+    for (const [note, segments] of segmentsByNote) {
       const heads = [...note.querySelectorAll<SVGGraphicsElement>('.abcjs-notehead')];
-      if (!segments.length || !heads.length) continue;
+      if (!heads.length) continue;
       const headBoxes = heads.map(head => head.getBBox());
       const top = Math.min(...headBoxes.map(box => box.y));
       const bottom = Math.max(...headBoxes.map(box => box.y + box.height));
@@ -360,13 +367,17 @@ export function alignEngravingArpeggios(systems: SVGSVGElement[]): number {
       const needed = Math.max(1, Math.floor((bottom - top) / headHeight) + 1);
       boxes.forEach(({ segment, box }, index) => {
         if (index >= needed) {
-          segment.setAttribute('visibility', 'hidden');
+          adjustments.push({ segment });
           return;
         }
         const targetY = bottom + headHeight / 2 - height - index * headHeight;
-        segment.setAttribute('transform', `translate(0 ${targetY - box.y})`);
+        adjustments.push({ segment, delta: targetY - box.y });
       });
       moved++;
+    }
+    for (const { segment, delta } of adjustments) {
+      if (delta === undefined) segment.setAttribute('visibility', 'hidden');
+      else segment.setAttribute('transform', `translate(0 ${delta})`);
     }
   }
   return moved;
