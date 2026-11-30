@@ -4,6 +4,7 @@ import { archiveWorkspace, readLibrary, deleteLibraryEntry, recordBundleExport, 
 import { createDemoProject } from '../src/lib/demo';
 import { localAudioJobId } from '../src/lib/audioSource';
 import {
+  inspectWorkspace,
   parseProject,
   readWorkspace,
   saveWorkspace,
@@ -45,9 +46,7 @@ describe('local project preservation and import safety', () => {
       tempo: 92,
     };
     saveWorkspace({ source: project, active: 'source', savedAt: 'now' });
-    expect(readWorkspace()).toMatchObject({
-      kind: 'ready', workspace: { source: { originalAudio: { url: `local:${project.id}` } } },
-    });
+    expect(readWorkspace()?.source.originalAudio?.url).toBe(`local:${project.id}`);
     expect(project.originalAudio.url).toBe('blob:secret-local-handle');
   });
   it('never automatically fetches a remote imported audio URL', () => {
@@ -114,13 +113,14 @@ describe('local project preservation and import safety', () => {
     const state = { source: createDemoProject(), active: 'source' as const, savedAt: 'old' };
     store.set('coro.session.v1', JSON.stringify(state));
     store.set('coro.library.v1', JSON.stringify([state]));
-    expect(readWorkspace()).toMatchObject({ kind: 'ready', workspace: state, raw: store.get('coro.session.v1') });
+    expect(readWorkspace()).toEqual(state);
+    expect(inspectWorkspace()).toEqual({ kind: 'ready', workspace: state, raw: store.get('coro.session.v1') });
     expect((await readLibrary()).map(entry => entry.workspace)).toEqual([state]);
     saveWorkspace(state);
     await archiveWorkspace(state);
     expect(store.get('coro.session.v1')).toMatch(/^coro-z1:/);
     expect(store.has('coro.library.v1')).toBe(false);
-    expect(readWorkspace()).toMatchObject({ kind: 'ready', workspace: state, raw: store.get('coro.session.v1') });
+    expect(readWorkspace()).toEqual(state);
     expect((await readLibrary()).map(entry => entry.workspace)).toEqual([state]);
   });
   it('saves a complete dense score when plain JSON would exceed the available quota', () => {
@@ -137,25 +137,40 @@ describe('local project preservation and import safety', () => {
       },
     });
     saveWorkspace(state);
-    expect(readWorkspace()).toMatchObject({ kind: 'ready', workspace: state, raw: store.get('coro.session.v1') });
+    expect(readWorkspace()).toEqual(state);
   });
   it('distinguishes an empty slot, invalid cache and blocked browser storage', () => {
     const store = memoryStore();
-    expect(readWorkspace()).toEqual({ kind: 'empty' });
+    expect(readWorkspace()).toBeUndefined();
+    expect(inspectWorkspace()).toEqual({ kind: 'empty' });
     store.set('coro.session.v1', '');
-    expect(readWorkspace()).toEqual({ kind: 'unreadable', raw: '' });
+    expect(readWorkspace()).toBeUndefined();
+    expect(inspectWorkspace()).toEqual({ kind: 'unreadable', raw: '' });
     vi.stubGlobal('localStorage', { getItem: () => { throw new Error('SecurityError'); } });
-    expect(readWorkspace()).toEqual({ kind: 'unavailable' });
+    expect(inspectWorkspace()).toEqual({ kind: 'unavailable' });
   });
   it('will not overwrite an unreadable project written after the active session started', () => {
     const store = memoryStore();
     const state = { source: createDemoProject(), active: 'source' as const, savedAt: 'now' };
     saveWorkspace(state);
-    const raw = JSON.stringify({ ...state, nextDocument: state.source });
+    const raw = JSON.stringify({ ...state, active: 'arrangement', arrangement: { ...state.source, version: 999 } });
     store.set('coro.session.v1', raw);
-    expect(readWorkspace()).toEqual({ kind: 'unreadable', raw });
+    expect(readWorkspace()).toBeUndefined();
+    expect(inspectWorkspace()).toEqual({ kind: 'unreadable', raw });
     expect(() => saveWorkspace(state)).toThrow('无法读取当前缓存');
     expect(store.get('coro.session.v1')).toBe(raw);
+  });
+  it('keeps opaque workspace metadata through the legacy read and save API', () => {
+    const store = memoryStore();
+    const source = createDemoProject();
+    const arrangement = { ...source, id: 'known-arrangement' };
+    const metadata = { futureSessionField: { labels: ['保留'], selected: null } };
+    const raw = JSON.stringify({ source, arrangement, active: 'arrangement', savedAt: 'old', ...metadata });
+    store.set('coro.session.v1', raw);
+    const current = readWorkspace()!;
+    expect(current[current.active]?.id).toBe(arrangement.id);
+    saveWorkspace({ ...current, savedAt: 'new' });
+    expect(readWorkspace()).toMatchObject({ ...metadata, savedAt: 'new' });
   });
   it('retains more than twelve manually edited projects and immutable named versions', async () => {
     memoryStore();
