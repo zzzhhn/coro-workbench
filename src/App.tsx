@@ -87,7 +87,6 @@ import {
 import {
   downloadFile,
   getLocalAudio,
-  readWorkspace,
   saveLocalAudio,
   saveWorkspace,
   serializeProject,
@@ -184,7 +183,7 @@ export default function App({
   initialWorkspace?: WorkspaceState;
   audition?: LoadedAudition & { exit: (next?: WorkspaceState) => void };
 } = {}) {
-  const initial = useMemo(() => audition?.workspace ?? initialWorkspace ?? readWorkspace(), []);
+  const initial = useMemo(() => audition?.workspace ?? initialWorkspace, []);
   const [source, setSource] = useState<ScoreProject>(initial?.source ?? createDemoProject());
   const [arrangement, setArrangement] = useState<ScoreProject | undefined>(initial?.arrangement);
   const [comparison, setComparison] = useState<ScoreProject | undefined>(initial?.comparison);
