@@ -489,6 +489,12 @@ export function validateProject(project: ScoreProject): string[] {
       !optionalText(options.leadPartId) ||
       (options.variant !== undefined && (!Number.isSafeInteger(options.variant) || options.variant < 0)) ||
       (options.engine !== undefined && !Object.hasOwn(arrangementMethods, options.engine)) ||
+      (options.groovePhrasing !== undefined && options.groovePhrasing !== 'responsive' && options.groovePhrasing !== 'pulse') ||
+      (options.sopranoDevelopment !== undefined && options.sopranoDevelopment !== 'whole-song') ||
+      (options.sopranoEnsemble !== undefined && options.sopranoEnsemble !== 'choir') ||
+      (options.sopranoPhrase !== undefined && (!options.sopranoPhrase || !Number.isSafeInteger(options.sopranoPhrase.first) ||
+        !Number.isSafeInteger(options.sopranoPhrase.last) || options.sopranoPhrase.first < 1 ||
+        options.sopranoPhrase.last < options.sopranoPhrase.first)) ||
       (options.accompanimentIds !== undefined &&
         (!Array.isArray(options.accompanimentIds) || options.accompanimentIds.length > 32 ||
           options.accompanimentIds.some((id) => !boundedText(id)))) ||
@@ -554,12 +560,27 @@ interface Segment {
   tripletEnd?: boolean;
 }
 
+function firstGroupAtOrAfter(lane: readonly NoteGroup[], beat: number): number {
+  let low = 0;
+  let high = lane.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (lane[middle].start < beat) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
 function measureSegments(lane: NoteGroup[], start: number, duration: number): Segment[] {
   const end = start + duration;
   const result: Segment[] = [];
   let cursor = start;
-  for (const group of lane) {
-    if (group.start >= end - EPSILON || group.start + group.duration <= start + EPSILON) continue;
+  // Engraving packs each lane in time order. The previous group can tie into this bar.
+  const first = Math.max(0, firstGroupAtOrAfter(lane, start) - 1);
+  for (let index = first; index < lane.length; index++) {
+    const group = lane[index];
+    if (group.start >= end - EPSILON) break;
+    if (group.start + group.duration <= start + EPSILON) continue;
     const begin = Math.max(start, group.start);
     const finish = Math.min(end, group.start + group.duration);
     if (begin > cursor + EPSILON)
@@ -819,11 +840,17 @@ export function toAbc(
   // systems of barsPerSystem bars (one bar for extremely dense bars).
   const systemPlan = planSystems(layoutOf(project), firstMeasure, lastMeasure, (bar) => {
     const firstBar = bar - 1;
-    const peakAttacks = Math.max(0, ...voices.flatMap(staff => staff.lanes.flatMap(({ lane }) =>
-      Array.from({ length: barsPerSystem }, (_, offset) => lane.filter(group =>
-        group.start >= (firstBar + offset) * barLength
-        && group.start < (firstBar + offset + 1) * barLength).length))));
-    return peakAttacks > 24 ? 1 : barsPerSystem;
+    for (const staff of voices) {
+      for (const { lane } of staff.lanes) {
+        let start = firstGroupAtOrAfter(lane, firstBar * barLength);
+        for (let offset = 1; offset <= barsPerSystem; offset++) {
+          const end = firstGroupAtOrAfter(lane, (firstBar + offset) * barLength);
+          if (end - start > 24) return 1;
+          start = end;
+        }
+      }
+    }
+    return barsPerSystem;
   });
   for (const [systemIndex, systemStart] of systemPlan.starts.entries()) {
     const firstBar = systemStart - 1;
@@ -1469,6 +1496,11 @@ export function fromMusicXml(xml: string): ScoreProject {
     ),
   );
   const partDefinitions = allNamed(kids(named(children, 'part-list')), 'score-part');
+  const instrumentById = new Map(partDefinitions.flatMap(definition =>
+    allNamed(kids(definition), 'midi-instrument').map(instrument => [attrs(instrument)['@_id'], instrument] as const),
+  ));
+  const audiveris = allNamed(kids(named(kids(named(children, 'identification')), 'encoding')), 'software')
+    .some(node => /Audiveris/i.test(textOf(node)));
   const warnings = new Set<string>();
   let tempoFound = false;
   let meterFound = false;
@@ -1481,8 +1513,13 @@ export function fromMusicXml(xml: string): ScoreProject {
     const originalId = attrs(partNode)['@_id'];
     const definition = partDefinitions.find((item) => attrs(item)['@_id'] === originalId);
     const midiInstrument = named(kids(definition), 'midi-instrument');
-    const channel = childNumber(midiInstrument, 'midi-channel', partIndex + 1);
-    const percussion = channel === 10 || Boolean(named(kids(midiInstrument), 'midi-unpitched'));
+    const channel = childNumber(midiInstrument, 'midi-channel', 0);
+    const kit = allNamed(kids(definition), 'midi-instrument').some(item => named(kids(item), 'midi-unpitched'));
+    // Audiveris also numbers pitched staves sequentially through channel 10.
+    const pitchedStaffOnDrumChannel = audiveris && channel === 10 && !kit &&
+      allNamed(kids(partNode), 'measure').some(measure =>
+        allNamed(kids(measure), 'note').some(note => named(kids(note), 'pitch')));
+    const percussion = kit || (channel === 10 && !pitchedStaffOnDrumChannel);
     const part: ScorePart = {
       id: newId('part'),
       name: childText(definition, 'part-name') || `声部 ${partIndex + 1}`,
@@ -1663,10 +1700,7 @@ export function fromMusicXml(xml: string): ScoreProject {
               transpose;
           } else if (unpitched) {
             const instrumentId = attrs(named(kids(node), 'instrument'))['@_id'];
-            const drumDefinition =
-              allNamed(kids(definition), 'midi-instrument').find(
-                (item) => attrs(item)['@_id'] === instrumentId,
-              ) ?? midiInstrument;
+            const drumDefinition = instrumentById.get(instrumentId) ?? midiInstrument;
             midi = childNumber(drumDefinition, 'midi-unpitched', 39) - 1;
           }
           const voice = childText(node, 'voice') || '1';

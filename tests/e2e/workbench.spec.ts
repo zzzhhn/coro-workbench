@@ -21,6 +21,8 @@ test('original -> vocal arrangement -> editable score -> MIDI export', async ({ 
   await page.getByRole('button', { name: /一键编成阿卡贝拉/ }).click();
   await page.getByRole('button', { name: '生成阿卡贝拉谱', exact: true }).click();
   await expect(page.getByRole('tab', { name: /阿卡贝拉/ })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('.source-badge')).toHaveText('阿卡贝拉编配稿');
+  await expect(page.locator('.arrangement-version-heading')).toContainText('当前编配');
   // Click painted notation, not the potentially empty center of an SVG group.
   await page.getByTestId('score-note').first().locator('path').first().click();
   const originalPitch = await page.locator('.selected-pitch h3').textContent();
@@ -32,6 +34,7 @@ test('original -> vocal arrangement -> editable score -> MIDI export', async ({ 
   await page.getByRole('button', { name: '撤销', exact: true }).click();
   await page.getByRole('button', { name: '撤销', exact: true }).click();
   await page.getByRole('tab', { name: '原曲总谱', exact: true }).click();
+  await expect(page.locator('.source-badge')).toHaveText('原创示例');
   await expect(page.getByTestId('score-note')).toHaveCount(originalNotes);
   await page.getByRole('tab', { name: /阿卡贝拉/ }).click();
   await page.getByRole('button', { name: '导出', exact: true }).click();

@@ -123,6 +123,11 @@ Frontend: <http://127.0.0.1:5173/>. Backend health:
 <http://127.0.0.1:8765/api/health>. Keep the terminal open. On macOS,
 `Start-Coro.command` is an equivalent launcher. It only stops its own processes.
 
+The workbench reports its checkout, frontend source fingerprint and backend port at
+`/__coro/frontend-runtime`. Startup and doctor verify all three before reusing a
+frontend. A static review snapshot can display the same song title on a different
+port. Use the main workbench address above for editing and playback.
+
 The backend is not hot-reloaded. Startup and doctor compare the running server's
 startup source fingerprint and checkout identity against this directory. A stale,
 unidentified or different-checkout server is not silently reused or stopped.
@@ -152,6 +157,14 @@ library entries migrate in a single transaction and are removed from their old
 location only after success. Projects are never evicted by a count limit; only
 the recent view is limited to 12 other projects. Records already evicted by an
 older release cannot be reconstructed by this migration.
+
+For a fixed listening link, place a portable score in the checkout's local
+`output/auditions/` directory, compute its SHA-256, and open
+`/?audition=/output/auditions/NAME.coro&sha256=HEX&doc=arrangement` on the
+workbench origin. URL-encode the filename. Use `doc=source` to hear the
+original score. The workbench verifies the bundle before opening an isolated
+copy with all measures and the saved instruments. Edits can be saved separately.
+The score file stays local.
 
 Named versions preserve source and arrangement together and open as independent
 copies. Explicit deletion removes the selected library record, not media assets.

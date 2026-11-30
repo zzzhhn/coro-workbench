@@ -1,3 +1,4 @@
+import { arrangementMethods } from './arrangementEngines';
 import { arrangeGroove } from './arrangeGroove';
 import { arrangeJazzBallad } from './arrangeJazzBallad';
 import { arrangeLyrical } from './arrangeLyrical';
@@ -449,6 +450,8 @@ function mergeSustains(notes: NoteEvent[]): NoteEvent[] {
 }
 
 export function arrangeForVoices(source: ScoreProject, options: ArrangementOptions): ScoreProject {
+  if (options.engine !== undefined && !Object.hasOwn(arrangementMethods, options.engine))
+    throw new Error('此工作台未安装该编配方法，请选择可用的方法。');
   const errors = validateProject(source);
   if (errors.length) throw new Error(errors.join('\n'));
   if (options.preset === 'solo-satb') {

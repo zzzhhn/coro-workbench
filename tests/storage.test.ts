@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
-import { archiveWorkspace, readLibrary, deleteLibraryEntry, recordBundleExport, workspaceFingerprint } from '../src/lib/library';
+import { archiveWorkspace, readLibrary, deleteLibraryEntry, recordBundleExport, workspaceFingerprint, preserveImportCollision } from '../src/lib/library';
 import { createDemoProject } from '../src/lib/demo';
 import { localAudioJobId } from '../src/lib/audioSource';
 import {
+  inspectWorkspace,
   parseProject,
   readWorkspace,
   saveWorkspace,
@@ -113,6 +114,7 @@ describe('local project preservation and import safety', () => {
     store.set('coro.session.v1', JSON.stringify(state));
     store.set('coro.library.v1', JSON.stringify([state]));
     expect(readWorkspace()).toEqual(state);
+    expect(inspectWorkspace()).toEqual({ kind: 'ready', workspace: state, raw: store.get('coro.session.v1') });
     expect((await readLibrary()).map(entry => entry.workspace)).toEqual([state]);
     saveWorkspace(state);
     await archiveWorkspace(state);
@@ -137,6 +139,39 @@ describe('local project preservation and import safety', () => {
     saveWorkspace(state);
     expect(readWorkspace()).toEqual(state);
   });
+  it('distinguishes an empty slot, invalid cache and blocked browser storage', () => {
+    const store = memoryStore();
+    expect(readWorkspace()).toBeUndefined();
+    expect(inspectWorkspace()).toEqual({ kind: 'empty' });
+    store.set('coro.session.v1', '');
+    expect(readWorkspace()).toBeUndefined();
+    expect(inspectWorkspace()).toEqual({ kind: 'unreadable', raw: '' });
+    vi.stubGlobal('localStorage', { getItem: () => { throw new Error('SecurityError'); } });
+    expect(inspectWorkspace()).toEqual({ kind: 'unavailable' });
+  });
+  it('will not overwrite an unreadable project written after the active session started', () => {
+    const store = memoryStore();
+    const state = { source: createDemoProject(), active: 'source' as const, savedAt: 'now' };
+    saveWorkspace(state);
+    const raw = JSON.stringify({ ...state, active: 'arrangement', arrangement: { ...state.source, version: 999 } });
+    store.set('coro.session.v1', raw);
+    expect(readWorkspace()).toBeUndefined();
+    expect(inspectWorkspace()).toEqual({ kind: 'unreadable', raw });
+    expect(() => saveWorkspace(state)).toThrow('无法读取当前缓存');
+    expect(store.get('coro.session.v1')).toBe(raw);
+  });
+  it('keeps opaque workspace metadata through the legacy read and save API', () => {
+    const store = memoryStore();
+    const source = createDemoProject();
+    const arrangement = { ...source, id: 'known-arrangement' };
+    const metadata = { futureSessionField: { labels: ['保留'], selected: null } };
+    const raw = JSON.stringify({ source, arrangement, active: 'arrangement', savedAt: 'old', ...metadata });
+    store.set('coro.session.v1', raw);
+    const current = readWorkspace()!;
+    expect(current[current.active]?.id).toBe(arrangement.id);
+    saveWorkspace({ ...current, savedAt: 'new' });
+    expect(readWorkspace()).toMatchObject({ ...metadata, savedAt: 'new' });
+  });
   it('retains more than twelve manually edited projects and immutable named versions', async () => {
     memoryStore();
     const source = createDemoProject();
@@ -160,6 +195,26 @@ describe('local project preservation and import safety', () => {
     const state = { source: createDemoProject(), active: 'source' as const, savedAt: 'now' };
     memory.set('coro.library.v1', JSON.stringify([state]));
     expect(await readLibrary()).toHaveLength(1);
+  });
+  it('backs up the saved edit and arrangement only when an import collides with different contents', async () => {
+    memoryStore();
+    const source = createDemoProject();
+    const original = { source, active: 'source' as const, savedAt: '2026-11-01' };
+    expect(await preserveImportCollision(original)).toBe(false);
+    const arrangement = { ...structuredClone(source), id: 'previous-arrangement' };
+    const edited = structuredClone(original);
+    edited.source.parts[0].notes[0].lyric = 'keep my edit';
+    const previous = { ...edited, arrangement, active: 'arrangement' as const };
+    await archiveWorkspace(previous);
+    expect(await preserveImportCollision({ ...previous, active: 'source', savedAt: '2026-11-02' })).toBe(false);
+    expect(await preserveImportCollision(original)).toBe(true);
+    await archiveWorkspace(original);
+    const saved = await readLibrary();
+    expect(saved.find((entry) => entry.kind === 'project')?.workspace).toEqual(original);
+    const backup = saved.find((entry) => entry.kind === 'version');
+    expect(backup?.workspace.source.parts[0].notes[0].lyric).toBe('keep my edit');
+    expect(backup?.workspace.arrangement?.id).toBe('previous-arrangement');
+    expect(backup?.workspace.active).toBe('arrangement');
   });
   it('records generated bundles without claiming future edits are backed up', async () => {
     memoryStore();

@@ -3,7 +3,7 @@ import { ArrowRight, CircleNotch, FileAudio, WarningCircle } from '@phosphor-ico
 import { getJob, jsonResponse } from '../lib/api';
 import type { ScoreProject } from '../lib/types';
 import { VOCAL_INPUT_LABELS, type VocalInputChoice } from '../lib/vocalRebuild';
-import { CURRENT_PIPELINE_GENERATION } from '../lib/provenance';
+import { generationStatus } from '../lib/provenance';
 
 interface ProjectRow {
   id: string;
@@ -88,9 +88,11 @@ export default function LocalResults({
             <span>
               <strong>
                 {row.title}
-                <em className={row.pipeline === CURRENT_PIPELINE_GENERATION ? 'pipeline-tag current' : 'pipeline-tag legacy'}>
-                  {row.pipeline === CURRENT_PIPELINE_GENERATION ? '当前流水线' : '旧版流水线'}
-                </em>
+                {row.pipeline ? (
+                  <em className={`pipeline-tag ${generationStatus(row.pipeline)}`}>
+                    转写流水线 {row.pipeline}
+                  </em>
+                ) : <em className="pipeline-tag">转写版本未记录</em>}
               </strong>
               <small>
                 {row.analyzedSeconds <= 0

@@ -8,6 +8,27 @@ acceptance. Bobby's ear and the human reference score are.
 Legend: solid = runs in production; dashed = in progress on a branch;
 `(eval)` = evaluation only, never feeds inference.
 
+## 2026-11-30 · Reopening the same arrangement for listening
+
+The startup check verifies the frontend checkout, its source fingerprint and its backend port.
+An audio project can carry a transcription generation. Older audio projects can lack that
+field. Coro warns when the source provides evidence of an earlier generation or legacy
+engine. A derived arrangement inherits source metadata, so its listening version is
+identified separately.
+
+```mermaid
+flowchart LR
+  link[Local audition link] --> bytes[Read and hash the portable score]
+  bytes -->|Matches| doc[Open the requested source or arrangement]
+  bytes -->|Mismatch or missing| stop[Show error and offer return to workspace]
+  doc --> play[Render the score and play its saved instruments]
+  doc --> edits[Edit an isolated copy]
+  edits --> save[Save a named copy or export]
+```
+
+A listening link selects a specific file and document on this computer.
+The normal home page resumes the browser's saved workspace.
+
 ## 2026-11-18: locked arrangement excerpts and reproducible comparisons
 
 ```mermaid
@@ -1510,3 +1531,31 @@ Ranked by the research report (`evidence/research-20261109/REPORT.md`, private):
 - Confidence-driven local review with undo.
 - MuScriptor real-mix recognition experiment. Its weights are CC BY-NC, so it
   is research only.
+
+### 印刷乐队谱的乐器归轨与回放
+
+在「导入乐谱 → 识谱引擎」选 Audiveris 可以处理带文本层的矢量乐队谱。鼓组与有音高乐器可在同一份 MusicXML 中共存。阿卡贝拉谱继承的源录音信息只描述输入；编配版本由编配设置与实际声部决定。
+
+```mermaid
+flowchart TD
+    PDF[矢量 PDF] --> RAW[Audiveris 原始识谱与分页谱表几何]
+    PDF --> LABEL[读取谱表左侧的印刷乐器名]
+    RAW --> MATCH[逐系统对应乐器名与物理谱表]
+    LABEL --> MATCH
+    MATCH --> BOOK[在工程副本中重建声部并导出 MusicXML]
+    RAW --> CHECK{逐小节核对原有音符的音高、起拍、时值}
+    BOOK --> CHECK
+    CHECK -->|一致| KIT[核对 GM 鼓件编号及已有鼓事件]
+    CHECK -->|不一致或缺少证据| ORIGINAL[保留原始转写]
+    PDF --> CROSS[鼓谱上方叉形音头的印刷坐标]
+    CROSS --> KIT
+    KIT -->|同一谱行与唯一识谱拍位| HAT[补记推断的闭镲起音]
+    KIT -->|其余| SCORE[导入总谱]
+    HAT --> SCORE
+    ORIGINAL --> SCORE
+    SCORE --> PLAY[按乐器音色播放，鼓组走鼓件渲染]
+```
+
+同一系统出现多个同名乐器时，轨道序号表示可见谱表从上到下的顺序。跨系统隐藏谱表时，演奏者身份仍需复核。叉形音头用作闭镲的依据限于五线鼓谱的常用位置；开闭镲、同形吊镲、非标准鼓谱和引擎漏掉的整行需要对原谱校订。原始导出、归轨副本及匹配统计保存在本地任务目录。拍号与小节线仍来自识谱引擎。
+
+在 Solo + SATB 的律动编配中，「女高随合唱入拍」可单独启用。候选先找和声换位时 Alto、Tenor、Bass 的真实起音，再判断附近的女高能否共用该起音。延续共同音要检查主唱与内声部的音程、和弦、歌词和换气。通往集体强拍的短上行或下行保留自己的节奏。试听时固定 Solo、Alto、Tenor、Bass、和声、速度和音色，先比较总混音，再单听女高。若进拍更整齐却遮住主唱、破坏回应或难以呼吸，保留原版。

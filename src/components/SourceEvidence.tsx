@@ -174,7 +174,7 @@ export default function SourceEvidence({
         <div className="legacy-pipeline" role="status">
           <Info size={15} />
           <span>
-            这份转写来自<b>{provenance.reason}</b>，不是当前 v5 流水线（YourMT3+ 多声部 + GAME 主唱 + 新版钢琴记谱）。谱面、琶音和声部分配都会不同。
+            原曲转写使用了<b>{provenance.reason}</b>。可用当前流水线生成一份新谱作对照。
           </span>
           {onReanalyze && (
             <button className="text-button" onClick={onReanalyze}>
@@ -190,7 +190,7 @@ export default function SourceEvidence({
           onClick={() => setExpanded((value) => !value)}
         >
           {pages.length ? <FileText size={16} /> : <Info size={16} />}
-          <span>{pages.length ? `原谱对照 · ${pages.length} 页` : '转写修正提案'}</span>
+          <span>{pages.length ? `原谱对照 · ${pages.length} 页` : project.arrangement ? '原曲转写修正提案' : '转写修正提案'}</span>
           {analysis?.uncertaintyIntervals?.length ? (
             <b className="uncertainty-count">{analysis.uncertaintyIntervals.length} 段待定</b>
           ) : null}

@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { backendMismatch, corePorts, runtimeIdentity, supportedNode } from './runtime.mjs';
+import { frontendIdentity, frontendMismatch, frontendRuntimePath } from './frontend-runtime.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const children = [];
@@ -55,6 +56,17 @@ if (!existsSync(python)) {
   process.exit(1);
 }
 
+const frontend = await probe(`http://127.0.0.1:${ports.frontend}${frontendRuntimePath}`);
+if (frontend) {
+  const identity = await frontend.json().catch(() => null);
+  const mismatch = frontendMismatch(identity, frontendIdentity(root, ports.backend));
+  if (mismatch || !frontend.ok) {
+    console.error(`端口 ${ports.frontend}：${mismatch ?? '工作台无法读取'}。请核对正在使用的入口。`);
+    process.exit(1);
+  }
+  console.log(`Using existing Coro workbench with matching source on ${ports.frontend}.`);
+}
+
 const backend = await probe(`http://127.0.0.1:${ports.backend}/api/health`);
 if (backend) {
   const health = await backend.json().catch(() => null);
@@ -66,14 +78,7 @@ if (backend) {
   console.log(`Using existing Coro audio engine with matching source on ${ports.backend}.`);
 } else run(python, ['-m', 'uvicorn', 'server.app:app', '--host', '127.0.0.1', '--port', String(ports.backend)]);
 
-const frontend = await probe(`http://127.0.0.1:${ports.frontend}/`);
-if (frontend) {
-  const html = await frontend.text();
-  if (!html.includes('Coro')) {
-    console.error(`Port ${ports.frontend} belongs to another application. Nothing was stopped.`);
-    close(1);
-  } else console.log(`Using existing Coro workbench on ${ports.frontend}.`);
-} else
+if (!frontend)
   run(process.execPath, [
     'node_modules/vite/bin/vite.js',
     '--host',

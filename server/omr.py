@@ -374,14 +374,18 @@ def summarize_musicxml(xml: str, pages: int, logs: str, read_text: bool, engine:
     return {"pages": pages, "parts": len(parts), "pitchedNotes": pitched, "unpitchedNotes": percussion, "noteElements": len(root.findall(".//note")), "measures": max((len(part.findall("measure")) for part in parts), default=0), "engineWarnings": warning_count, "rhythmWarnings": rhythm}, notices
 
 
+def _audiveris_command(local_home: Path) -> list[str]:
+    app = omr_home() / "Audiveris.app" / "Contents"
+    java = app / "runtime" / "Contents" / "Home" / "bin" / "java"
+    classpath = f"{app / 'app' / 'audiveris.jar'}{os.pathsep}{app / 'app' / '*'}"
+    return [str(java), "-Djava.awt.headless=true", f"-Duser.home={local_home}", "-Dfile.encoding=UTF-8", "-Djava.net.useSystemProxies=false", "-Dhttp.proxyHost=127.0.0.1", "-Dhttp.proxyPort=9", "-Dhttps.proxyHost=127.0.0.1", "-Dhttps.proxyPort=9", "--enable-native-access=ALL-UNNAMED", "--add-exports=java.desktop/sun.awt.image=ALL-UNNAMED", "-XX:ActiveProcessorCount=4", "-Xms256m", "-Xmx4g", "-cp", classpath, "Audiveris", "-batch"]
+
+
 def _recognition_attempt(directory: Path, input_path: Path, output: Path, log_path: Path, page_count: int, read_text: bool, status: OmrStatus, progress_floor: int = 18) -> tuple[int, str]:
     output.mkdir(exist_ok=True)
     local_home = directory / "runtime-home"
     local_home.mkdir(exist_ok=True)
-    app = omr_home() / "Audiveris.app" / "Contents"
-    java = app / "runtime" / "Contents" / "Home" / "bin" / "java"
-    classpath = f"{app / 'app' / 'audiveris.jar'}{os.pathsep}{app / 'app' / '*'}"
-    command = [str(java), "-Djava.awt.headless=true", f"-Duser.home={local_home}", "-Dfile.encoding=UTF-8", "-Djava.net.useSystemProxies=false", "-Dhttp.proxyHost=127.0.0.1", "-Dhttp.proxyPort=9", "-Dhttps.proxyHost=127.0.0.1", "-Dhttps.proxyPort=9", "--enable-native-access=ALL-UNNAMED", "--add-exports=java.desktop/sun.awt.image=ALL-UNNAMED", "-XX:ActiveProcessorCount=4", "-Xms256m", "-Xmx4g", "-cp", classpath, "Audiveris", "-batch", "-transcribe", "-export", "-constant", f"org.audiveris.omr.text.tesseract.TesseractOCR.useOCR={str(read_text).lower()}", "-output", str(output), "--", str(input_path)]
+    command = _audiveris_command(local_home) + ["-transcribe", "-export", "-constant", f"org.audiveris.omr.text.tesseract.TesseractOCR.useOCR={str(read_text).lower()}", "-output", str(output), "--", str(input_path)]
     env = dict(os.environ, HOME=str(local_home), TESSDATA_PREFIX=str(omr_home() / "tessdata"), OMP_NUM_THREADS="2")
     status.check_cancelled()
     with log_path.open("wb") as log:
@@ -640,6 +644,34 @@ def _audiveris_attempt(directory: Path, pages: list[Path], read_text: bool, stat
     return outputs[0], logs, code, resampling
 
 
+def _printed_instrument_export(directory, request, mxl, status):
+    from .omr_instruments import route_book, same_written_events, add_printed_hats, normalize_audiveris_kit
+
+    archive = mxl.with_suffix(".omr")
+    pdf = directory / request["input"]
+    if pdf.suffix.lower() != ".pdf" or not archive.is_file():
+        return None
+    work = directory / "instrument-review"
+    work.mkdir(exist_ok=True)
+    routed = work / "instruments.omr"
+    evidence = route_book(archive, pdf, request.get("first_page", 1), routed)
+    if not evidence:
+        return None
+    status.update(92, "routing", "按原谱各系统的乐器名归轨，核对音符与鼓谱。")
+    home = directory / "runtime-home"
+    code = _run_logged(_audiveris_command(home) + ["-export", "-output", str(work), "--", str(routed)],
+                       work, dict(os.environ, HOME=str(home)), work / "export.log", time.monotonic() + 180, status)
+    if code or not routed.with_suffix(".mxl").is_file():
+        return None
+    new_xml = read_musicxml(routed.with_suffix(".mxl"))
+    if not same_written_events(read_musicxml(mxl), new_xml):
+        return None
+    new_xml, hits = add_printed_hats(normalize_audiveris_kit(new_xml), evidence.pop("hats"))
+    evidence["confirmedHatOnsets"] = hits
+    atomic_json(work / "evidence.json", evidence)
+    return new_xml, evidence
+
+
 def recognize(directory: Path, request: dict) -> None:
     status = OmrStatus(directory)
     started = time.monotonic()
@@ -673,6 +705,19 @@ def recognize(directory: Path, request: dict) -> None:
     if engine == "audiveris":
         result_path, logs, code, resampling = _audiveris_attempt(directory, pages, read_text, status, notices)
     xml = read_musicxml(result_path)
+    if engine == "audiveris":
+        from .omr_instruments import normalize_audiveris_kit
+        xml = normalize_audiveris_kit(xml)
+        try:
+            routed = _printed_instrument_export(directory, request, result_path, status)
+        except Cancelled:
+            raise
+        except Exception:
+            logging.exception("Printed staff routing unavailable; preserving raw recognition")
+            routed = None
+        if routed:
+            xml, identity = routed
+            notices.append(f"按 PDF 乐器名核对了 {identity['matched']}/{identity['physicalParts']} 行谱表。可辨的鼓组叉形踩镲起音补入 {identity['confirmedHatOnsets']} 个；未标明的鼓件和同名谱表仍需复核。")
     stats, recognition_notices = summarize_musicxml(xml, len(pages), logs, read_text, engine, engine == "homr" and bool(request.get("text_layer", False)))
     if engine == "homr" and engine_stats.get("partsPerPage"):
         stats["partsPerPage"] = "/".join(map(str, engine_stats["partsPerPage"]))

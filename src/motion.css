@@ -1,0 +1,200 @@
+:root {
+  --motion-press: 75ms;
+  --motion-quick: 130ms;
+  --motion-standard: 190ms;
+  --motion-progress: 250ms;
+  --motion-spin: 900ms;
+  --motion-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+  --motion-distance: 4px;
+}
+
+button,
+select {
+  transition:
+    background-color var(--motion-quick) var(--motion-in-out),
+    border-color var(--motion-quick) var(--motion-in-out),
+    color var(--motion-quick) var(--motion-in-out),
+    transform var(--motion-quick) var(--motion-out);
+}
+
+button:not(:disabled):active {
+  transform: translateY(0.5px) scale(0.98);
+  transition-duration: var(--motion-press);
+}
+
+button[aria-busy='true']:disabled {
+  cursor: progress;
+  opacity: 0.72;
+}
+
+.modal[open] {
+  animation: surface-in var(--motion-standard) var(--motion-out) both;
+  overscroll-behavior: contain;
+}
+
+/* Keep the scrim outside the dialog so its fade can finish after React unmounts it. */
+@supports selector(.app-shell:has(.modal[open])) {
+  .app-shell::after {
+    content: '';
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    visibility: hidden;
+    opacity: 0;
+    pointer-events: none;
+    background: #1c243859;
+    transition:
+      opacity var(--motion-quick) var(--motion-in-out),
+      visibility var(--motion-quick);
+  }
+
+  .app-shell:has(.modal[open])::after {
+    visibility: visible;
+    opacity: 1;
+    transition-duration: var(--motion-standard), 0s;
+  }
+
+  .app-shell .modal::backdrop {
+    background: transparent;
+    backdrop-filter: none;
+  }
+}
+
+/* Safari versions without discrete top-layer transitions still get the entrance. */
+[popover]:popover-open {
+  animation: surface-in var(--motion-quick) var(--motion-out) both;
+}
+
+@supports (transition-behavior: allow-discrete) and (overlay: auto) {
+  [popover] {
+    opacity: 0;
+    translate: 0 var(--motion-distance);
+    pointer-events: none;
+    transition:
+      opacity var(--motion-quick) var(--motion-in-out),
+      translate var(--motion-quick) var(--motion-out),
+      display var(--motion-quick) allow-discrete,
+      overlay var(--motion-quick) allow-discrete;
+  }
+
+  [popover]:popover-open {
+    animation: none;
+    opacity: 1;
+    translate: none;
+    pointer-events: auto;
+  }
+
+  @starting-style {
+    [popover]:popover-open {
+      opacity: 0;
+      translate: 0 var(--motion-distance);
+    }
+  }
+}
+
+.source-expand > svg:last-child,
+.evidence-toggle > svg:last-child,
+.toggle-visual::after {
+  transition: transform var(--motion-quick) var(--motion-out);
+}
+
+.source-region-panel,
+.range-bar,
+.chord-inline {
+  animation: surface-in var(--motion-standard) var(--motion-out) both;
+}
+
+.job-progress,
+.export-progress,
+.workflow-status,
+.rebuild-result,
+.error-message,
+.toast {
+  animation: status-in var(--motion-quick) var(--motion-out) both;
+}
+
+.job-progress progress::-webkit-progress-value {
+  transition: width var(--motion-progress) var(--motion-out);
+}
+
+.spin {
+  animation-duration: var(--motion-spin);
+}
+
+.position-display .position-digit,
+.play-button .play-icon {
+  display: inline-block;
+  font: inherit;
+  animation: readout-in var(--motion-quick) var(--motion-out) both;
+}
+
+.play-button .play-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+
+@keyframes surface-in {
+  from {
+    opacity: 0;
+    translate: 0 var(--motion-distance);
+  }
+  to {
+    opacity: 1;
+    translate: none;
+  }
+}
+
+@keyframes status-in {
+  from { opacity: 0.55; }
+  to { opacity: 1; }
+}
+
+@keyframes readout-in {
+  from { opacity: 0.65; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button,
+  select,
+  .app-shell::after,
+  .app-shell:has(.modal[open])::after,
+  [popover],
+  .source-expand > svg:last-child,
+  .evidence-toggle > svg:last-child,
+  .toggle-visual::after {
+    transition: none;
+  }
+
+  .job-progress progress::-webkit-progress-value {
+    transition: none;
+  }
+
+  button:not(:disabled):active {
+    transform: none;
+  }
+
+  .modal[open],
+  [popover]:popover-open,
+  .source-region-panel,
+  .range-bar,
+  .chord-inline,
+  .job-progress,
+  .export-progress,
+  .workflow-status,
+  .rebuild-result,
+  .error-message,
+  .toast,
+  .spin,
+  .position-display .position-digit,
+  .play-button .play-icon {
+    animation: none;
+  }
+}
+
+@media print {
+  .app-shell::after {
+    display: none;
+  }
+}
