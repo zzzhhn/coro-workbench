@@ -7,7 +7,6 @@ const KEY = 'coro.session.v1';
 const DATABASE = 'coro-local-audio';
 const STORE = 'audio';
 const localAssetKeys = new Map<string, string>();
-const workspaceFields = new Set(['source', 'arrangement', 'comparison', 'active', 'savedAt']);
 let lastKnownWorkspaceRaw: string | undefined;
 
 export function registerLocalAssetUrl(url: string, key: string): void {
@@ -61,7 +60,7 @@ function writeWorkspace(state: WorkspaceState, expected: string | null): string 
 function decodeWorkspace(raw: string): WorkspaceState | undefined {
   try {
     const state = decodeLocalState(raw) as WorkspaceState | null;
-    if (!state || typeof state !== 'object' || Object.keys(state).some((key) => !workspaceFields.has(key))) return undefined;
+    if (!state || typeof state !== 'object') return undefined;
     if (state.active !== 'source' && (state.active !== 'arrangement' || !state.arrangement)) return undefined;
     if (typeof state.savedAt !== 'string') return undefined;
     if (validateProject(state.source).length) return undefined;
@@ -73,7 +72,7 @@ function decodeWorkspace(raw: string): WorkspaceState | undefined {
   }
 }
 
-export function readWorkspace(): WorkspaceRead {
+export function inspectWorkspace(): WorkspaceRead {
   let raw: string | null;
   try {
     raw = localStorage.getItem(KEY);
@@ -85,6 +84,11 @@ export function readWorkspace(): WorkspaceRead {
   if (!workspace) return { kind: 'unreadable', raw };
   lastKnownWorkspaceRaw = raw;
   return { kind: 'ready', workspace, raw };
+}
+
+export function readWorkspace(): WorkspaceState | undefined {
+  const result = inspectWorkspace();
+  return result.kind === 'ready' ? result.workspace : undefined;
 }
 
 export function saveWorkspace(state: WorkspaceState): void {

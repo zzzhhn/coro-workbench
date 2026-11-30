@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import App from '../App';
 import { createBlankProject } from '../lib/demo';
-import { downloadFile, readWorkspace, replaceUnreadableWorkspace, type WorkspaceState } from '../lib/storage';
+import { downloadFile, inspectWorkspace, replaceUnreadableWorkspace, type WorkspaceState } from '../lib/storage';
 
 function downloadCache(raw: string) {
   const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-');
@@ -9,7 +9,7 @@ function downloadCache(raw: string) {
 }
 
 export default function WorkspaceGate({ initialWorkspace }: { initialWorkspace?: WorkspaceState }) {
-  const [result, setResult] = useState(readWorkspace);
+  const [result, setResult] = useState(inspectWorkspace);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
 
@@ -18,7 +18,7 @@ export default function WorkspaceGate({ initialWorkspace }: { initialWorkspace?:
 
   const retry = () => {
     setFailure('');
-    setResult(readWorkspace());
+    setResult(inspectWorkspace());
   };
   const openAnother = async (raw: string) => {
     const next: WorkspaceState = initialWorkspace ?? {
