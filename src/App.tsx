@@ -172,6 +172,7 @@ const newHistory = (): Record<ActiveDocument, History> => ({
 const cleanError = (error: unknown) => (error instanceof Error ? error.message : '操作未完成，请重试。');
 const scoreDuration = (project: ScoreProject) =>
   (project.measures * beatsPerBar(project) * 60) / project.tempo;
+const defaultPageSize = 4;
 
 export default function App() {
   const initial = useMemo(() => readWorkspace(), []);
@@ -244,7 +245,8 @@ export default function App() {
   const [loopStart, setLoopStart] = useState(1);
   const [loopEnd, setLoopEnd] = useState(Math.min(4, project.measures));
   const [zoom, setZoom] = useState(100);
-  const [pageSize, setPageSize] = useState<4 | 8 | 'all'>(4);
+  const [pageSize, setPageSize] = useState<4 | 8 | 'all'>(defaultPageSize);
+  const [pendingFullScore, setPendingFullScore] = useState<{ projectId: string }>();
   const [barDraft, setBarDraft] = useState<string>();
   const [printing, setPrinting] = useState(false);
   const [showConfidence, setShowConfidence] = useState(true);
@@ -290,9 +292,11 @@ export default function App() {
   const totalBeats = project.measures * barLength;
   const currentBar = Math.max(1, Math.min(project.measures, Math.floor(playingState.beat / barLength) + 1));
   const measureRange = pageSize === 'all' ? undefined : scoreWindow(project.measures, currentBar, pageSize);
+  const openingFullScore = pageSize === 'all' && pendingFullScore?.projectId === project.id;
+  const visibleMeasures = openingFullScore ? scoreWindow(project.measures, currentBar, defaultPageSize) : measureRange;
   const visibleChords = project.chords.flatMap((chord, index) => {
     const bar = Math.floor(chord.start / barLength) + 1;
-    return !measureRange || (bar >= measureRange.start && bar <= measureRange.end) ? [{ chord, index, bar }] : [];
+    return !visibleMeasures || (bar >= visibleMeasures.start && bar <= visibleMeasures.end) ? [{ chord, index, bar }] : [];
   });
   const denseScore = project.parts.length >= 8 || project.measures > 24;
   const partsOpen = panelPreference.parts ?? (wideDesk && !denseScore);
@@ -349,7 +353,10 @@ export default function App() {
     };
   }, [clearPlaybackRequest, notify, stopPlayback]);
   useEffect(() => {
-    const beforePrint = () => flushSync(() => setPrinting(true));
+    const beforePrint = () => flushSync(() => {
+      setPendingFullScore(undefined);
+      setPrinting(true);
+    });
     const afterPrint = () => setPrinting(false);
     window.addEventListener('beforeprint', beforePrint);
     window.addEventListener('afterprint', afterPrint);
@@ -358,6 +365,31 @@ export default function App() {
       window.removeEventListener('afterprint', afterPrint);
     };
   }, []);
+  useEffect(() => {
+    if (!openingFullScore || playingState.playing || audioBusy || chordInline || dialog) return;
+    const score = document.querySelector('.score-scroll');
+    const activity = ['pointerdown', 'pointermove', 'pointerup', 'wheel', 'scroll'] as const;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expand = () => {
+      if (score?.matches(':active') || score?.querySelector('.rubber-band')) {
+        schedule();
+        return;
+      }
+      setPendingFullScore(current => current === pendingFullScore ? undefined : current);
+    };
+    const schedule = () => {
+      clearTimeout(timer);
+      timer = setTimeout(expand, 120);
+    };
+    // Paint the opening, then wait for a quiet interval of score interaction.
+    for (const event of activity) score?.addEventListener(event, schedule, { passive: true });
+    const frame = requestAnimationFrame(schedule);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+      for (const event of activity) score?.removeEventListener(event, schedule);
+    };
+  }, [openingFullScore, pendingFullScore, playingState.playing, audioBusy, chordInline, dialog]);
   useEffect(() => {
     let live = true;
     const check = () =>
@@ -550,8 +582,14 @@ export default function App() {
     if (workspaceRef.current.active === 'arrangement') setArrangement(next);
     else setSource(next);
   }, [stopPlayback]);
+  const stageFullScore = (next: ScoreProject) => {
+    const large = pageSize === 'all' &&
+      (next.measures > 32 || next.parts.reduce((count, part) => count + part.notes.length, 0) > 768);
+    setPendingFullScore(large ? { projectId: next.id } : undefined);
+  };
   const resetEditor = (next: ScoreProject) => {
     stopPlayback(0);
+    stageFullScore(next);
     setBarDraft(undefined);
     setSelectedPartId(next.parts[0].id);
     setSelection(undefined);
@@ -2104,7 +2142,7 @@ export default function App() {
               <CaretLeft size={15} />
             </button>
             <span className="measure-range" aria-live="polite">
-              {measureRange
+              {openingFullScore ? '展开全曲…' : measureRange
                 ? `${measureRange.start}–${measureRange.end} / ${project.measures}`
                 : `全曲 · ${project.measures} 小节`}
             </span>
@@ -2139,7 +2177,10 @@ export default function App() {
             className="measure-page-size"
             aria-label="每段显示小节"
             value={pageSize}
-            onChange={(event) => setPageSize(event.target.value === 'all' ? 'all' : event.target.value === '8' ? 8 : 4)}
+            onChange={(event) => {
+              setPendingFullScore(undefined);
+              setPageSize(event.target.value === 'all' ? 'all' : event.target.value === '8' ? 8 : defaultPageSize);
+            }}
           >
             <option value={4}>每段 4 小节</option>
             <option value={8}>每段 8 小节</option>
@@ -2244,7 +2285,7 @@ export default function App() {
             playing={playingState.playing}
             zoom={zoom}
             showConfidence={showConfidence}
-            measureRange={printing ? undefined : measureRange}
+            measureRange={printing ? undefined : visibleMeasures}
             onSelect={selectNote}
             readingMode={tab === 'practice'}
             rangeKeys={tab === 'workbench' ? (spanKeys ?? rangeKeys) : undefined}
@@ -2386,6 +2427,7 @@ export default function App() {
           onPitchReview={(seconds) => {
             stopPlayback();
             setPitchReviewSeconds(seconds);
+            if (active !== 'source') stageFullScore(source);
             setActive('source');
             setTab('workbench');
             setMobilePanel(undefined);

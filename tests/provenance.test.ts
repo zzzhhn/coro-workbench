@@ -15,6 +15,10 @@ describe('transcription provenance', () => {
     expect(pipelineStatus(project)).toEqual({ kind: 'unknown' });
     project.source.pipeline = { generation: 'v4' };
     expect(pipelineStatus(project)).toEqual({ kind: 'legacy', reason: '流水线 v4' });
+    for (const generation of ['v6', 'experimental']) {
+      project.source.pipeline = { generation };
+      expect(pipelineStatus(project)).toEqual({ kind: 'unknown' });
+    }
     project.source.pipeline = { generation: 'v5', revision: 'abc123' };
     expect(pipelineStatus(project)).toEqual({ kind: 'current', revision: 'abc123' });
   });

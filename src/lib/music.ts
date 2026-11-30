@@ -560,12 +560,27 @@ interface Segment {
   tripletEnd?: boolean;
 }
 
+function firstGroupAtOrAfter(lane: readonly NoteGroup[], beat: number): number {
+  let low = 0;
+  let high = lane.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (lane[middle].start < beat) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
 function measureSegments(lane: NoteGroup[], start: number, duration: number): Segment[] {
   const end = start + duration;
   const result: Segment[] = [];
   let cursor = start;
-  for (const group of lane) {
-    if (group.start >= end - EPSILON || group.start + group.duration <= start + EPSILON) continue;
+  // Engraving packs each lane in time order. The previous group can tie into this bar.
+  const first = Math.max(0, firstGroupAtOrAfter(lane, start) - 1);
+  for (let index = first; index < lane.length; index++) {
+    const group = lane[index];
+    if (group.start >= end - EPSILON) break;
+    if (group.start + group.duration <= start + EPSILON) continue;
     const begin = Math.max(start, group.start);
     const finish = Math.min(end, group.start + group.duration);
     if (begin > cursor + EPSILON)
@@ -825,11 +840,17 @@ export function toAbc(
   // systems of barsPerSystem bars (one bar for extremely dense bars).
   const systemPlan = planSystems(layoutOf(project), firstMeasure, lastMeasure, (bar) => {
     const firstBar = bar - 1;
-    const peakAttacks = Math.max(0, ...voices.flatMap(staff => staff.lanes.flatMap(({ lane }) =>
-      Array.from({ length: barsPerSystem }, (_, offset) => lane.filter(group =>
-        group.start >= (firstBar + offset) * barLength
-        && group.start < (firstBar + offset + 1) * barLength).length))));
-    return peakAttacks > 24 ? 1 : barsPerSystem;
+    for (const staff of voices) {
+      for (const { lane } of staff.lanes) {
+        let start = firstGroupAtOrAfter(lane, firstBar * barLength);
+        for (let offset = 1; offset <= barsPerSystem; offset++) {
+          const end = firstGroupAtOrAfter(lane, (firstBar + offset) * barLength);
+          if (end - start > 24) return 1;
+          start = end;
+        }
+      }
+    }
+    return barsPerSystem;
   });
   for (const [systemIndex, systemStart] of systemPlan.starts.entries()) {
     const firstBar = systemStart - 1;
