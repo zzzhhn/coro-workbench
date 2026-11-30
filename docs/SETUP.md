@@ -158,6 +158,14 @@ location only after success. Projects are never evicted by a count limit; only
 the recent view is limited to 12 other projects. Records already evicted by an
 older release cannot be reconstructed by this migration.
 
+For a fixed listening link, place a portable score in the checkout's local
+`output/auditions/` directory, compute its SHA-256, and open
+`/?audition=/output/auditions/NAME.coro&sha256=HEX&doc=arrangement` on the
+workbench origin. URL-encode the filename. Use `doc=source` to hear the
+original score. The workbench verifies the bundle before opening an isolated
+copy with all measures and the saved instruments. Edits can be saved separately.
+The score file stays local.
+
 Named versions preserve source and arrangement together and open as independent
 copies. Explicit deletion removes the selected library record, not media assets.
 The export indicator records that a portable archive was generated and download
