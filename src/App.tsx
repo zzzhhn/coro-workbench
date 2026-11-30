@@ -306,6 +306,11 @@ export default function App({
       : playbackMode !== 'score' ? '试听 · 已切换音源'
         : backgroundTimbre !== 'original' ? '试听 · 已切换音色'
           : '固定试听 · 已核验';
+  useEffect(() => {
+    if (location.pathname !== '/' && location.pathname !== '/index.html') return;
+    const title = source.title.split(' / ')[0].trim() || '未命名乐谱';
+    document.title = auditionLabel ? `${title} · ${auditionLabel} | Coro` : `${title} | Coro`;
+  }, [source.title, auditionLabel]);
   const [savingAudition, setSavingAudition] = useState(false);
   const [auditionSaveError, setAuditionSaveError] = useState('');
   const pendingAssetSignature = [source, arrangement]
@@ -667,7 +672,8 @@ export default function App({
         if (auditionDirty) await saveAuditionCopy();
       } else await archiveWorkspace({ ...snapshot, savedAt: new Date().toISOString() });
       if (incoming) await preserveImportCollision(incoming);
-      if (workspaceRef.current.source !== snapshot.source || workspaceRef.current.arrangement !== snapshot.arrangement) {
+      if (workspaceRef.current.source !== snapshot.source || workspaceRef.current.arrangement !== snapshot.arrangement ||
+          workspaceRef.current.comparison !== snapshot.comparison) {
         notify('保存期间工程有新修改，请再试一次切换。', true);
         return false;
       }

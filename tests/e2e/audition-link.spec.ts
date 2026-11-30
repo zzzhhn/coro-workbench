@@ -22,7 +22,19 @@ const arrangement = arrangeForVoices(source, {
   transpose: 0,
 });
 arrangement.title = '便携包编配';
-const bundle: WorkspaceState = { source, arrangement, active: 'source', savedAt: new Date().toISOString() };
+arrangement.arrangement!.options.engine = 'groove';
+arrangement.arrangement!.options.groovePhrasing = 'pulse';
+const comparison = structuredClone(arrangement);
+comparison.id = 'comparison-groove';
+comparison.title = '对照编配';
+comparison.arrangement!.options.sopranoEnsemble = 'choir';
+const bundle: WorkspaceState = {
+  source,
+  arrangement,
+  comparison,
+  active: 'source',
+  savedAt: new Date().toISOString(),
+};
 const personal = { ...structuredClone(source), title: '用户当前工程' };
 
 const directory = 'output/auditions/';
@@ -102,9 +114,13 @@ test('verified portable audition opens the requested document, edits a copy, and
   await seedWorkspace(page);
   await page.goto(url());
   await expect(page.getByRole('heading', { name: source.title, level: 1 })).toBeVisible();
+  await expect(page).toHaveTitle(`${source.title} · ${filename.slice(0, -5)} | Coro`);
   await expect(page.getByRole('tab', { name: /阿卡贝拉/ })).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByLabel('每段显示小节')).toHaveValue('all');
   await expect(page.getByLabel('背景试听音色')).toHaveValue('original');
+  await page.getByRole('button', { name: /^重新编配 保留原谱/ }).click();
+  await expect(page.getByRole('button', { name: '重新生成编配', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: '关闭对话框' }).click();
   await expect(page.getByText('固定试听 · 已核验', { exact: true })).toBeVisible();
   await expect(page.locator('.audition-identity')).toContainText(filename.slice(0, -5));
   await page.getByRole('tab', { name: '原曲总谱', exact: true }).click();
@@ -122,6 +138,10 @@ test('verified portable audition opens the requested document, edits a copy, and
   const entries = await unpackProjectArchive(await readFile((await (await download).path())!));
   const exported = JSON.parse(strFromU8(entries['manifest.json']));
   expect(exported.workspace.arrangement.title).toBe('试听编配改稿');
+  expect(exported.workspace.arrangement.arrangement.options).toEqual(arrangement.arrangement!.options);
+  expect(exported.workspace.comparison.title).toBe(comparison.title);
+  expect(exported.workspace.comparison.arrangement.options).toEqual(comparison.arrangement!.options);
+  expect(exported.workspace.comparison.parts).toEqual(comparison.parts);
   expect(exported.workspace.source.id).not.toBe(personal.id);
   expect(exported.assets).toHaveLength(1);
   expect(exported.workspace.source.originalAudio.url).toMatch(/^bundle:assets\//);
@@ -130,6 +150,7 @@ test('verified portable audition opens the requested document, edits a copy, and
   await page.getByRole('button', { name: '保存副本并返回', exact: true }).click();
   await expect(page.getByRole('heading', { name: personal.title, level: 1 })).toBeVisible();
   expect(new URL(page.url()).searchParams.has('audition')).toBe(false);
+  await expect(page).toHaveTitle(`${personal.title} | Coro`);
   await page.getByRole('button', { name: '工程库', exact: true }).click();
   await page.getByRole('button', { name: '命名版本', exact: true }).click();
   await expect(page.getByRole('button', { name: /^试听副本/ })).toBeVisible();

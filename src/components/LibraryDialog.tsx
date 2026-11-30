@@ -181,6 +181,7 @@ export default function LibraryDialog({
                       next.source.id = crypto.randomUUID();
                       next.source.title += ` · ${entry.name}`;
                       if (next.arrangement) next.arrangement.id = crypto.randomUUID();
+                      if (next.comparison) next.comparison.id = crypto.randomUUID();
                     }
                     return onOpen(next);
                   })

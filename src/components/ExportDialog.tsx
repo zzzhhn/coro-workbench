@@ -67,7 +67,7 @@ export default function ExportDialog({
   const [stopping, setStopping] = useState(false);
   const [notice, setNotice] = useState('');
   const wholeProject = format === 'bundle' || format === 'json';
-  const hasStems = [workspace?.source ?? project, workspace?.arrangement].some(
+  const hasStems = [workspace?.source ?? project, workspace?.arrangement, workspace?.comparison].some(
     (score) =>
       score &&
       (score.parts.some((part) => part.stemUrl) ||

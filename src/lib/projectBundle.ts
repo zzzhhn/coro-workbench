@@ -84,6 +84,7 @@ export async function createProjectBundle(
     ...workspace,
     source: structuredClone(workspace.source),
     arrangement: workspace.arrangement ? structuredClone(workspace.arrangement) : undefined,
+    comparison: workspace.comparison ? structuredClone(workspace.comparison) : undefined,
   };
   const files: Record<string, Uint8Array> = {};
   const seen = new Map<string, string>();
