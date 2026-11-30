@@ -29,7 +29,7 @@ async function importFixture(page: Page) {
   await page.evaluate((id) => localStorage.setItem('coro.pending-analysis.v1', `omr:${id}`), ID);
   await page.reload();
   // The fixture has no written tempo. Complete the same confirmation as a musician.
-  await page.getByRole('region', { name: '确认速度' }).getByRole('button', { name: /稍后/ }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '以 100 BPM 打开', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'airds-air', exact: true }).first()).toBeVisible({
     timeout: 15000,
   });

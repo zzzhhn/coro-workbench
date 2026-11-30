@@ -1,4 +1,4 @@
-import { Eye, Headphones, Plus, SlidersHorizontal } from '@phosphor-icons/react';
+import { Eye, Headphones, Plus } from '@phosphor-icons/react';
 import { useMemo } from 'react';
 import type { CSSProperties } from 'react';
 import type { ScorePart, ScoreProject } from '../lib/types';
@@ -46,10 +46,6 @@ export default function EnsemblePanel({
           <Plus size={17} />
         </button>
       </div>
-      <div className="mixer-caption">
-        <span>声部 / 音符分布</span>
-        <SlidersHorizontal size={14} />
-      </div>
       <div className="part-list">
         {project.parts.map((part) => (
           <div
@@ -71,7 +67,7 @@ export default function EnsemblePanel({
                 </small>
               </span>
             </button>
-            <div className="part-activity" aria-label={`${part.name} 音符分布`}>
+            <div className="part-activity" role="img" aria-label={`${part.name} 音符分布`}>
               {activity.get(part.id)?.map((value, index) => (
                 <i
                   key={index}
@@ -133,7 +129,7 @@ export default function EnsemblePanel({
       <p className={sourceMode ? 'mixer-warning' : 'panel-footnote'}>
         {sourceMode
           ? '当前听原音频；这里的 M / S 和推子仅控制谱曲。'
-          : 'M 静音　S 独奏　眼睛图标只改变阅览范围'}
+          : 'M 静音　·　S 独奏'}
       </p>
     </section>
   );

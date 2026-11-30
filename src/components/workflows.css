@@ -1,0 +1,292 @@
+.modal:has(> .workflow) {
+  background: var(--panel);
+  color: var(--ink);
+}
+
+.workflow {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.workflow
+  :is(.modal-description, .subtle-note, .engine-status, .privacy-line, .field-label, .export-progress) {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.workflow > .modal-actions {
+  margin: 2px 0 0;
+  padding-top: 14px;
+  border-color: var(--line);
+  flex-wrap: wrap;
+}
+
+.workflow .dropzone {
+  background: var(--soft);
+  border-color: var(--line-strong, var(--line));
+  min-width: 0;
+}
+
+.workflow .dropzone:hover:not(:disabled),
+.workflow .dropzone.dragging {
+  border-color: var(--accent, var(--action));
+}
+
+.workflow .dropzone.has-file {
+  min-height: 0;
+  flex-direction: row;
+  justify-content: flex-start;
+  gap: 12px;
+  padding: 12px;
+  text-align: left;
+}
+
+.workflow .dropzone.has-file .upload-symbol {
+  flex: 0 0 36px;
+  height: 36px;
+  margin: 0;
+  box-shadow: none;
+}
+
+.workflow .dropzone.has-file .upload-symbol svg {
+  width: 21px;
+}
+
+.workflow .dropzone.has-file > strong {
+  min-width: 0;
+}
+
+.workflow .dropzone.has-file > span {
+  margin: 0 0 0 auto;
+}
+
+.workflow-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  align-items: baseline;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.workflow-summary > strong {
+  color: var(--ink);
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.workflow-status {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+  margin: 0;
+}
+
+.workflow-details {
+  min-width: 0;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.workflow-details summary {
+  width: fit-content;
+  color: var(--ink);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 2px 0;
+}
+
+.workflow-details[open] > summary {
+  margin-bottom: 12px;
+}
+
+.workflow-details > :is(.mode-options, .arrange-fields, .import-settings) {
+  margin-top: 0;
+}
+
+.workflow-details > :is(.import-settings, .check-option, .field-label):not(:first-of-type),
+.workflow-details > .mode-options + .import-settings {
+  margin-top: 10px;
+}
+
+.workflow :is(.mode-option, .preset, .export-format, .arrange-engine-choice).selected {
+  border-color: var(--line-strong, var(--line));
+  background: var(--soft);
+  box-shadow: inset 2px 0 var(--accent, var(--action));
+}
+
+.workflow :is(.mode-option.selected > i, .toggle-row input:checked + .toggle-visual) {
+  background: var(--accent, var(--action));
+  border-color: var(--accent, var(--action));
+}
+
+.workflow :is(.preset-check, .export-format.selected > svg:last-child) {
+  color: var(--accent, var(--action));
+}
+
+.workflow :is(.job-progress, .tempo-confirm, .import-note, .error-message, .omr-options, .preset-grid) {
+  margin: 0;
+}
+
+.workflow .omr-options {
+  display: grid;
+  gap: 12px;
+}
+
+.workflow .job-progress progress {
+  accent-color: var(--accent, var(--action));
+}
+
+.workflow .job-progress progress::-webkit-progress-value {
+  background: var(--accent, var(--action));
+}
+
+.workflow .workflow-filename {
+  overflow-wrap: anywhere;
+}
+
+.workflow .import-note,
+.workflow .engine-status {
+  background: var(--soft);
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.workflow .preset-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.workflow .preset {
+  min-height: 77px;
+  padding: 12px;
+  padding-right: 30px;
+}
+
+.workflow .preset small {
+  line-height: 1.5;
+  margin-top: 5px;
+}
+
+.workflow .toggle-row {
+  border-color: var(--line);
+}
+
+.workflow .export-groups {
+  display: grid;
+  gap: 13px;
+}
+
+.workflow .export-group h3 {
+  margin: 0 0 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.workflow .export-formats {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0;
+}
+
+.workflow .export-format {
+  min-height: 42px;
+  padding: 7px 10px;
+  gap: 8px;
+}
+
+.workflow .export-format strong {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.workflow .export-format svg,
+.workflow .current-project svg {
+  flex: 0 0 auto;
+}
+
+.workflow .current-project {
+  padding: 12px;
+  background: var(--soft);
+}
+
+.workflow .current-project > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.workflow .current-project > button {
+  flex: 0 0 auto;
+}
+
+.workflow .library-filters {
+  gap: 6px;
+  margin: 0;
+}
+
+.workflow .library-filters > button {
+  background: var(--panel);
+  color: var(--muted);
+  border-color: var(--line);
+  padding: 7px 10px;
+}
+
+.workflow .library-filters > [aria-pressed='true'] {
+  background: var(--soft);
+  color: var(--ink);
+  border-color: var(--line-strong, var(--line));
+}
+
+.workflow .library-version-form {
+  margin: 0;
+}
+
+.workflow .library-version-form input {
+  padding: 7px 9px;
+  min-height: 34px;
+  border: 1px solid var(--line-strong, var(--line));
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--ink);
+}
+
+.workflow .library-list > .subtle-note {
+  padding: 8px 2px;
+}
+
+.workflow-library > .text-button,
+.workflow-health-retry {
+  justify-self: start;
+}
+
+.workflow .local-results {
+  margin: 0;
+  background: var(--panel);
+}
+
+@media (max-width: 520px) {
+  .workflow > .modal-actions,
+  .workflow .current-project {
+    gap: 8px;
+  }
+
+  .workflow .dropzone.has-file {
+    flex-wrap: wrap;
+  }
+
+  .workflow .dropzone.has-file > span {
+    width: 100%;
+    margin-left: 48px;
+  }
+}

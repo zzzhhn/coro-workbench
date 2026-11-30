@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <title>Score playback fixture</title>
+  <link rel="stylesheet" href="/src/workspace.css" />
+  <div id="score-host" class="score-scroll" style="height: 540px"></div>
+  <script type="module">
+    import ScoreView from '/src/components/ScoreView.tsx';
+    import { mountScorePlayback } from '/tests/browser-score-playback.ts';
+    mountScorePlayback(ScoreView);
+  </script>
+</html>

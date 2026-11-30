@@ -340,6 +340,7 @@ export class PlaybackEngine {
   private options?: PlaybackOptions;
   private source?: HTMLAudioElement;
   private sourceNode?: MediaElementAudioSourceNode;
+  private mediaPlaybackGeneration?: number;
   private partPanners: StereoPannerNode[] = [];
   private listener?: (state: PlaybackState) => void;
 
@@ -411,6 +412,20 @@ export class PlaybackEngine {
     this.sourceNode?.disconnect();
     this.source = undefined;
     this.sourceNode = undefined;
+    this.mediaPlaybackGeneration = undefined;
+  }
+  private async playMedia(media: HTMLAudioElement, generation: number) {
+    this.mediaPlaybackGeneration = generation;
+    try {
+      await media.play();
+    } catch (error) {
+      if (generation !== this.generation) return;
+      this.mediaPlaybackGeneration = undefined;
+      throw error;
+    }
+    // The same element may already belong to a newer play or seek request.
+    if (generation !== this.generation &&
+      (media !== this.source || this.mediaPlaybackGeneration !== this.generation)) media.pause();
   }
   private dropContext() {
     this.releaseMedia();
@@ -487,11 +502,8 @@ export class PlaybackEngine {
       );
       media.playbackRate = project.tempo / sourceTempo;
       media.preservesPitch = true;
-      await media.play();
-      if (generation !== this.generation) {
-        media.pause();
-        return;
-      }
+      await this.playMedia(media, generation);
+      if (generation !== this.generation) return;
     } else {
       // Only the opening seconds must be ready before the first note sounds.
       // Everything else keeps decoding while playback runs; the scheduler looks
@@ -590,7 +602,10 @@ export class PlaybackEngine {
           );
           this.beat = options.loopStart;
           this.nextClick = Math.ceil(options.loopStart / clickGrid.step) * clickGrid.step;
-          void this.source.play().catch(() => this.pause());
+          const generation = this.generation;
+          void this.playMedia(this.source, generation).catch(() => {
+            if (generation === this.generation) this.pause();
+          });
         } else {
           this.pause();
           this.beat = 0;
@@ -694,6 +709,7 @@ export class PlaybackEngine {
   private idleTimer?: ReturnType<typeof setTimeout>;
   pause() {
     this.generation++;
+    this.mediaPlaybackGeneration = undefined;
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
     for (const source of this.nodes) {

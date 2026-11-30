@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
-import { archiveWorkspace, readLibrary, deleteLibraryEntry, recordBundleExport, workspaceFingerprint } from '../src/lib/library';
+import { archiveWorkspace, readLibrary, deleteLibraryEntry, recordBundleExport, workspaceFingerprint, preserveImportCollision } from '../src/lib/library';
 import { createDemoProject } from '../src/lib/demo';
 import { localAudioJobId } from '../src/lib/audioSource';
 import {
@@ -160,6 +160,26 @@ describe('local project preservation and import safety', () => {
     const state = { source: createDemoProject(), active: 'source' as const, savedAt: 'now' };
     memory.set('coro.library.v1', JSON.stringify([state]));
     expect(await readLibrary()).toHaveLength(1);
+  });
+  it('backs up the saved edit and arrangement only when an import collides with different contents', async () => {
+    memoryStore();
+    const source = createDemoProject();
+    const original = { source, active: 'source' as const, savedAt: '2026-11-01' };
+    expect(await preserveImportCollision(original)).toBe(false);
+    const arrangement = { ...structuredClone(source), id: 'previous-arrangement' };
+    const edited = structuredClone(original);
+    edited.source.parts[0].notes[0].lyric = 'keep my edit';
+    const previous = { ...edited, arrangement, active: 'arrangement' as const };
+    await archiveWorkspace(previous);
+    expect(await preserveImportCollision({ ...previous, active: 'source', savedAt: '2026-11-02' })).toBe(false);
+    expect(await preserveImportCollision(original)).toBe(true);
+    await archiveWorkspace(original);
+    const saved = await readLibrary();
+    expect(saved.find((entry) => entry.kind === 'project')?.workspace).toEqual(original);
+    const backup = saved.find((entry) => entry.kind === 'version');
+    expect(backup?.workspace.source.parts[0].notes[0].lyric).toBe('keep my edit');
+    expect(backup?.workspace.arrangement?.id).toBe('previous-arrangement');
+    expect(backup?.workspace.active).toBe('arrangement');
   });
   it('records generated bundles without claiming future edits are backed up', async () => {
     memoryStore();
