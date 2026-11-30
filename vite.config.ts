@@ -1,6 +1,7 @@
 import { defineConfig, normalizePath, searchForWorkspaceRoot } from 'vite';
 import { realpathSync } from 'node:fs';
 import react from '@vitejs/plugin-react';
+import { reportWorkbenchRuntime } from './scripts/workbenchRuntime';
 import { fileURLToPath } from 'node:url';
 
 export function privateFileDeny(root: string) {
@@ -34,7 +35,7 @@ const backend = `http://127.0.0.1:${process.env.CORO_BACKEND_PORT ?? 8765}`;
 const frontendPort = process.env.CORO_FRONTEND_PORT;
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), reportWorkbenchRuntime(Number(new URL(backend).port))],
   ...(frontendPort && frontendPort !== '5173' ? { cacheDir: `node_modules/.vite-${frontendPort}` } : {}),
   server: {
     proxy: { '/api': backend },

@@ -53,7 +53,10 @@ export default function ScoreNavigator({project, bar, onSeek}: {
     </span>
     <input type="range" aria-label="全曲定位" aria-valuetext={`第 ${position} 小节，共 ${project.measures} 小节`}
       min={1} max={project.measures} value={position} disabled={project.measures < 2}
-      onPointerDown={e => { dragging.current = true; e.currentTarget.setPointerCapture(e.pointerId); }}
+      onPointerDown={() => {
+        // The native range thumb handles pointer capture throughout the drag.
+        dragging.current = true;
+      }}
       onChange={e => { const next = e.currentTarget.valueAsNumber; if (dragging.current) setPreview(next); else onSeek(next); }}
       onPointerUp={e => { if (dragging.current) onSeek(e.currentTarget.valueAsNumber); dragging.current = false; setPreview(undefined); }}
       onLostPointerCapture={() => { dragging.current = false; setPreview(undefined); }}

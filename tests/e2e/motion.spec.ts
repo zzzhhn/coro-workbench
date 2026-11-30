@@ -7,7 +7,9 @@ test('dialog switching restores focus without retaining the previous dialog', as
   const importDialog = page.getByRole('dialog', { name: '导入音频或乐谱' });
 
   await libraryTrigger.press('Enter');
-  await library.getByRole('button', { name: '导入音乐', exact: true }).press('Enter');
+  const importTrigger = library.getByRole('button', { name: '导入音乐', exact: true });
+  await expect(importTrigger).toBeEnabled();
+  await importTrigger.press('Enter');
   await expect(importDialog).toBeVisible();
   await expect(page.locator('dialog')).toHaveCount(1);
   await page.keyboard.press('Escape');

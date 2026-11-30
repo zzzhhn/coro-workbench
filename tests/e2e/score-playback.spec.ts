@@ -103,12 +103,15 @@ test('workspace mode preserves full-score SVGs, the current system and keyboard 
   await page.goto('/');
   const pageSize = page.getByLabel('每段显示小节', { exact: true });
   await pageSize.selectOption('all');
-  const initialSystem = await page.getByTestId('score').locator('svg').first().elementHandle();
   const currentSystem = page.getByTestId('score').locator('svg[aria-label*="第 21 小节起"]');
   const jump = page.getByRole('spinbutton', { name: '跳转小节' });
   await jump.fill('21');
   await jump.press('Enter');
   await expect(currentSystem).toBeInViewport();
+  const editableNote = currentSystem.locator('[data-note-id][data-start="81"]').first();
+  await editableNote.locator('.abcjs-notehead').first().click({ timeout: 5000 });
+  await expect(editableNote).toHaveClass(/selected-note/);
+  const initialSystem = await page.getByTestId('score').locator('svg').first().elementHandle();
 
   const practice = page.getByRole('button', { name: '排练室', exact: true });
   const workbench = page.getByRole('button', { name: '编配工作台', exact: true });
@@ -118,8 +121,16 @@ test('workspace mode preserves full-score SVGs, the current system and keyboard 
     await expect(mode).toHaveAttribute('aria-current', 'page');
     await expect(pageSize).toHaveValue('all');
     await expect(currentSystem).toBeInViewport();
+    const offset = await currentSystem.evaluate((svg) => {
+      const score = svg.closest('.score-scroll')!;
+      return svg.getBoundingClientRect().top - score.getBoundingClientRect().top;
+    });
+    expect(offset).toBeCloseTo(20, 0);
     expect(await initialSystem.evaluate((svg) => svg === document.querySelector('.notation svg'))).toBe(true);
   }
+
+  await editableNote.locator('.abcjs-notehead').first().click({ timeout: 5000 });
+  await expect(editableNote).toHaveClass(/selected-note/);
 
   await page.getByRole('tab', { name: /阿卡贝拉/ }).press('Enter');
   await expect(pageSize).toHaveValue('all');

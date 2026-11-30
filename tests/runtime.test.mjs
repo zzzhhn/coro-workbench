@@ -103,3 +103,22 @@ test('audition publishing audits timing before staging and preserves older versi
   assert.equal(exportCount, 2);
   assert.equal(await readFile(legacyXml, 'utf8'), xml);
 });
+
+test('frontend reuse requires the same worktree, source and backend target', async () => {
+  const { frontendIdentity, frontendMismatch } = await import('../scripts/frontend-runtime.mjs');
+  const root = mkdtempSync(path.join(tmpdir(), 'coro-frontend-'));
+  try {
+    mkdirSync(path.join(root, 'src', 'lib'), { recursive: true });
+    for (const file of ['index.html', 'vite.config.ts', 'package-lock.json', 'src/lib/provenance.ts'])
+      writeFileSync(path.join(root, file), 'first');
+    const identity = frontendIdentity(root, 8765);
+    assert.equal(frontendMismatch(identity, frontendIdentity(root, 8765)), undefined);
+    assert.match(frontendMismatch(null, identity), /版本无法确认/);
+    assert.match(frontendMismatch({ ...identity, workspaceId: 'other' }, identity), /另一个/);
+    assert.match(frontendMismatch(identity, frontendIdentity(root, 8775)), /其他后端/);
+    writeFileSync(path.join(root, 'src/lib/provenance.ts'), 'updated');
+    assert.match(frontendMismatch(identity, frontendIdentity(root, 8765)), /指纹/);
+  } finally {
+    rmSync(root, { recursive: true });
+  }
+});
