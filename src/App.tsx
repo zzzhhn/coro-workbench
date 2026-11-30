@@ -1773,7 +1773,7 @@ export default function App() {
             onSwitch={() => {
               if (!comparison) return;
               const beat = Math.min(playingState.beat, comparison.measures * beatsPerBar(comparison));
-              engine.current?.pause();
+              stopPlayback(beat);
               setComparison(arrangement);
               setArrangement(comparison);
               history.current.arrangement = { past: [], future: [] };
@@ -1783,7 +1783,6 @@ export default function App() {
               setPlaybackMode('score');
               if (!comparison.parts.some(p => p.id === selectedPartId)) setSelectedPartId(comparison.parts[0].id);
               if (!comparison.parts.some(p => p.id === visiblePart)) setVisiblePart('all');
-              engine.current?.seek(beat);
               if (playingState.playing) void beginPlayback(beat, 'score', null, auditionProject(comparison, backgroundTimbre));
             }} />
         )}
