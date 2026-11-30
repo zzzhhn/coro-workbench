@@ -8,7 +8,7 @@ import '@fontsource/dm-mono/400.css';
 import '@fontsource/newsreader/400.css';
 import '@fontsource/newsreader/500-italic.css';
 import '@vexflow-fonts/bravura/index.css';
-import App from './App';
+import AuditionGate from './components/AuditionGate';
 import './styles.css';
 import './workspace.css';
 import './components/TransportBar.css';
@@ -39,7 +39,7 @@ if (import.meta.hot) import.meta.hot.data.reactRoot = root;
 root.render(
   <React.StrictMode>
     <ErrorBoundary>
-      <App />
+      <AuditionGate />
     </ErrorBoundary>
   </React.StrictMode>,
 );

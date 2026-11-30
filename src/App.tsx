@@ -6,6 +6,7 @@ import {
   ArrowCounterClockwise,
   ArrowDown,
   ArrowElbowDownLeft,
+  ArrowLeft,
   ArrowRight,
   CaretDown,
   CaretLeft,
@@ -145,6 +146,7 @@ import ArrangeDialog from './components/ArrangeDialog';
 import ExportDialog from './components/ExportDialog';
 import Modal from './components/Modal';
 import { readOriginalFile, resolveLocalAsset } from './lib/projectBundle';
+import type { LoadedAudition } from './lib/auditionLink';
 import PitchReviewDialog from './components/PitchReviewDialog';
 import VocalRebuildDialog from './components/VocalRebuildDialog';
 import { readPendingVocalRebuild, vocalRebuildSourceId } from './lib/vocalRebuild';
@@ -162,6 +164,7 @@ type Dialog =
   | 'repair'
   | 'pitch-review'
   | 'vocal-rebuild'
+  | 'audition-exit'
   | undefined;
 type History = { past: ScoreProject[]; future: ScoreProject[] };
 const newHistory = (): Record<ActiveDocument, History> => ({
@@ -173,20 +176,26 @@ const scoreDuration = (project: ScoreProject) =>
   (project.measures * beatsPerBar(project) * 60) / project.tempo;
 const defaultPageSize = 4;
 
-export default function App() {
-  const initial = useMemo(() => readWorkspace(), []);
+export default function App({
+  initialWorkspace,
+  audition,
+}: {
+  initialWorkspace?: WorkspaceState;
+  audition?: LoadedAudition & { exit: (next?: WorkspaceState) => void };
+} = {}) {
+  const initial = useMemo(() => audition?.workspace ?? initialWorkspace ?? readWorkspace(), []);
   const [source, setSource] = useState<ScoreProject>(initial?.source ?? createDemoProject());
   const [arrangement, setArrangement] = useState<ScoreProject | undefined>(initial?.arrangement);
   const [active, setActive] = useState<ActiveDocument>(
     initial?.active === 'arrangement' && initial?.arrangement ? 'arrangement' : 'source',
   );
   const project = active === 'arrangement' && arrangement ? arrangement : source;
-  const [backgroundTimbre, setBackgroundTimbre] = useState<BackgroundTimbre>('piano');
+  const [backgroundTimbre, setBackgroundTimbre] = useState<BackgroundTimbre>(audition ? 'original' : 'piano');
   const [selectedPartId, setSelectedPartId] = useState(project.parts[0].id);
   const [selection, setSelection] = useState<Selection>();
   const [visiblePart, setVisiblePart] = useState('all');
   const [dialog, setDialog] = useState<Dialog>(() =>
-    readPendingVocalRebuild(localStorage) ? 'vocal-rebuild' : localStorage.getItem(PENDING_ANALYSIS_KEY) ? 'import' : undefined,
+    audition ? undefined : readPendingVocalRebuild(localStorage) ? 'vocal-rebuild' : localStorage.getItem(PENDING_ANALYSIS_KEY) ? 'import' : undefined,
   );
   const [mobilePanel, setMobilePanel] = useState<'parts' | 'inspector' | undefined>();
   usePanelFocus(mobilePanel, setMobilePanel);
@@ -243,8 +252,10 @@ export default function App() {
   const [loopStart, setLoopStart] = useState(1);
   const [loopEnd, setLoopEnd] = useState(Math.min(4, project.measures));
   const [zoom, setZoom] = useState(100);
-  const [pageSize, setPageSize] = useState<4 | 8 | 'all'>(defaultPageSize);
-  const [pendingFullScore, setPendingFullScore] = useState<{ projectId: string }>();
+  const [pageSize, setPageSize] = useState<4 | 8 | 'all'>(audition ? 'all' : defaultPageSize);
+  const [pendingFullScore, setPendingFullScore] = useState<{ projectId: string } | undefined>(
+    audition ? { projectId: project.id } : undefined,
+  );
   const [barDraft, setBarDraft] = useState<string>();
   const [printing, setPrinting] = useState(false);
   const [showConfidence, setShowConfidence] = useState(true);
@@ -278,6 +289,19 @@ export default function App() {
   const localAudioUrls = useRef<Map<string, string>>(new Map());
   const switchingWorkspace = useRef(false);
   const [workspaceSwitching, setWorkspaceSwitching] = useState(false);
+  const [savedAudition, setSavedAudition] = useState<Pick<WorkspaceState, 'source' | 'arrangement'>>();
+  const auditionChanged = Boolean(audition &&
+    (source !== audition.workspace.source || arrangement !== audition.workspace.arrangement));
+  const auditionDirty = auditionChanged &&
+    (source !== savedAudition?.source || arrangement !== savedAudition?.arrangement);
+  const auditionLabel = audition?.request.filename.replace(/\.coro$/i, '');
+  const auditionStatus = auditionChanged ? '试听副本 · 已修改'
+    : active !== audition?.request.document ? (active === 'source' ? '已切换到包内原谱' : '已切换到包内编配')
+      : playbackMode !== 'score' ? '试听 · 已切换音源'
+        : backgroundTimbre !== 'original' ? '试听 · 已切换音色'
+          : '固定试听 · 已核验';
+  const [savingAudition, setSavingAudition] = useState(false);
+  const [auditionSaveError, setAuditionSaveError] = useState('');
   const pendingAssetSignature = [source, arrangement]
     .filter((item): item is ScoreProject => Boolean(item))
     .flatMap((item) => [...item.parts.map((part) => part.stemUrl), ...(item.source.pages ?? [])])
@@ -406,6 +430,7 @@ export default function App() {
     };
   }, []);
   useEffect(() => {
+    if (audition) return;
     setSaved('saving');
     let cancelled = false;
     const timer = setTimeout(async () => {
@@ -419,15 +444,22 @@ export default function App() {
       }
     }, 500);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [source, arrangement, active]);
+  }, [audition, source, arrangement, active]);
   useEffect(() => {
+    if (audition) return;
     const flush = () => {
       try { saveWorkspace({ ...workspaceRef.current, savedAt: new Date().toISOString() }); }
       catch { setSaved('error'); }
     };
     window.addEventListener('pagehide', flush);
     return () => window.removeEventListener('pagehide', flush);
-  }, []);
+  }, [audition]);
+  useEffect(() => {
+    if (!auditionDirty) return;
+    const keepEdits = (event: BeforeUnloadEvent) => { event.preventDefault(); };
+    window.addEventListener('beforeunload', keepEdits);
+    return () => window.removeEventListener('beforeunload', keepEdits);
+  }, [auditionDirty]);
   useLayoutEffect(() => {
     playbackMixer.current = playbackProject.parts;
     engine.current?.updateMixer(playbackProject.parts);
@@ -525,7 +557,7 @@ export default function App() {
     };
   }, [source.id, arrangement?.id, pendingAssetSignature]);
   useEffect(() => {
-    if (source.source.kind !== 'demo' || source.originalAudio || generatedDemo.current === source.id) return;
+    if (audition || source.source.kind !== 'demo' || source.originalAudio || generatedDemo.current === source.id) return;
     generatedDemo.current = source.id;
     setDemoBusy(true);
     const original = createDemoProject();
@@ -559,7 +591,7 @@ export default function App() {
         notify(`示例音频生成失败：${cleanError(error)}`, true);
       })
       .finally(() => setDemoBusy(false));
-  }, [source.id, source.source.kind, source.originalAudio, notify]);
+  }, [audition, source.id, source.source.kind, source.originalAudio, notify]);
 
   const updateProject = useCallback((next: ScoreProject, record = true, stop = true) => {
     const current =
@@ -599,10 +631,33 @@ export default function App() {
     setPlaybackMode('score');
     setMobilePanel(undefined);
   };
+  const saveAuditionCopy = async () => {
+    const snapshot = workspaceRef.current;
+    await archiveWorkspace({ ...snapshot, savedAt: new Date().toISOString() }, `试听副本 · ${auditionLabel}`);
+    setSavedAudition(snapshot);
+  };
+  const exitAudition = () => {
+    if (auditionDirty) setDialog('audition-exit');
+    else audition?.exit();
+  };
+  const saveAndExitAudition = async () => {
+    setSavingAudition(true);
+    setAuditionSaveError('');
+    try {
+      await saveAuditionCopy();
+      audition?.exit();
+    } catch {
+      setAuditionSaveError('无法保存试听副本。可以留在工作台，使用导出保留改动。');
+    } finally {
+      setSavingAudition(false);
+    }
+  };
   const stash = async (incoming?: WorkspaceState) => {
     try {
       const snapshot = workspaceRef.current;
-      await archiveWorkspace({ ...snapshot, savedAt: new Date().toISOString() });
+      if (audition) {
+        if (auditionDirty) await saveAuditionCopy();
+      } else await archiveWorkspace({ ...snapshot, savedAt: new Date().toISOString() });
       if (incoming) await preserveImportCollision(incoming);
       if (workspaceRef.current.source !== snapshot.source || workspaceRef.current.arrangement !== snapshot.arrangement) {
         notify('保存期间工程有新修改，请再试一次切换。', true);
@@ -619,7 +674,9 @@ export default function App() {
     switchingWorkspace.current = true;
     setWorkspaceSwitching(true);
     try {
-    if (!await stash({ source: next, active: 'source', savedAt: new Date().toISOString() })) return false;
+    const incoming: WorkspaceState = { source: next, active: 'source', savedAt: new Date().toISOString() };
+    if (!await stash(incoming)) return false;
+    if (audition) { audition.exit(incoming); return true; }
     setSource(next);
     setArrangement(undefined);
     setActive('source');
@@ -640,6 +697,7 @@ export default function App() {
     setWorkspaceSwitching(true);
     try {
     if (!await stash(imported ? next : undefined)) return false;
+    if (audition) { audition.exit(next); return true; }
     setSource(next.source);
     setArrangement(next.arrangement);
     setActive(next.active);
@@ -1560,6 +1618,11 @@ export default function App() {
             <i />
             {project.measures} 小节
           </span>
+          {audition && (
+            <p className="audition-identity" title={`${auditionStatus} · ${auditionLabel}`}>
+              <strong>{auditionStatus}</strong>{auditionLabel}
+            </p>
+          )}
         </div>
         <nav className="main-nav" aria-label="工作模式">
           <button
@@ -1581,10 +1644,16 @@ export default function App() {
           </button>
         </nav>
         <div className="header-right">
-          <button className="header-import" aria-label="导入乐谱或音频" title="导入乐谱或音频" onClick={() => setDialog('import')}>
-            <UploadSimple size={17} /><span>导入</span>
-          </button>
-          <span className={`save-status ${saved === 'error' ? 'save-error' : ''}`}>
+          {audition ? (
+            <button className="header-import" aria-label="回到工程" title="回到工程" onClick={exitAudition}>
+              <ArrowLeft size={17} /><span>回到工程</span>
+            </button>
+          ) : (
+            <button className="header-import" aria-label="导入乐谱或音频" title="导入乐谱或音频" onClick={() => setDialog('import')}>
+              <UploadSimple size={17} /><span>导入</span>
+            </button>
+          )}
+          {!audition && <span className={`save-status ${saved === 'error' ? 'save-error' : ''}`}>
             {workspaceSwitching ? (
               <CircleNotch className="spin" size={14} />
             ) : saved === 'saved' ? (
@@ -1595,7 +1664,7 @@ export default function App() {
               <WarningCircle size={14} />
             )}
             {workspaceSwitching ? '切换乐谱中' : saved === 'saved' ? '已保存' : saved === 'saving' ? '保存中' : '保存失败，请导出'}
-          </span>
+          </span>}
           <button
             className="icon-button help-button"
             title="帮助与快捷键 (?)"
@@ -1713,7 +1782,7 @@ export default function App() {
         aria-label={tab === 'practice' ? '排练阅谱' : '编配乐谱'}
         aria-busy={workspaceSwitching}
       >
-        {dialog !== 'import' && localStorage.getItem(PENDING_ANALYSIS_KEY) && (
+        {!audition && dialog !== 'import' && localStorage.getItem(PENDING_ANALYSIS_KEY) && (
           <div className="pending-analysis-banner">
             <CircleNotch className="spin" size={16} />
             <span>本地分析进行中，当前乐谱仍可编辑。</span>
@@ -2467,6 +2536,19 @@ export default function App() {
           </button>
         </div>
       )}
+      {dialog === 'audition-exit' && (
+        <Modal title="保留试听改动？" onClose={() => { if (!savingAudition) setDialog(undefined); }}>
+          <p className="modal-description">可把改动保存为工程库里的命名版本，再回到原工程。</p>
+          {auditionSaveError && <p className="error-message" role="alert">{auditionSaveError}</p>}
+          <div className="modal-actions">
+            <button className="text-button" disabled={savingAudition} onClick={() => setDialog(undefined)}>继续试听</button>
+            <button className="secondary-button" disabled={savingAudition} onClick={() => audition?.exit()}>放弃改动并返回</button>
+            <button className="primary-button" disabled={savingAudition} onClick={() => void saveAndExitAudition()}>
+              {savingAudition ? '正在保存…' : '保存副本并返回'}
+            </button>
+          </div>
+        </Modal>
+      )}
       {dialog === 'import' && (
         <ImportDialog
           onClose={() => setDialog(undefined)}
@@ -2489,6 +2571,7 @@ export default function App() {
       {dialog === 'export' && (
         <ExportDialog
           initialFormat={exportFromLibrary ? 'bundle' : 'musicxml'}
+          recordInLibrary={!audition}
           project={project}
           workspace={{ source, arrangement, active, savedAt: new Date().toISOString() }}
           onClose={() => setDialog(undefined)}
@@ -2499,8 +2582,10 @@ export default function App() {
         <PitchReviewDialog key={source.id} project={source} initialSeconds={pitchReviewSeconds} hasArrangement={Boolean(arrangement)}
           onClose={()=>setDialog(undefined)} onApply={async (draft)=>{
             const state = { ...workspaceRef.current, source: draft, savedAt: new Date().toISOString() };
-            await archiveWorkspace(state);
-            saveWorkspace(state);
+            if (!audition) {
+              await archiveWorkspace(state);
+              saveWorkspace(state);
+            }
             updateProject(draft);
             notify('原曲主唱修正已应用，可撤销；已有编配和模型证据保持不变。');
           }}/>
@@ -2510,8 +2595,12 @@ export default function App() {
           onBeforeStart={async () => {
             const state = { ...workspaceRef.current, savedAt: new Date().toISOString() };
             try {
-              await archiveWorkspace(state);
-              saveWorkspace(state);
+              if (audition) {
+                if (auditionDirty) await saveAuditionCopy();
+              } else {
+                await archiveWorkspace(state);
+                saveWorkspace(state);
+              }
             } catch {
               throw new Error('暂时无法安全保存旧工程，请先导出便携工程备份或释放浏览器空间，再重建主唱。');
             }

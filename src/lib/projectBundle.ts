@@ -80,7 +80,11 @@ export async function createProjectBundle(
   includeStems: boolean,
   onProgress: (message: string) => void = () => {},
 ): Promise<Uint8Array> {
-  const copied = structuredClone(workspace);
+  const copied: WorkspaceState = {
+    ...workspace,
+    source: structuredClone(workspace.source),
+    arrangement: workspace.arrangement ? structuredClone(workspace.arrangement) : undefined,
+  };
   const files: Record<string, Uint8Array> = {};
   const seen = new Map<string, string>();
   const manifest: BundleManifest = {
@@ -156,7 +160,10 @@ export async function createProjectBundle(
   return archive;
 }
 
-export async function importProjectBundle(file: File): Promise<WorkspaceState> {
+export async function importProjectBundle(
+  file: File,
+  options?: { document: WorkspaceState['active']; assetNamespace: string },
+): Promise<WorkspaceState> {
   if (file.size > MAX_ARCHIVE) throw new Error('便携工程文件不能超过 300 MB。');
   const entries = await unpackProjectArchive(new Uint8Array(await file.arrayBuffer()));
   if (!entries['manifest.json'] || entries['manifest.json'].byteLength > 30_000_000)
@@ -171,6 +178,8 @@ export async function importProjectBundle(file: File): Promise<WorkspaceState> {
   )
     throw new Error('不支持此工程包格式。');
   const workspace = manifest.workspace;
+  if (options?.document === 'arrangement' && !workspace.arrangement)
+    throw new Error('试听工程中没有链接指定的阿卡贝拉编配。');
   const assetKeys = new Map<string, string>();
   const staged: Array<{ key: string; blob: Blob }> = [];
   const references = new Map<string, string>();
@@ -188,7 +197,9 @@ export async function importProjectBundle(file: File): Promise<WorkspaceState> {
       (!/^[a-f0-9]{64}$/.test(asset.sha256) || (await assetDigest(entries[asset.path])) !== asset.sha256)
     )
       throw new Error('工程素材校验失败。文件内容已损坏或被修改，未导入任何素材。');
-    const key = `bundle-${crypto.randomUUID()}`;
+    const key = options
+      ? `bundle-audition-${options.assetNamespace}-${staged.length}`
+      : `bundle-${crypto.randomUUID()}`;
     assetKeys.set(asset.path, key);
     staged.push({ key, blob: new Blob([Uint8Array.from(entries[asset.path])], { type: asset.type }) });
     references.set(`bundle:${asset.path}`, `local:${key}`);
@@ -236,7 +247,9 @@ export async function importProjectBundle(file: File): Promise<WorkspaceState> {
   const result: WorkspaceState = {
     source: checked(workspace.source),
     arrangement: workspace.arrangement ? checked(workspace.arrangement) : undefined,
-    active: workspace.active === 'arrangement' && workspace.arrangement ? 'arrangement' : 'source',
+    active:
+      options?.document ??
+      (workspace.active === 'arrangement' && workspace.arrangement ? 'arrangement' : 'source'),
     savedAt: new Date().toISOString(),
   };
   // Validate all symbolic data and references before mutating the browser asset store.
