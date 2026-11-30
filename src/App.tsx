@@ -87,6 +87,7 @@ import {
 import {
   downloadFile,
   getLocalAudio,
+  inspectWorkspace,
   saveLocalAudio,
   saveWorkspace,
   serializeProject,
@@ -664,17 +665,33 @@ export default function App({
       setSavingAudition(false);
     }
   };
-  const stash = async (incoming?: WorkspaceState) => {
+  const stash = async (next: WorkspaceState, imported: boolean) => {
     try {
       const snapshot = workspaceRef.current;
+      const personal = audition ? inspectWorkspace() : undefined;
+      if (personal?.kind === 'unreadable' || personal?.kind === 'unavailable') {
+        notify('无法读取原工程。请先回到工程并恢复原有缓存。', true);
+        return false;
+      }
       if (audition) {
+        if (personal?.kind === 'ready')
+          await archiveWorkspace(personal.workspace, '试听切换前的原工程');
         if (auditionDirty) await saveAuditionCopy();
       } else await archiveWorkspace({ ...snapshot, savedAt: new Date().toISOString() });
-      if (incoming) await preserveImportCollision(incoming);
+      if (imported) await preserveImportCollision(next);
       if (workspaceRef.current.source !== snapshot.source || workspaceRef.current.arrangement !== snapshot.arrangement ||
           workspaceRef.current.comparison !== snapshot.comparison) {
         notify('保存期间工程有新修改，请再试一次切换。', true);
         return false;
+      }
+      if (personal) {
+        const latest = inspectWorkspace();
+        if (latest.kind !== personal.kind || (latest.kind === 'ready' && personal.kind === 'ready' && latest.raw !== personal.raw)) {
+          notify('保存期间原工程有新修改，请再试一次切换。', true);
+          return false;
+        }
+        // Persist the authorized switch before mounting the ordinary workbench.
+        saveWorkspace(next);
       }
       return true;
     } catch {
@@ -688,7 +705,7 @@ export default function App({
     setWorkspaceSwitching(true);
     try {
     const incoming: WorkspaceState = { source: next, active: 'source', savedAt: new Date().toISOString() };
-    if (!await stash(incoming)) return false;
+    if (!await stash(incoming, true)) return false;
     if (audition) { audition.exit(incoming); return true; }
     setSource(next);
     setArrangement(undefined);
@@ -710,7 +727,7 @@ export default function App({
     switchingWorkspace.current = true;
     setWorkspaceSwitching(true);
     try {
-    if (!await stash(imported ? next : undefined)) return false;
+    if (!await stash(next, imported)) return false;
     if (audition) { audition.exit(next); return true; }
     setSource(next.source);
     setArrangement(next.arrangement);
