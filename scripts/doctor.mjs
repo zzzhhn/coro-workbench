@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { backendMismatch, corePorts, runtimeIdentity, supportedNode } from './runtime.mjs';
+import { frontendIdentity, frontendMismatch, frontendRuntimePath } from './frontend-runtime.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const full = process.argv.includes('--full');
@@ -58,7 +59,7 @@ const expected = runtimeIdentity(root);
 const ports = corePorts();
 for (const [name, url] of [
   [`后端 ${ports.backend}`, `http://127.0.0.1:${ports.backend}/api/health`],
-  [`前端 ${ports.frontend}`, `http://127.0.0.1:${ports.frontend}/`],
+  [`前端 ${ports.frontend}`, `http://127.0.0.1:${ports.frontend}${frontendRuntimePath}`],
 ]) {
   try {
     const response = await fetch(url, { signal: AbortSignal.timeout(2500) });
@@ -72,8 +73,11 @@ for (const [name, url] of [
           ? `${mismatch}。${health?.activeJobs ? `还有 ${health.activeJobs} 个任务，请等任务完成。` : ''}不会自动停止服务。`
           : `运行代码与本目录一致；提交 ${health.runtime.revision ?? '未知'}。`,
       );
-    } else
-      check(name, response.ok && (await response.text()).includes('Coro'), '端口需为空闲或由 Coro 使用。');
+    } else {
+      const actual = await response.json().catch(() => null);
+      const mismatch = frontendMismatch(actual, frontendIdentity(root, ports.backend));
+      check(name, response.ok && !mismatch, mismatch ?? '工作台目录、源码与后端端口一致。');
+    }
   } catch (error) {
     const occupied = error?.name === 'TimeoutError';
     check(

@@ -123,6 +123,11 @@ Frontend: <http://127.0.0.1:5173/>. Backend health:
 <http://127.0.0.1:8765/api/health>. Keep the terminal open. On macOS,
 `Start-Coro.command` is an equivalent launcher. It only stops its own processes.
 
+The workbench reports its checkout, frontend source fingerprint and backend port at
+`/__coro/frontend-runtime`. Startup and doctor verify all three before reusing a
+frontend. A static review snapshot can display the same song title on a different
+port. Use the main workbench address above for editing and playback.
+
 The backend is not hot-reloaded. Startup and doctor compare the running server's
 startup source fingerprint and checkout identity against this directory. A stale,
 unidentified or different-checkout server is not silently reused or stopped.
