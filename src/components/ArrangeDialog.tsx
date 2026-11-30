@@ -3,6 +3,7 @@ import { ArrowRight, Check, MusicNotes } from '@phosphor-icons/react';
 import Modal from './Modal';
 import type { ArrangementOptions, ScoreProject } from '../lib/types';
 import { recommendLeadPart } from '../lib/arrange';
+import { arrangementMethods, supportsArrangementEngine } from '../lib/arrangementEngines';
 import { chantSourceOptions, defaultChantSelection } from '../lib/arrangeSourceChant';
 import './workflows.css';
 
@@ -77,6 +78,26 @@ export default function ArrangeDialog({
   const selectedSources = chantOptions.filter((option) => options.accompanimentIds?.includes(option.id));
   const bass = selectedSources.find((option) => option.id === options.bassPartId) ?? selectedSources.at(-1);
   const usesChant = options.preset === 'solo-satb' && options.engine === 'source-chant';
+  const unavailableMethod =
+    options.engine && !supportsArrangementEngine(options.engine)
+      ? arrangementMethods[options.engine]
+      : undefined;
+  const defaultMethodSelected = options.engine === undefined || options.engine === 'v2';
+  const supportedOptions = (): ArrangementOptions =>
+    unavailableMethod
+      ? {
+          ...options,
+          engine: undefined,
+          groovePhrasing: undefined,
+          sopranoPhrase: undefined,
+          sopranoDevelopment: undefined,
+          sopranoEnsemble: undefined,
+          formPlan: undefined,
+          variant: undefined,
+          accompanimentIds: undefined,
+          bassPartId: undefined,
+        }
+      : options;
   const updateLead = (leadPartId: string) => {
     const selection = defaultChantSelection(project, leadPartId);
     const compatible = chantSourceOptions(project, leadPartId).filter((option) =>
@@ -94,7 +115,7 @@ export default function ArrangeDialog({
     });
   };
   const generate = () => {
-    if (!lead || (usesChant && !bass)) return;
+    if (!lead || unavailableMethod || (usesChant && !bass)) return;
     onArrange(
       usesChant
         ? {
@@ -166,15 +187,15 @@ export default function ArrangeDialog({
           </select>
         </label>
       </div>
-      {options.preset === 'solo-satb' && (
+      {(options.preset === 'solo-satb' || unavailableMethod) && (
         <fieldset className="arrange-engine" aria-label="编配方式">
           <legend>编配方式</legend>
-          <label className={`arrange-engine-choice ${options.engine !== 'source-chant' ? 'selected' : ''}`}>
+          <label className={`arrange-engine-choice ${defaultMethodSelected ? 'selected' : ''}`}>
             <input
               type="radio"
               name="arrange-engine"
-              checked={options.engine !== 'source-chant'}
-              onChange={() => setOptions({ ...options, engine: 'v2' })}
+              checked={defaultMethodSelected}
+              onChange={() => setOptions({ ...supportedOptions(), engine: 'v2' })}
             />
             <span>
               <strong>默认编配</strong>
@@ -186,16 +207,17 @@ export default function ArrangeDialog({
               type="radio"
               name="arrange-engine"
               checked={options.engine === 'source-chant'}
-              disabled={!chantOptions.length && !usesChant}
+              disabled={options.preset !== 'solo-satb' || (!chantOptions.length && !usesChant)}
               onChange={() => {
                 const selection = defaultChantSelection(project, options.leadPartId);
                 setOptions({
-                  ...options,
+                  ...supportedOptions(),
                   engine: 'source-chant',
-                  accompanimentIds: selectedSources.length
-                    ? selectedSources.map((option) => option.id)
-                    : selection.accompanimentIds,
-                  bassPartId: bass?.id ?? selection.bassPartId,
+                  accompanimentIds:
+                    !unavailableMethod && selectedSources.length
+                      ? selectedSources.map((option) => option.id)
+                      : selection.accompanimentIds,
+                  bassPartId: unavailableMethod ? selection.bassPartId : (bass?.id ?? selection.bassPartId),
                 });
               }}
             />
@@ -292,7 +314,12 @@ export default function ArrangeDialog({
             className={`preset ${preset.id === options.preset ? 'selected' : ''}`}
             role="radio"
             aria-checked={preset.id === options.preset}
-            onClick={() => setOptions({ ...options, preset: preset.id })}
+            onClick={() =>
+              setOptions({
+                ...(preset.id === 'solo-satb' || preset.id === options.preset ? options : supportedOptions()),
+                preset: preset.id,
+              })
+            }
           >
             <strong>{preset.label}</strong>
             <small>{preset.sub}</small>
@@ -316,7 +343,15 @@ export default function ArrangeDialog({
           原曲需要至少一个有音高音符的声部，才能生成合唱谱。
         </p>
       )}
-      <details className="workflow-details" open={usesChant && !bass ? true : undefined}>
+      {unavailableMethod && (
+        <p className="workflow-status" role="status">
+          当前编配使用「{unavailableMethod}」。要重新生成，请先选择工作台支持的编配方式。
+        </p>
+      )}
+      <details
+        className="workflow-details"
+        open={unavailableMethod || (usesChant && !bass) ? true : undefined}
+      >
         <summary>编配设置</summary>
         {settings}
       </details>
@@ -325,7 +360,11 @@ export default function ArrangeDialog({
         <button className="secondary-button" onClick={onClose}>
           返回
         </button>
-        <button className="primary-button" disabled={!lead || (usesChant && !bass)} onClick={generate}>
+        <button
+          className="primary-button"
+          disabled={!lead || Boolean(unavailableMethod) || (usesChant && !bass)}
+          onClick={generate}
+        >
           {initialOptions ? '重新生成编配' : '生成阿卡贝拉谱'} <ArrowRight size={18} />
         </button>
       </div>

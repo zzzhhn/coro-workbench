@@ -84,6 +84,7 @@ export async function createProjectBundle(
     ...workspace,
     source: structuredClone(workspace.source),
     arrangement: workspace.arrangement ? structuredClone(workspace.arrangement) : undefined,
+    comparison: workspace.comparison ? structuredClone(workspace.comparison) : undefined,
   };
   const files: Record<string, Uint8Array> = {};
   const seen = new Map<string, string>();
@@ -115,8 +116,8 @@ export async function createProjectBundle(
     seen.set(url, reference);
     return reference;
   };
-  for (const project of [copied.source, copied.arrangement].filter((item): item is ScoreProject =>
-    Boolean(item),
+  for (const project of [copied.source, copied.arrangement, copied.comparison].filter(
+    (item): item is ScoreProject => Boolean(item),
   )) {
     if (project.originalAudio) {
       // Keep playable decoded audio and the byte-exact upload as separate assets.
@@ -247,6 +248,7 @@ export async function importProjectBundle(
   const result: WorkspaceState = {
     source: checked(workspace.source),
     arrangement: workspace.arrangement ? checked(workspace.arrangement) : undefined,
+    comparison: workspace.comparison ? checked(workspace.comparison) : undefined,
     active:
       options?.document ??
       (workspace.active === 'arrangement' && workspace.arrangement ? 'arrangement' : 'source'),

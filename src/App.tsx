@@ -186,6 +186,7 @@ export default function App({
   const initial = useMemo(() => audition?.workspace ?? initialWorkspace ?? readWorkspace(), []);
   const [source, setSource] = useState<ScoreProject>(initial?.source ?? createDemoProject());
   const [arrangement, setArrangement] = useState<ScoreProject | undefined>(initial?.arrangement);
+  const [comparison, setComparison] = useState<ScoreProject | undefined>(initial?.comparison);
   const [active, setActive] = useState<ActiveDocument>(
     initial?.active === 'arrangement' && initial?.arrangement ? 'arrangement' : 'source',
   );
@@ -283,23 +284,28 @@ export default function App({
     else engine.current?.seek(beat);
   }, [clearPlaybackRequest]);
   const history = useRef(newHistory());
-  const workspaceRef = useRef({ source, arrangement, active });
-  workspaceRef.current = { source, arrangement, active };
+  const workspaceRef = useRef({ source, arrangement, comparison, active });
+  workspaceRef.current = { source, arrangement, comparison, active };
   const generatedDemo = useRef<string | undefined>(undefined);
   const localAudioUrls = useRef<Map<string, string>>(new Map());
   const switchingWorkspace = useRef(false);
   const [workspaceSwitching, setWorkspaceSwitching] = useState(false);
-  const [savedAudition, setSavedAudition] = useState<Pick<WorkspaceState, 'source' | 'arrangement'>>();
+  const [savedAudition, setSavedAudition] = useState<Pick<WorkspaceState, 'source' | 'arrangement' | 'comparison'>>();
   const auditionChanged = Boolean(audition &&
-    (source !== audition.workspace.source || arrangement !== audition.workspace.arrangement));
+    (source !== audition.workspace.source || arrangement !== audition.workspace.arrangement || comparison !== audition.workspace.comparison));
   const auditionDirty = auditionChanged &&
-    (source !== savedAudition?.source || arrangement !== savedAudition?.arrangement);
+    (source !== savedAudition?.source || arrangement !== savedAudition?.arrangement || comparison !== savedAudition?.comparison);
   const auditionLabel = audition?.request.filename.replace(/\.coro$/i, '');
   const auditionStatus = auditionChanged ? '试听副本 · 已修改'
     : active !== audition?.request.document ? (active === 'source' ? '已切换到包内原谱' : '已切换到包内编配')
       : playbackMode !== 'score' ? '试听 · 已切换音源'
         : backgroundTimbre !== 'original' ? '试听 · 已切换音色'
           : '固定试听 · 已核验';
+  useEffect(() => {
+    if (location.pathname !== '/' && location.pathname !== '/index.html') return;
+    const title = source.title.split(' / ')[0].trim() || '未命名乐谱';
+    document.title = auditionLabel ? `${title} · ${auditionLabel} | Coro` : `${title} | Coro`;
+  }, [source.title, auditionLabel]);
   const [savingAudition, setSavingAudition] = useState(false);
   const [auditionSaveError, setAuditionSaveError] = useState('');
   const pendingAssetSignature = [source, arrangement]
@@ -435,7 +441,7 @@ export default function App({
     let cancelled = false;
     const timer = setTimeout(async () => {
       try {
-        const state = { source, arrangement, active, savedAt: new Date().toISOString() };
+        const state = { source, arrangement, comparison, active, savedAt: new Date().toISOString() };
         saveWorkspace(state);
         await archiveWorkspace(state);
         if (!cancelled) setSaved('saved');
@@ -444,7 +450,7 @@ export default function App({
       }
     }, 500);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [audition, source, arrangement, active]);
+  }, [audition, source, arrangement, comparison, active]);
   useEffect(() => {
     if (audition) return;
     const flush = () => {
@@ -659,7 +665,8 @@ export default function App({
         if (auditionDirty) await saveAuditionCopy();
       } else await archiveWorkspace({ ...snapshot, savedAt: new Date().toISOString() });
       if (incoming) await preserveImportCollision(incoming);
-      if (workspaceRef.current.source !== snapshot.source || workspaceRef.current.arrangement !== snapshot.arrangement) {
+      if (workspaceRef.current.source !== snapshot.source || workspaceRef.current.arrangement !== snapshot.arrangement ||
+          workspaceRef.current.comparison !== snapshot.comparison) {
         notify('保存期间工程有新修改，请再试一次切换。', true);
         return false;
       }
@@ -679,6 +686,7 @@ export default function App({
     if (audition) { audition.exit(incoming); return true; }
     setSource(next);
     setArrangement(undefined);
+    setComparison(undefined);
     setActive('source');
     history.current = newHistory();
     setHistoryVersion((value) => value + 1);
@@ -700,6 +708,7 @@ export default function App({
     if (audition) { audition.exit(next); return true; }
     setSource(next.source);
     setArrangement(next.arrangement);
+    setComparison(next.comparison);
     setActive(next.active);
     history.current = newHistory();
     setHistoryVersion((value) => value + 1);
@@ -2573,7 +2582,7 @@ export default function App({
           initialFormat={exportFromLibrary ? 'bundle' : 'musicxml'}
           recordInLibrary={!audition}
           project={project}
-          workspace={{ source, arrangement, active, savedAt: new Date().toISOString() }}
+          workspace={{ source, arrangement, comparison, active, savedAt: new Date().toISOString() }}
           onClose={() => setDialog(undefined)}
           onDone={notify}
         />
@@ -2761,7 +2770,7 @@ export default function App({
         </Modal>
       )}
       {dialog === 'library' && (
-        <LibraryDialog workspace={{ source, arrangement, active, savedAt: new Date().toISOString() }}
+        <LibraryDialog workspace={{ source, arrangement, comparison, active, savedAt: new Date().toISOString() }}
           onClose={() => setDialog(undefined)} onOpen={openWorkspace} onImport={importProject}
           onNew={() => importProject(createBlankProject())}
           onDemo={() => { generatedDemo.current = undefined; return importProject(createDemoProject()); }}

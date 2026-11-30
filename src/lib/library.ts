@@ -17,12 +17,15 @@ export function safeWorkspace(state: WorkspaceState): WorkspaceState {
     ...state,
     source: safeProject(state.source),
     arrangement: state.arrangement ? safeProject(state.arrangement) : undefined,
+    comparison: state.comparison ? safeProject(state.comparison) : undefined,
   };
 }
 
 function workspaceContents(state: WorkspaceState): string {
   const safe = safeWorkspace(state);
-  return JSON.stringify([safe.source, safe.arrangement]);
+  const documents = [safe.source, safe.arrangement];
+  if (safe.comparison) documents.push(safe.comparison);
+  return JSON.stringify(documents);
 }
 
 export async function workspaceFingerprint(state: WorkspaceState): Promise<string> {
@@ -49,7 +52,8 @@ export async function migrateLibrary(): Promise<void> {
             if (
               !state?.source ||
               validateProject(state.source).length ||
-              (state.arrangement && validateProject(state.arrangement).length)
+              (state.arrangement && validateProject(state.arrangement).length) ||
+              (state.comparison && validateProject(state.comparison).length)
             )
               throw new Error('旧工程库包含无法读取的工程，原记录已保留。');
             const id = `project:${state.source.id}`;

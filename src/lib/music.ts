@@ -1,3 +1,4 @@
+import { arrangementMethods, validWrittenSections } from './arrangementEngines';
 import * as ToneMidi from '@tonejs/midi';
 import { normalizeMidiNotation } from './midiNotation';
 import { musicXmlKind, parseChord } from './chordSymbols';
@@ -481,13 +482,33 @@ export function validateProject(project: ScoreProject): string[] {
       !Number.isInteger(options.transpose) ||
       Math.abs(options.transpose) > 24 ||
       !optionalText(options.leadPartId) ||
-      (options.engine !== undefined && !['v2', 'source-chant'].includes(options.engine)) ||
+      (options.engine !== undefined && !Object.hasOwn(arrangementMethods, options.engine)) ||
+      (options.variant !== undefined && (!Number.isSafeInteger(options.variant) || options.variant < 0)) ||
+      (options.groovePhrasing !== undefined && !['responsive', 'pulse'].includes(options.groovePhrasing)) ||
+      (options.sopranoDevelopment !== undefined && options.sopranoDevelopment !== 'whole-song') ||
+      (options.sopranoEnsemble !== undefined && options.sopranoEnsemble !== 'choir') ||
+      (options.sopranoPhrase !== undefined && (!options.sopranoPhrase ||
+        !Number.isSafeInteger(options.sopranoPhrase.first) || !Number.isSafeInteger(options.sopranoPhrase.last) ||
+        options.sopranoPhrase.first < 1 || options.sopranoPhrase.last < options.sopranoPhrase.first)) ||
       (options.accompanimentIds !== undefined &&
         (!Array.isArray(options.accompanimentIds) || options.accompanimentIds.length > 32 ||
           options.accompanimentIds.some((id) => !boundedText(id)))) ||
       !optionalText(options.bassPartId)
     )
       problems.push('编配选项无效。');
+    const plan = options?.formPlan;
+    if (plan !== undefined && (!plan || !boundedText(plan.model) || !/^[a-f0-9]{64}$/.test(plan.inputSHA256) ||
+      !validWrittenSections(plan.sections) ||
+      options?.preset !== 'solo-satb' || !['groove', 'lyrical'].includes(options.engine ?? '')))
+      problems.push('保存的全曲构思无效。');
+    if (arrangement?.revision !== undefined && (!Number.isSafeInteger(arrangement.revision) || arrangement.revision < 1))
+      problems.push('编配版本无效。');
+    // Keep locked ranges as generation-time metadata while allowing edits to the resulting score.
+    const locks = arrangement?.locks;
+    if (locks !== undefined && (!Array.isArray(locks) || locks.length > 2048 ||
+      locks.some((lock, index) => !lock || !Number.isSafeInteger(lock.first) || !Number.isSafeInteger(lock.last) ||
+        lock.first < 1 || lock.first > lock.last || (index > 0 && lock.first <= locks[index - 1].last))))
+      problems.push('保存的锁定小节无效。');
     if (
       !report ||
       !stringList(report.warnings) ||

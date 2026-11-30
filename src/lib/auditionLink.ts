@@ -93,7 +93,10 @@ export async function loadAudition(request: AuditionRequest, signal: AbortSignal
     const source = await prepare(workspace.source);
     const arrangement = workspace.arrangement ? await prepare(workspace.arrangement) : undefined;
     signal.throwIfAborted();
-    return { request, workspace: { ...workspace, source, arrangement }, release };
+    const comparison = workspace.comparison
+      ? { ...workspace.comparison, id: crypto.randomUUID() }
+      : undefined;
+    return { request, workspace: { ...workspace, source, arrangement, comparison }, release };
   } catch (cause) {
     release();
     throw cause;
