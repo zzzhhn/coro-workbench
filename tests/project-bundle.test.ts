@@ -73,6 +73,7 @@ describe('portable project archives', () => {
       result.arrangement!.options.engine = engine;
       expect(validateProject(result)).toEqual([]);
     }
+    expect(arrangeForVoices(source, { ...options, engine: 'source-chant', variant: 2 }).arrangement?.options.variant).toBe(2);
     Object.assign(result.arrangement!.options, {
       engine: 'groove',
       groovePhrasing: 'pulse',
