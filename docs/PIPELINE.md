@@ -8,6 +8,27 @@ acceptance. Bobby's ear and the human reference score are.
 Legend: solid = runs in production; dashed = in progress on a branch;
 `(eval)` = evaluation only, never feeds inference.
 
+## 2026-11-30 · Reopening the same arrangement for listening
+
+The startup check verifies the frontend checkout, its source fingerprint and its backend port.
+An audio project can carry a transcription generation. Older audio projects can lack that
+field. Coro warns when the source provides evidence of an earlier generation or legacy
+engine. A derived arrangement inherits source metadata, so its listening version is
+identified separately.
+
+```mermaid
+flowchart LR
+  link[Local audition link] --> bytes[Read and hash the portable score]
+  bytes -->|Matches| doc[Open the requested source or arrangement]
+  bytes -->|Mismatch or missing| stop[Show error and offer return to workspace]
+  doc --> play[Render the score and play its saved instruments]
+  doc --> edits[Edit an isolated copy]
+  edits --> save[Save a named copy or export]
+```
+
+A listening link selects a specific file and document on this computer.
+The normal home page resumes the browser's saved workspace.
+
 ## 2026-11-18: locked arrangement excerpts and reproducible comparisons
 
 ```mermaid
