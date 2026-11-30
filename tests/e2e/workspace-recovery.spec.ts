@@ -59,3 +59,26 @@ test('opening a blank score backs up the entire damaged cache first', async ({ p
   await page.reload();
   await expect(page.getByRole('heading', { name: '未命名乐谱', level: 1 })).toBeVisible();
 });
+
+test('supported scores retain extra workspace fields through autosave and reopening from the library', async ({ page }) => {
+  const future = { futureWorkspaceMetadata: { labels: ['保留原值'], selected: null } };
+  const original = encodeLocalState({ ...supported, ...future });
+  await seedCache(page, original);
+  await expect(page.getByRole('heading', { name: source.title, level: 1 })).toBeVisible();
+  const readCurrent = () => page.evaluate(async () => {
+    const { readWorkspace } = await import('/src/lib/storage.ts');
+    return readWorkspace();
+  });
+
+  await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), key)).not.toBe(original);
+  expect(await readCurrent()).toMatchObject(future);
+  await page.getByRole('button', { name: '新建空白乐谱' }).click();
+  await expect(page.getByRole('heading', { name: '未命名乐谱', level: 1 })).toBeVisible();
+  await expect.poll(async () => (await readCurrent())?.source.title).toBe('未命名乐谱');
+  expect(await readCurrent()).not.toHaveProperty('futureWorkspaceMetadata');
+
+  await page.getByRole('button', { name: '工程库', exact: true }).click();
+  await page.getByRole('dialog', { name: '工程库' }).getByRole('button', { name: /^原有本机工程/ }).click();
+  await expect(page.getByRole('heading', { name: source.title, level: 1 })).toBeVisible();
+  await expect.poll(readCurrent).toMatchObject(future);
+});
