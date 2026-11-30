@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowRight, MusicNotes, Trash } from '@phosphor-icons/react';
+import { ArrowRight, ClockCounterClockwise, MusicNotes, Trash } from '@phosphor-icons/react';
 import Modal from './Modal';
 import LocalResults from './LocalResults';
 import {
@@ -11,6 +11,14 @@ import {
 } from '../lib/library';
 import type { WorkspaceState } from '../lib/storage';
 import type { ScoreProject } from '../lib/types';
+import './workflows.css';
+
+const filters = [
+  ['recent', '最近打开'],
+  ['all', '全部工程'],
+  ['versions', '命名版本'],
+  ['results', '转谱结果'],
+] as const;
 
 export default function LibraryDialog({
   workspace,
@@ -26,46 +34,65 @@ export default function LibraryDialog({
   onClose: () => void;
   onOpen: (workspace: WorkspaceState) => Promise<boolean>;
   onImport: (project: ScoreProject) => Promise<boolean>;
-  onNew: () => void;
-  onDemo: () => void;
+  onNew: () => Promise<boolean>;
+  onDemo: () => Promise<boolean>;
   onExport: () => void;
   onChooseImport: () => void;
 }) {
   const [entries, setEntries] = useState<LibraryEntry[]>([]);
-  const [filter, setFilter] = useState<'recent' | 'all' | 'versions'>('recent');
+  const [filter, setFilter] = useState<(typeof filters)[number][0]>('recent');
   const [name, setName] = useState('');
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(true);
+  const [notice, setNotice] = useState('');
+  const [operation, setOperation] = useState('正在读取工程库…');
+  const [unavailable, setUnavailable] = useState(false);
+  const [naming, setNaming] = useState(false);
   const [deleting, setDeleting] = useState<string>();
-  const [exportState, setExportState] = useState('尚未生成便携包');
-  const reload = async () => {
-    const next = await readLibrary();
-    setEntries(next);
-    const receipt = next.find((entry) => entry.id === `project:${workspace.source.id}`)?.exportReceipt;
-    setExportState(
-      receipt
-        ? `${receipt.fingerprint === (await workspaceFingerprint(workspace)) ? '当前版本已生成便携包' : '上次生成便携包后有修改'} · ${new Date(receipt.createdAt).toLocaleString('zh-CN')}`
-        : '尚未生成便携包',
-    );
-  };
-  useEffect(() => {
-    void reload()
-      .catch((cause) => setError(String(cause.message ?? cause)))
-      .finally(() => setBusy(false));
-  }, []);
-  const act = async (action: () => Promise<unknown>) => {
-    if (busy) return;
-    setBusy(true);
+  const [exportState, setExportState] = useState('正在核对备份…');
+  const busy = Boolean(operation);
+  const act = async (message: string, action: () => Promise<void>) => {
+    setOperation(message);
     setError('');
+    setNotice('');
     try {
       await action();
-      await reload();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '工程库操作失败。');
     } finally {
-      setBusy(false);
+      setOperation('');
     }
   };
+  const load = () =>
+    act('正在读取工程库…', async () => {
+      try {
+        const next = await readLibrary();
+        setEntries(next);
+        setUnavailable(false);
+        const receipt = next.find((entry) => entry.id === `project:${workspace.source.id}`)?.exportReceipt;
+        if (receipt) {
+          try {
+            const matches = receipt.fingerprint === (await workspaceFingerprint(workspace));
+            setExportState(
+              `${matches ? '当前版本已生成便携工程' : '生成便携工程后有修改'} · ${new Date(receipt.createdAt).toLocaleString('zh-CN')}`,
+            );
+          } catch {
+            setExportState('暂时无法核对便携工程与当前修改');
+          }
+        } else setExportState('尚未生成便携工程');
+      } catch (cause) {
+        setUnavailable(true);
+        setExportState('暂时无法核对备份');
+        throw cause;
+      }
+    });
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const switchTo = (action: () => Promise<boolean>) =>
+    act('正在保存当前工程并切换…', async () => {
+      if (!(await action())) throw new Error('当前工程未能切换。请检查本机保存状态后重试。');
+    });
   const projects = entries.filter(
     (entry) => entry.kind === 'project' && entry.workspace.source.id !== workspace.source.id,
   );
@@ -75,14 +102,8 @@ export default function LibraryDialog({
       : filter === 'recent'
         ? projects.slice(0, 12)
         : projects;
-  return (
-    <Modal
-      title="工程库"
-      eyebrow="YOUR LIBRARY"
-      onClose={() => {
-        if (!busy) onClose();
-      }}
-    >
+  const content = (
+    <>
       <div className="library-item current-project">
         <MusicNotes size={24} />
         <div>
@@ -94,130 +115,184 @@ export default function LibraryDialog({
         </button>
       </div>
       <p className="subtle-note">
-        工程保存在此浏览器，不再按数量淘汰。清除网站数据仍会删除本机记录；便携包生成后请确认下载文件已保留。
+        工程保存在此浏览器，清除网站数据会移除本地工程。便携工程可在另一台电脑打开。
       </p>
-      <form
-        className="library-version-form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (name.trim())
-            void act(async () => {
-              await archiveWorkspace({ ...workspace, savedAt: new Date().toISOString() }, name.trim());
-              setName('');
-              setFilter('versions');
-            });
-        }}
-      >
-        <input
-          aria-label="版本名称"
-          placeholder="例如：周六排练前"
-          value={name}
-          maxLength={80}
-          onChange={(event) => setName(event.target.value)}
-          disabled={busy}
-        />
-        <button className="secondary-button" disabled={busy || !name.trim()}>
-          保存命名版本
-        </button>
-      </form>
       <div className="library-filters" role="group" aria-label="工程库范围">
-        {(['recent', 'all', 'versions'] as const).map((value) => (
+        {filters.map(([value, label]) => (
           <button
             key={value}
             className="secondary-button"
             aria-pressed={filter === value}
-            onClick={() => setFilter(value)}
+            disabled={busy}
+            onClick={() => {
+              setFilter(value);
+              setDeleting(undefined);
+              setNotice('');
+            }}
           >
-            {value === 'recent'
-              ? '最近打开'
-              : value === 'all'
-                ? `全部工程（${projects.length + 1}）`
-                : '命名版本'}
+            {value === 'all' ? `${label}（${projects.length + 1}）` : label}
           </button>
         ))}
       </div>
-      {busy && <p role="status">正在保存或读取工程…</p>}
+      {(operation || notice) && (
+        <p className="workflow-status" role="status">
+          {operation || notice}
+        </p>
+      )}
       {error && (
         <p className="error-message" role="alert">
           {error}
         </p>
       )}
-      <div className="library-list library-scroll">
-        {!busy && !shown.length && (
-          <p className="subtle-note">
-            {filter === 'versions' ? '还没有命名版本。' : '其他工程会显示在这里。'}
-          </p>
-        )}
-        {shown.map((entry) => (
-          <div key={entry.id} className="library-record">
-            <button
-              className="library-item"
-              disabled={busy}
-              onClick={() =>
-                void act(async () => {
-                  const next = structuredClone(entry.workspace);
-                  if (entry.kind === 'version') {
-                    next.source.id = crypto.randomUUID();
-                    next.source.title += ` · ${entry.name}`;
-                    if (next.arrangement) next.arrangement.id = crypto.randomUUID();
-                  }
-                  await onOpen(next);
-                })
-              }
-            >
-              <MusicNotes size={22} />
-              <div>
-                <strong>{entry.name ?? entry.workspace.source.title}</strong>
-                <span>
-                  {entry.kind === 'version' ? `${entry.workspace.source.title} · 打开为副本 · ` : ''}
-                  {new Date(entry.workspace.savedAt).toLocaleString('zh-CN')}
-                </span>
-              </div>
-              <ArrowRight size={17} />
-            </button>
-            <button
-              className="icon-button"
-              aria-label={`删除${entry.name ?? entry.workspace.source.title}`}
-              disabled={busy}
-              onClick={() => setDeleting(entry.id)}
-            >
-              <Trash size={18} />
-            </button>
-            {deleting === entry.id && (
-              <div className="library-delete-confirm">
-                <span>删除这条保存记录？音频素材保留。</span>
-                <button className="secondary-button" onClick={() => setDeleting(undefined)}>
-                  保留
-                </button>
-                <button
-                  className="secondary-button"
-                  disabled={busy}
-                  onClick={() =>
-                    void act(async () => {
-                      await deleteLibraryEntry(entry.id);
-                      setDeleting(undefined);
-                    })
-                  }
-                >
-                  确认删除
-                </button>
-              </div>
-            )}
-          </div>
-        ))}
-      </div>
-      <LocalResults currentId={workspace.source.id} onOpen={onImport} />
+      {unavailable && !busy && (
+        <button className="text-button" onClick={() => void load()}>
+          重新读取工程库
+        </button>
+      )}
+      {filter === 'results' ? (
+        <div inert={busy}>
+          <LocalResults
+            currentId={workspace.source.id}
+            onOpen={async (project) => {
+              const opened = await onImport(project);
+              if (!opened) throw new Error('当前工程未能切换。请检查本机保存状态后重试。');
+              return opened;
+            }}
+          />
+        </div>
+      ) : (
+        <div className="library-list library-scroll">
+          {!busy && !unavailable && !shown.length && (
+            <p className="subtle-note">
+              {filter === 'versions'
+                ? '还没有命名版本。保存版本后，可以单独打开一份副本。'
+                : '打开或导入其他工程后，就能从这里切换回来。'}
+            </p>
+          )}
+          {shown.map((entry) => (
+            <div key={entry.id} className="library-record">
+              <button
+                className="library-item"
+                disabled={busy}
+                onClick={() =>
+                  void switchTo(() => {
+                    const next = structuredClone(entry.workspace);
+                    if (entry.kind === 'version') {
+                      next.source.id = crypto.randomUUID();
+                      next.source.title += ` · ${entry.name}`;
+                      if (next.arrangement) next.arrangement.id = crypto.randomUUID();
+                      if (next.comparison) next.comparison.id = crypto.randomUUID();
+                    }
+                    return onOpen(next);
+                  })
+                }
+              >
+                {entry.kind === 'version' ? <ClockCounterClockwise size={20} /> : <MusicNotes size={20} />}
+                <div>
+                  <strong>{entry.name ?? entry.workspace.source.title}</strong>
+                  <span>
+                    {entry.kind === 'version' ? `${entry.workspace.source.title} · 打开为副本 · ` : ''}
+                    {new Date(entry.workspace.savedAt).toLocaleString('zh-CN')}
+                  </span>
+                </div>
+                <ArrowRight size={17} />
+              </button>
+              <button
+                className="icon-button"
+                aria-label={`删除${entry.name ?? entry.workspace.source.title}`}
+                disabled={busy}
+                onClick={() => setDeleting(entry.id)}
+              >
+                <Trash size={18} />
+              </button>
+              {deleting === entry.id && (
+                <div className="library-delete-confirm">
+                  <span>删除这条保存记录？音频素材会保留。</span>
+                  <button className="secondary-button" disabled={busy} onClick={() => setDeleting(undefined)}>
+                    保留
+                  </button>
+                  <button
+                    className="secondary-button"
+                    disabled={busy}
+                    onClick={() =>
+                      void act('正在删除保存记录…', async () => {
+                        await deleteLibraryEntry(entry.id);
+                        setEntries((previous) => previous.filter((item) => item.id !== entry.id));
+                        setDeleting(undefined);
+                        setNotice('已删除保存记录。');
+                      })
+                    }
+                  >
+                    确认删除
+                  </button>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      {naming ? (
+        <form
+          className="library-version-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const versionName = name.trim();
+            if (!busy && versionName)
+              void act('正在保存命名版本…', async () => {
+                const saved = await archiveWorkspace(
+                  { ...workspace, savedAt: new Date().toISOString() },
+                  versionName,
+                );
+                setEntries((previous) => [saved, ...previous]);
+                setName('');
+                setNaming(false);
+                setFilter('versions');
+                setNotice(`已保存「${versionName}」`);
+              });
+          }}
+        >
+          <input
+            aria-label="版本名称"
+            placeholder="例如：周六排练前"
+            value={name}
+            maxLength={80}
+            autoFocus
+            onChange={(event) => setName(event.target.value)}
+            disabled={busy}
+          />
+          <button type="button" className="text-button" disabled={busy} onClick={() => setNaming(false)}>
+            取消
+          </button>
+          <button className="secondary-button" disabled={busy || !name.trim()}>
+            保存命名版本
+          </button>
+        </form>
+      ) : (
+        <button className="text-button" disabled={busy} onClick={() => setNaming(true)}>
+          保存一个版本
+        </button>
+      )}
       <div className="modal-actions">
-        <button className="secondary-button" onClick={onNew} disabled={busy}>
+        <button className="secondary-button" onClick={() => void switchTo(onNew)} disabled={busy}>
           新建空白谱
         </button>
-        <button className="secondary-button" onClick={onDemo} disabled={busy}>
+        <button className="secondary-button" onClick={() => void switchTo(onDemo)} disabled={busy}>
           打开原创示例
         </button>
         <button className="primary-button" onClick={onChooseImport} disabled={busy}>
           导入音乐
         </button>
       </div>
+    </>
+  );
+  return (
+    <Modal
+      title="工程库"
+      onClose={() => {
+        if (!busy) onClose();
+      }}
+    >
+      <div className="workflow workflow-library">{content}</div>
     </Modal>
   );
 }

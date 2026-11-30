@@ -17,12 +17,19 @@ export function safeWorkspace(state: WorkspaceState): WorkspaceState {
     ...state,
     source: safeProject(state.source),
     arrangement: state.arrangement ? safeProject(state.arrangement) : undefined,
+    comparison: state.comparison ? safeProject(state.comparison) : undefined,
   };
 }
 
-export async function workspaceFingerprint(state: WorkspaceState): Promise<string> {
+function workspaceContents(state: WorkspaceState): string {
   const safe = safeWorkspace(state);
-  const bytes = new TextEncoder().encode(JSON.stringify([safe.source, safe.arrangement]));
+  const documents = [safe.source, safe.arrangement];
+  if (safe.comparison) documents.push(safe.comparison);
+  return JSON.stringify(documents);
+}
+
+export async function workspaceFingerprint(state: WorkspaceState): Promise<string> {
+  const bytes = new TextEncoder().encode(workspaceContents(state));
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (b) =>
     b.toString(16).padStart(2, '0'),
   ).join('');
@@ -45,7 +52,8 @@ export async function migrateLibrary(): Promise<void> {
             if (
               !state?.source ||
               validateProject(state.source).length ||
-              (state.arrangement && validateProject(state.arrangement).length)
+              (state.arrangement && validateProject(state.arrangement).length) ||
+              (state.comparison && validateProject(state.comparison).length)
             )
               throw new Error('旧工程库包含无法读取的工程，原记录已保留。');
             const id = `project:${state.source.id}`;
@@ -116,6 +124,37 @@ export async function archiveWorkspace(state: WorkspaceState, name?: string): Pr
   } finally {
     db.close();
   }
+}
+
+/** Keep the existing score and arrangement before an external import replaces their project ID. */
+export async function preserveImportCollision(next: WorkspaceState): Promise<boolean> {
+  await migrateLibrary();
+  const incoming = workspaceContents(next);
+  let preserved = false;
+  await databaseRequest('library', 'readwrite', (store) => {
+    const request: IDBRequest<LibraryEntry | undefined> = store.get(`project:${next.source.id}`);
+    request.onsuccess = () => {
+      try {
+        const previous = request.result;
+        // Compare the canonical contents used by the fingerprint. Synchronous comparison keeps
+        // the read and backup in a single IndexedDB transaction.
+        if (!previous || workspaceContents(previous.workspace) === incoming) return;
+        const id = `version:${crypto.randomUUID()}`;
+        const entry: LibraryEntry = {
+          id,
+          kind: 'version',
+          name: '重新导入前的备份',
+          workspace: { ...previous.workspace, savedAt: new Date().toISOString() },
+        };
+        store.add(entry, id);
+        preserved = true;
+      } catch {
+        store.transaction.abort();
+      }
+    };
+    return request;
+  });
+  return preserved;
 }
 
 export async function readLibrary(): Promise<LibraryEntry[]> {

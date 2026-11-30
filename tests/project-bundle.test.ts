@@ -8,6 +8,8 @@ import {
   originalFileUrl,
 } from '../src/lib/projectBundle';
 import { createDemoProject } from '../src/lib/demo';
+import { arrangeForVoices } from '../src/lib/arrange';
+import { arrangementMethods } from '../src/lib/arrangementEngines';
 import { projectFromOmr } from '../src/lib/import';
 import { toMusicXml, validateProject } from '../src/lib/music';
 
@@ -56,6 +58,51 @@ describe('portable project archives', () => {
     expect(restored.source).toEqual(source);
     expect(restored.arrangement).toEqual(arrangement);
     expect(restored.active).toBe('arrangement');
+  });
+  it('roundtrips historical engines and their comparison without making them available for generation', async () => {
+    const source = createDemoProject();
+    const options = {
+      preset: 'solo-satb',
+      style: 'pop',
+      difficulty: 'medium',
+      percussion: false,
+      transpose: 0,
+    } as const;
+    const result = arrangeForVoices(source, options);
+    for (const engine of Object.keys(arrangementMethods) as Array<keyof typeof arrangementMethods>) {
+      result.arrangement!.options.engine = engine;
+      expect(validateProject(result)).toEqual([]);
+      if (engine !== 'v2' && engine !== 'source-chant') {
+        expect(() => arrangeForVoices(source, { ...options, engine })).toThrow('不可用于重新生成');
+      }
+    }
+    expect(() => arrangeForVoices(source, { ...options, engine: 'source-chant', variant: 2 })).toThrow(
+      '不可用于重新生成',
+    );
+    Object.assign(result.arrangement!.options, {
+      engine: 'groove',
+      groovePhrasing: 'pulse',
+      sopranoEnsemble: 'choir',
+      variant: 3,
+      sopranoPhrase: { first: 3, last: 7 },
+      sopranoDevelopment: 'whole-song',
+    });
+    result.arrangement!.locks = [{ first: 2, last: 3 }];
+    result.arrangement!.revision = 2;
+    const comparison = { ...structuredClone(result), id: 'comparison', title: 'Saved comparison' };
+    const archive = await createProjectBundle(
+      {
+        source,
+        arrangement: result,
+        comparison,
+        active: 'arrangement',
+        savedAt: 'test',
+      },
+      false,
+    );
+    const restored = await importProjectBundle(new File([Uint8Array.from(archive)], 'portable.coro'));
+    expect(restored.arrangement).toEqual(result);
+    expect(restored.comparison).toEqual(comparison);
   });
   it('rejects path traversal before writing assets', async () => {
     const archive = zipSync({ 'manifest.json': strToU8('{}'), '../outside.wav': new Uint8Array([1, 2]) });

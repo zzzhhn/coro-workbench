@@ -34,10 +34,9 @@ export default function PracticePanel({
   return (
     <section className="practice-panel" aria-label="排练设置">
       <div className="panel-section-heading">
-        <h2>这次练什么</h2>
+        <h2>排练声部</h2>
         <Headphones size={18} />
       </div>
-      <p className="panel-intro">先选声部，再把难点反复唱熟。</p>
       <div className="practice-voices" role="group" aria-label="练习声部">
         <button
           className={`practice-all ${focusPartId === 'all' ? 'selected' : ''}`}
@@ -80,7 +79,7 @@ export default function PracticePanel({
           </div>
         ))}
       </div>
-      <p className="panel-footnote">选声部仅切换谱面；按 S 才改变听到的声部。</p>
+      <p className="panel-footnote">点击名称看分谱，S 切换独奏。</p>
       <div className="practice-section-head">
         <h3>
           <Repeat size={16} />
@@ -97,7 +96,7 @@ export default function PracticePanel({
             className={loop && loopStart === section.start && loopEnd === section.end ? 'selected' : ''}
             aria-label={`循环第 ${section.start} 至 ${section.end} 小节`}
             aria-pressed={loop && loopStart === section.start && loopEnd === section.end}
-            onClick={() => onSection(section.start, section.end)}
+            onClick={() => loop && loopStart === section.start && loopEnd === section.end ? onWhole() : onSection(section.start, section.end)}
           >
             <span>{String(section.start).padStart(2, '0')}</span>
             <i />

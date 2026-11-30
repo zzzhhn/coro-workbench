@@ -51,6 +51,7 @@ test('insert after, insert before and delete bars across every part, each one un
   // Toolbar: delete the (now empty) bar 3 again.
   await page.getByLabel('跳转小节').fill('3');
   await page.keyboard.press('Enter');
+  await page.getByLabel('小节操作', { exact: true }).click();
   await page.getByRole('button', { name: '删除小节', exact: true }).first().click();
   await expect(page.locator('.toast')).toContainText('已删除第 3 小节');
   const deleted = await exportedProject(page);

@@ -1,3 +1,4 @@
+import type { ArrangementEngine } from './arrangementEngines';
 export type PartRole = 'lead' | 'harmony' | 'bass' | 'percussion' | 'instrument';
 export type Clef = 'treble' | 'treble8' | 'bass' | 'alto' | 'percussion';
 export type NoteOrigin = 'transcribed' | 'arranged' | 'manual' | 'demo';
@@ -177,6 +178,12 @@ export interface ArrangementPlan {
 }
 
 export interface ArrangementOptions {
+  groovePhrasing?: 'responsive' | 'pulse';
+  sopranoPhrase?: MeasureLock;
+  sopranoDevelopment?: 'whole-song';
+  sopranoEnsemble?: 'choir';
+  formPlan?: { model: string; inputSHA256: string; sections: ArrangementSectionPlan[] };
+  variant?: number;
   preset: 'satb' | 'ssaa' | 'ttbb' | 'solo-satb';
   style: 'pop' | 'choral' | 'jazz';
   difficulty: 'easy' | 'medium' | 'advanced';
@@ -184,11 +191,16 @@ export interface ArrangementOptions {
   transpose: number;
   leadPartId?: string;
   /** Solo + SATB only. Unset keeps the default arrangeV2 path. */
-  engine?: 'v2' | 'source-chant';
+  engine?: ArrangementEngine;
   /** source-chant: source parts whose notes supply harmony evidence. */
   accompanimentIds?: string[];
   /** source-chant: part (or `partId::staff-N`) whose lowest notes are the bass. */
   bassPartId?: string;
+}
+
+export interface MeasureLock {
+  first: number;
+  last: number;
 }
 
 export interface ArrangementReport {
@@ -237,7 +249,13 @@ export interface ScoreProject {
     offsetSeconds: number;
     tempo?: number;
   };
-  arrangement?: { options: ArrangementOptions; report: ArrangementReport; plan?: ArrangementPlan };
+  arrangement?: {
+    options: ArrangementOptions;
+    report: ArrangementReport;
+    plan?: ArrangementPlan;
+    revision?: number;
+    locks?: MeasureLock[];
+  };
   createdAt: string;
   updatedAt: string;
   layout?: ScoreLayout;

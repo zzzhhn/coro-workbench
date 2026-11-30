@@ -1,34 +1,32 @@
-import { useState } from 'react';
-import { ArrowRight, Check, MusicNotes, Sparkle } from '@phosphor-icons/react';
+import { useMemo, useState } from 'react';
+import { ArrowRight, Check, MusicNotes } from '@phosphor-icons/react';
 import Modal from './Modal';
 import type { ArrangementOptions, ScoreProject } from '../lib/types';
 import { recommendLeadPart } from '../lib/arrange';
+import { unavailableArrangementMethod } from '../lib/arrangementEngines';
 import { chantSourceOptions, defaultChantSelection } from '../lib/arrangeSourceChant';
+import './workflows.css';
 
 const presets = [
   {
     id: 'solo-satb',
     label: 'Solo + SATB',
     sub: '主唱 · 女高 · 女低 · 男高 · 男低',
-    detail: '主唱原样保留，按段落安排和声与低音。',
   },
   {
     id: 'satb',
     label: '混声 SATB',
     sub: '女高 · 女低 · 男高 · 男低',
-    detail: '经典混声编制，覆盖宽广音域。',
   },
   {
     id: 'ssaa',
     label: '女声 SSAA',
     sub: '女高 I · 女高 II · 女低 I · 女低 II',
-    detail: '紧密和声，让高声部更通透。',
   },
   {
     id: 'ttbb',
     label: '男声 TTBB',
     sub: '男高 I · 男高 II · 男低 I · 男低 II',
-    detail: '下移旋律，保留丰富低频层次。',
   },
 ] as const;
 
@@ -43,68 +41,103 @@ export default function ArrangeDialog({
   onClose: () => void;
   onArrange: (options: ArrangementOptions) => void;
 }) {
-  const [options, setOptions] = useState<ArrangementOptions>(
-    initialOptions ??
-      project.arrangement?.options ?? {
-        preset: 'solo-satb',
-        style: 'pop',
-        difficulty: 'medium',
-        percussion: false,
-        transpose: 0,
-        leadPartId: recommendLeadPart(project)?.id,
-      },
+  const leadChoices = useMemo(
+    () =>
+      project.parts.filter(
+        (part) =>
+          part.role !== 'percussion' && part.notes.some((note) => note.midi !== null && note.velocity > 0),
+      ),
+    [project],
   );
-  const chantOptions = chantSourceOptions(project, options.leadPartId);
-  const selectedSources = (options.accompanimentIds ?? []).filter((id) => chantOptions.some((option) => option.id === id));
-  const chantBlocked = options.preset === 'solo-satb' && options.engine === 'source-chant' && (!selectedSources.length || !options.bassPartId);
-  return (
-    <Modal title="阿卡贝拉编配" eyebrow="ARRANGEMENT" onClose={onClose} wide>
-      <p className="modal-description">
-        保留主旋律，重新分配和声与低音，为歌者留出呼吸。这会生成一份新编配，原总谱不会被覆盖。
-      </p>
-      <div className="preset-grid" role="radiogroup" aria-label="合唱编制">
-        {presets.map((preset) => (
-          <button
-            key={preset.id}
-            className={`preset ${preset.id === options.preset ? 'selected' : ''}`}
-            role="radio"
-            aria-checked={preset.id === options.preset}
-            onClick={() => setOptions({ ...options, preset: preset.id })}
-          >
-            <div className="voice-stacks">
-              {(preset.id === 'solo-satb' ? [40, 34, 48, 42, 29] : [34, 48, 42, 29]).map((height, index) => (
-                <i
-                  key={index}
-                  style={{
-                    height:
-                      height + (preset.id === 'ssaa' ? index * 3 : preset.id === 'ttbb' ? -index * 3 : 0),
-                  }}
-                />
-              ))}
-            </div>
-            <strong>{preset.label}</strong>
-            <small>{preset.sub}</small>
-            <p>{preset.detail}</p>
-            {preset.id === options.preset && <Check className="preset-check" size={18} weight="bold" />}
-          </button>
-        ))}
-      </div>
+  const [options, setOptions] = useState<ArrangementOptions>(() => {
+    const previous = initialOptions ?? project.arrangement?.options;
+    const lead = leadChoices.find((part) => part.id === previous?.leadPartId) ?? recommendLeadPart(project);
+    const chant = previous?.engine === 'source-chant' ? defaultChantSelection(project, lead?.id) : undefined;
+    const usable =
+      chant &&
+      chantSourceOptions(project, lead?.id)
+        .filter((option) => previous?.accompanimentIds?.includes(option.id))
+        .map((option) => option.id);
+    return {
+      preset: 'solo-satb',
+      style: 'pop',
+      difficulty: 'medium',
+      percussion: false,
+      transpose: 0,
+      ...previous,
+      leadPartId: lead?.id,
+      accompanimentIds: usable?.length ? usable : (chant?.accompanimentIds ?? previous?.accompanimentIds),
+      bassPartId: previous?.bassPartId ?? chant?.bassPartId,
+    };
+  });
+  const lead = leadChoices.find((part) => part.id === options.leadPartId);
+  const chantOptions = useMemo(
+    () => chantSourceOptions(project, options.leadPartId),
+    [project, options.leadPartId],
+  );
+  const selectedSources = chantOptions.filter((option) => options.accompanimentIds?.includes(option.id));
+  const bass = selectedSources.find((option) => option.id === options.bassPartId) ?? selectedSources.at(-1);
+  const usesChant = options.preset === 'solo-satb' && options.engine === 'source-chant';
+  const unavailableMethod = unavailableArrangementMethod(options);
+  const defaultMethodSelected = options.engine === undefined || options.engine === 'v2';
+  const supportedOptions = (): ArrangementOptions =>
+    unavailableMethod
+      ? {
+          ...options,
+          engine: undefined,
+          groovePhrasing: undefined,
+          sopranoPhrase: undefined,
+          sopranoDevelopment: undefined,
+          sopranoEnsemble: undefined,
+          formPlan: undefined,
+          variant: undefined,
+          accompanimentIds: undefined,
+          bassPartId: undefined,
+        }
+      : options;
+  const updateLead = (leadPartId: string) => {
+    const selection = defaultChantSelection(project, leadPartId);
+    const compatible = chantSourceOptions(project, leadPartId).filter((option) =>
+      options.accompanimentIds?.includes(option.id),
+    );
+    setOptions({
+      ...options,
+      leadPartId,
+      accompanimentIds: compatible.length
+        ? compatible.map((option) => option.id)
+        : selection.accompanimentIds,
+      bassPartId: compatible.length
+        ? (compatible.find((option) => option.id === options.bassPartId) ?? compatible.at(-1))?.id
+        : selection.bassPartId,
+    });
+  };
+  const generate = () => {
+    if (!lead || unavailableMethod || (usesChant && !bass)) return;
+    onArrange(
+      usesChant
+        ? {
+            ...options,
+            accompanimentIds: selectedSources.map((option) => option.id),
+            bassPartId: bass?.id,
+          }
+        : options,
+    );
+  };
+  const settings = (
+    <>
       <div className="arrange-fields">
-        <label>
-          主旋律来自
-          <select
-            value={options.leadPartId}
-            onChange={(event) => setOptions({ ...options, leadPartId: event.target.value })}
-          >
-            {project.parts
-              .filter((part) => part.role !== 'percussion')
-              .map((part) => (
+        {leadChoices.length > 1 && (
+          <label>
+            主旋律来自
+            <select value={options.leadPartId} onChange={(event) => updateLead(event.target.value)}>
+              {leadChoices.map((part) => (
                 <option key={part.id} value={part.id}>
                   {part.name}
                 </option>
               ))}
-          </select>
-        </label>
+            </select>
+          </label>
+        )}
         <label>
           编配风格
           <select
@@ -123,7 +156,10 @@ export default function ArrangeDialog({
           <select
             value={options.difficulty}
             onChange={(event) =>
-              setOptions({ ...options, difficulty: event.target.value as ArrangementOptions['difficulty'] })
+              setOptions({
+                ...options,
+                difficulty: event.target.value as ArrangementOptions['difficulty'],
+              })
             }
           >
             <option value="easy">入门 · 简化节奏</option>
@@ -137,41 +173,53 @@ export default function ArrangeDialog({
             value={options.transpose}
             onChange={(event) => setOptions({ ...options, transpose: Number(event.target.value) })}
           >
-            {Array.from({ length: 25 }, (_, i) => i - 12).map((value) => (
-              <option key={value} value={value}>
-                {value === 0 ? '原调' : `${value > 0 ? '+' : ''}${value} 半音`}
-              </option>
-            ))}
+            {Array.from({ length: 25 }, (_, i) => i - 12)
+              .concat(Math.abs(options.transpose) > 12 ? [options.transpose] : [])
+              .sort((a, b) => a - b)
+              .map((value) => (
+                <option key={value} value={value}>
+                  {value === 0 ? '原调' : `${value > 0 ? '+' : ''}${value} 半音`}
+                </option>
+              ))}
           </select>
         </label>
       </div>
-      {options.preset === 'solo-satb' && (
+      {(options.preset === 'solo-satb' || unavailableMethod) && (
         <fieldset className="arrange-engine" aria-label="编配方式">
           <legend>编配方式</legend>
-          <label className={`arrange-engine-choice ${options.engine !== 'source-chant' ? 'selected' : ''}`}>
+          <label className={`arrange-engine-choice ${defaultMethodSelected ? 'selected' : ''}`}>
             <input
               type="radio"
               name="arrange-engine"
-              checked={options.engine !== 'source-chant'}
-              onChange={() => setOptions({ ...options, engine: 'v2' })}
+              checked={defaultMethodSelected}
+              onChange={() => setOptions({ ...supportedOptions(), engine: 'v2' })}
             />
             <span>
               <strong>默认编配</strong>
               <small>按段落安排背景织体与低音。</small>
             </span>
           </label>
-          <label className={`arrange-engine-choice ${options.engine === 'source-chant' ? 'selected' : ''}`}>
+          <label
+            className={`arrange-engine-choice ${!unavailableMethod && options.engine === 'source-chant' ? 'selected' : ''}`}
+          >
             <input
               type="radio"
               name="arrange-engine"
-              checked={options.engine === 'source-chant'}
+              checked={!unavailableMethod && options.engine === 'source-chant'}
+              disabled={options.preset !== 'solo-satb' || (!chantOptions.length && !usesChant)}
               onChange={() => {
                 const selection = defaultChantSelection(project, options.leadPartId);
                 setOptions({
-                  ...options,
+                  ...supportedOptions(),
                   engine: 'source-chant',
-                  accompanimentIds: options.accompanimentIds?.length ? options.accompanimentIds : selection.accompanimentIds,
-                  bassPartId: options.bassPartId ?? selection.bassPartId,
+                  accompanimentIds:
+                    options.engine === 'source-chant' && selectedSources.length
+                      ? selectedSources.map((option) => option.id)
+                      : selection.accompanimentIds,
+                  bassPartId:
+                    options.engine === 'source-chant'
+                      ? (bass?.id ?? selection.bassPartId)
+                      : selection.bassPartId,
                 });
               }}
             />
@@ -179,47 +227,55 @@ export default function ArrangeDialog({
               <strong>
                 源谱吟唱 <em className="experimental-tag">实验</em>
               </strong>
-              <small>从原谱伴奏提取和声，背景改为长音吟唱，整首生成。只在少数片段听过，需逐段试听。</small>
+              <small>
+                {chantOptions.length
+                  ? '从原谱伴奏提取和声，为背景生成长音吟唱。请逐段试听。'
+                  : '原谱需要有伴奏声部。'}
+              </small>
             </span>
           </label>
           {options.engine === 'source-chant' && (
             <div className="chant-sources">
               <p>和声来源（从原谱伴奏读取）</p>
-              {chantOptions.length === 0 && <p className="chant-empty">这份谱没有可用的伴奏声部，源谱吟唱无法使用。</p>}
+              {chantOptions.length === 0 && (
+                <p className="chant-empty">这份谱没有可用的伴奏声部，源谱吟唱无法使用。</p>
+              )}
               {chantOptions.map((option) => (
                 <label key={option.id} className="chant-source">
                   <input
                     type="checkbox"
-                    checked={selectedSources.includes(option.id)}
+                    checked={selectedSources.some((source) => source.id === option.id)}
                     onChange={(event) => {
+                      const ids = selectedSources.map((source) => source.id);
                       const next = event.target.checked
-                        ? [...selectedSources, option.id]
-                        : selectedSources.filter((id) => id !== option.id);
+                        ? [...ids, option.id]
+                        : ids.filter((id) => id !== option.id);
                       const ordered = chantOptions.map((item) => item.id).filter((id) => next.includes(id));
                       setOptions({
                         ...options,
                         accompanimentIds: ordered,
-                        bassPartId: ordered.includes(options.bassPartId ?? '') ? options.bassPartId : ordered.at(-1),
+                        bassPartId: ordered.includes(options.bassPartId ?? '')
+                          ? options.bassPartId
+                          : ordered.at(-1),
                       });
                     }}
                   />
                   {option.label}
                 </label>
               ))}
-              {selectedSources.length > 0 && (
+              {selectedSources.length === 1 && <p>低音取自 {selectedSources[0].label}</p>}
+              {selectedSources.length > 1 && (
                 <label className="chant-bass">
                   低音取自
                   <select
-                    value={options.bassPartId}
+                    value={bass?.id}
                     onChange={(event) => setOptions({ ...options, bassPartId: event.target.value })}
                   >
-                    {chantOptions
-                      .filter((option) => selectedSources.includes(option.id))
-                      .map((option) => (
-                        <option key={option.id} value={option.id}>
-                          {option.label}
-                        </option>
-                      ))}
+                    {selectedSources.map((option) => (
+                      <option key={option.id} value={option.id}>
+                        {option.label}
+                      </option>
+                    ))}
                   </select>
                 </label>
               )}
@@ -227,36 +283,98 @@ export default function ArrangeDialog({
           )}
         </fieldset>
       )}
-      <label className="toggle-row">
-        <div>
-          <MusicNotes size={22} />
+      {options.preset !== 'solo-satb' && (
+        <label className="toggle-row">
           <div>
-            <strong>加入人声打击乐</strong>
-            <p>B / pf / ts 拟声音节，与主声部分开排练</p>
+            <MusicNotes size={22} />
+            <div>
+              <strong>加入人声打击乐</strong>
+              <p>B / pf / ts 拟声音节，与主声部分开排练</p>
+            </div>
           </div>
-        </div>
-        <input
-          type="checkbox"
-          disabled={options.preset === 'solo-satb'}
-          checked={options.percussion && options.preset !== 'solo-satb'}
-          onChange={(event) => setOptions({ ...options, percussion: event.target.checked })}
-        />
-        <span className="toggle-visual" />
-      </label>
-      <div className="arrange-note">
-        <Sparkle size={21} />
-        <p>
-          根据常见声域、和声连接、声部交叉和换气自动约束。默认生成拟声音节；已有歌词尽量保留，不会凭音频猜写原词。合唱音色仅用于排练音高。
-        </p>
+          <input
+            type="checkbox"
+            checked={options.percussion}
+            onChange={(event) => setOptions({ ...options, percussion: event.target.checked })}
+          />
+          <span className="toggle-visual" />
+        </label>
+      )}
+    </>
+  );
+  const content = (
+    <>
+      <p className="modal-description">
+        {initialOptions
+          ? '沿用上次的编配设置。重新编配后可撤销，恢复此前的编配与修改。'
+          : '从原曲生成一份可编辑的合唱谱。两份谱会保存在同一个工程里。'}
+      </p>
+      <div className="preset-grid" role="radiogroup" aria-label="合唱编制">
+        {presets.map((preset) => (
+          <button
+            key={preset.id}
+            className={`preset ${preset.id === options.preset ? 'selected' : ''}`}
+            role="radio"
+            aria-checked={preset.id === options.preset}
+            onClick={() =>
+              setOptions({
+                ...(preset.id === 'solo-satb' || preset.id === options.preset ? options : supportedOptions()),
+                preset: preset.id,
+              })
+            }
+          >
+            <strong>{preset.label}</strong>
+            <small>{preset.sub}</small>
+            {preset.id === options.preset && <Check className="preset-check" size={18} weight="bold" />}
+          </button>
+        ))}
       </div>
+      {lead && (
+        <div className="workflow-summary">
+          <strong>主旋律 · {lead.name}</strong>
+          <span>
+            {usesChant ? '源谱吟唱 · ' : ''}
+            {options.transpose === 0
+              ? '原调'
+              : `移调 ${options.transpose > 0 ? '+' : ''}${options.transpose} 半音`}
+          </span>
+        </div>
+      )}
+      {!lead && (
+        <p className="workflow-status" role="status">
+          原曲需要至少一个有音高音符的声部，才能生成合唱谱。
+        </p>
+      )}
+      {unavailableMethod && (
+        <p className="workflow-status" role="status">
+          当前编配使用「{unavailableMethod}」。要重新生成，请先选择工作台支持的编配方式。
+        </p>
+      )}
+      <details
+        className="workflow-details"
+        open={unavailableMethod || (usesChant && !bass) ? true : undefined}
+      >
+        <summary>编配设置</summary>
+        {settings}
+      </details>
+      <p className="subtle-note">生成后可以试听和校对。编配会尽量沿用已有歌词，其余使用拟声音节。</p>
       <div className="modal-actions">
         <button className="secondary-button" onClick={onClose}>
-          返回总谱
+          返回
         </button>
-        <button className="primary-button" disabled={chantBlocked} onClick={() => onArrange(options)}>
-          生成阿卡贝拉谱 <ArrowRight size={18} />
+        <button
+          className="primary-button"
+          disabled={!lead || Boolean(unavailableMethod) || (usesChant && !bass)}
+          onClick={generate}
+        >
+          {initialOptions ? '重新生成编配' : '生成阿卡贝拉谱'} <ArrowRight size={18} />
         </button>
       </div>
+    </>
+  );
+  return (
+    <Modal title="阿卡贝拉编配" onClose={onClose} wide>
+      <div className="workflow workflow-arrange">{content}</div>
     </Modal>
   );
 }
