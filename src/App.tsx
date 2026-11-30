@@ -1827,6 +1827,7 @@ export default function App() {
               if (!comparison) return;
               const beat = Math.min(playingState.beat, comparison.measures * beatsPerBar(comparison));
               stopPlayback(beat);
+              stageFullScore(comparison);
               setComparison(arrangement);
               setArrangement(comparison);
               history.current.arrangement = { past: [], future: [] };
