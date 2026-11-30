@@ -1,4 +1,4 @@
-import type { ArrangementSectionPlan } from './types';
+import type { ArrangementOptions, ArrangementSectionPlan } from './types';
 
 /** Stable project-format keys shared by import, the workbench and auditions. */
 export const arrangementMethods = {
@@ -39,7 +39,12 @@ export function validWrittenSections(
   return next <= 2049 && (measures === undefined || next === measures + 1);
 }
 
-/** The main workbench can render all saved scores; only these methods can generate new ones. */
-export function supportsArrangementEngine(engine: ArrangementEngine | undefined): boolean {
-  return engine === undefined || engine === 'v2' || engine === 'source-chant';
+/** Generated notes are portable even when their launch method or variant is unavailable here. */
+export function unavailableArrangementMethod(options: ArrangementOptions): string | undefined {
+  const engine = options.engine;
+  if (engine === 'source-chant' && options.variant)
+    return `${arrangementMethods[engine]} · 变体 ${options.variant}`;
+  if (engine && engine !== 'v2' && engine !== 'source-chant')
+    return arrangementMethods[engine] ?? '此版本的编配方式';
+  return undefined;
 }

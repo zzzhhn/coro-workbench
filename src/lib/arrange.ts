@@ -1,4 +1,4 @@
-import { supportsArrangementEngine } from './arrangementEngines';
+import { unavailableArrangementMethod } from './arrangementEngines';
 import type {
   ArrangementOptions,
   ArrangementReport,
@@ -447,7 +447,7 @@ function mergeSustains(notes: NoteEvent[]): NoteEvent[] {
 }
 
 export function arrangeForVoices(source: ScoreProject, options: ArrangementOptions): ScoreProject {
-  if (!supportsArrangementEngine(options.engine))
+  if (unavailableArrangementMethod(options))
     throw new Error('此版本的编配方法不可用于重新生成，请先选择当前工作台支持的方法。');
   const errors = validateProject(source);
   if (errors.length) throw new Error(errors.join('\n'));

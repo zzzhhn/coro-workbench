@@ -3,7 +3,7 @@ import { ArrowRight, Check, MusicNotes } from '@phosphor-icons/react';
 import Modal from './Modal';
 import type { ArrangementOptions, ScoreProject } from '../lib/types';
 import { recommendLeadPart } from '../lib/arrange';
-import { arrangementMethods, supportsArrangementEngine } from '../lib/arrangementEngines';
+import { unavailableArrangementMethod } from '../lib/arrangementEngines';
 import { chantSourceOptions, defaultChantSelection } from '../lib/arrangeSourceChant';
 import './workflows.css';
 
@@ -78,10 +78,7 @@ export default function ArrangeDialog({
   const selectedSources = chantOptions.filter((option) => options.accompanimentIds?.includes(option.id));
   const bass = selectedSources.find((option) => option.id === options.bassPartId) ?? selectedSources.at(-1);
   const usesChant = options.preset === 'solo-satb' && options.engine === 'source-chant';
-  const unavailableMethod =
-    options.engine && !supportsArrangementEngine(options.engine)
-      ? arrangementMethods[options.engine]
-      : undefined;
+  const unavailableMethod = unavailableArrangementMethod(options);
   const defaultMethodSelected = options.engine === undefined || options.engine === 'v2';
   const supportedOptions = (): ArrangementOptions =>
     unavailableMethod
@@ -202,11 +199,13 @@ export default function ArrangeDialog({
               <small>按段落安排背景织体与低音。</small>
             </span>
           </label>
-          <label className={`arrange-engine-choice ${options.engine === 'source-chant' ? 'selected' : ''}`}>
+          <label
+            className={`arrange-engine-choice ${!unavailableMethod && options.engine === 'source-chant' ? 'selected' : ''}`}
+          >
             <input
               type="radio"
               name="arrange-engine"
-              checked={options.engine === 'source-chant'}
+              checked={!unavailableMethod && options.engine === 'source-chant'}
               disabled={options.preset !== 'solo-satb' || (!chantOptions.length && !usesChant)}
               onChange={() => {
                 const selection = defaultChantSelection(project, options.leadPartId);
@@ -214,10 +213,13 @@ export default function ArrangeDialog({
                   ...supportedOptions(),
                   engine: 'source-chant',
                   accompanimentIds:
-                    !unavailableMethod && selectedSources.length
+                    options.engine === 'source-chant' && selectedSources.length
                       ? selectedSources.map((option) => option.id)
                       : selection.accompanimentIds,
-                  bassPartId: unavailableMethod ? selection.bassPartId : (bass?.id ?? selection.bassPartId),
+                  bassPartId:
+                    options.engine === 'source-chant'
+                      ? (bass?.id ?? selection.bassPartId)
+                      : selection.bassPartId,
                 });
               }}
             />

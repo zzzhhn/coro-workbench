@@ -76,6 +76,9 @@ describe('portable project archives', () => {
         expect(() => arrangeForVoices(source, { ...options, engine })).toThrow('不可用于重新生成');
       }
     }
+    expect(() => arrangeForVoices(source, { ...options, engine: 'source-chant', variant: 2 })).toThrow(
+      '不可用于重新生成',
+    );
     Object.assign(result.arrangement!.options, {
       engine: 'groove',
       groovePhrasing: 'pulse',
