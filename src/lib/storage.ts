@@ -1,11 +1,14 @@
 import type { ScoreProject } from './types';
 import { validateProject } from './music';
 import { decodeLocalState, encodeLocalState } from './localCodec';
+import { databaseRequest } from './projectDatabase';
 
 const KEY = 'coro.session.v1';
 const DATABASE = 'coro-local-audio';
 const STORE = 'audio';
 const localAssetKeys = new Map<string, string>();
+const workspaceFields = new Set(['source', 'arrangement', 'comparison', 'active', 'savedAt']);
+let lastKnownWorkspaceRaw: string | undefined;
 
 export function registerLocalAssetUrl(url: string, key: string): void {
   localAssetKeys.set(url, key);
@@ -18,6 +21,12 @@ export interface WorkspaceState {
   active: 'source' | 'arrangement';
   savedAt: string;
 }
+
+export type WorkspaceRead =
+  | { kind: 'empty' }
+  | { kind: 'ready'; workspace: WorkspaceState; raw: string }
+  | { kind: 'unreadable'; raw: string }
+  | { kind: 'unavailable' };
 
 export function safeProject(project: ScoreProject): ScoreProject {
   const next = structuredClone(project);
@@ -36,31 +45,67 @@ export function safeProject(project: ScoreProject): ScoreProject {
   return next;
 }
 
-export function saveWorkspace(state: WorkspaceState): void {
-  localStorage.setItem(
-    KEY,
-    encodeLocalState({
-      ...state,
-      source: safeProject(state.source),
-      arrangement: state.arrangement ? safeProject(state.arrangement) : undefined,
-      comparison: state.comparison ? safeProject(state.comparison) : undefined,
-    }),
-  );
+function writeWorkspace(state: WorkspaceState, expected: string | null): string {
+  const raw = encodeLocalState({
+    ...state,
+    source: safeProject(state.source),
+    arrangement: state.arrangement ? safeProject(state.arrangement) : undefined,
+    comparison: state.comparison ? safeProject(state.comparison) : undefined,
+  });
+  if (localStorage.getItem(KEY) !== expected) throw new Error('本机缓存已变化，请重新读取。');
+  localStorage.setItem(KEY, raw);
+  lastKnownWorkspaceRaw = raw;
+  return raw;
 }
 
-export function readWorkspace(): WorkspaceState | undefined {
-  const raw = localStorage.getItem(KEY);
-  if (!raw) return undefined;
+function decodeWorkspace(raw: string): WorkspaceState | undefined {
   try {
-    const state = decodeLocalState(raw) as WorkspaceState;
-    if (!state.source || !Array.isArray(state.source.parts) || state.source.version !== 1) return undefined;
+    const state = decodeLocalState(raw) as WorkspaceState | null;
+    if (!state || typeof state !== 'object' || Object.keys(state).some((key) => !workspaceFields.has(key))) return undefined;
+    if (state.active !== 'source' && (state.active !== 'arrangement' || !state.arrangement)) return undefined;
+    if (typeof state.savedAt !== 'string') return undefined;
     if (validateProject(state.source).length) return undefined;
-    if (state.arrangement && validateProject(state.arrangement).length) return undefined;
-    if (state.comparison && validateProject(state.comparison).length) delete state.comparison;
+    if (state.arrangement !== undefined && validateProject(state.arrangement).length) return undefined;
+    if (state.comparison !== undefined && validateProject(state.comparison).length) return undefined;
     return state;
   } catch {
     return undefined;
   }
+}
+
+export function readWorkspace(): WorkspaceRead {
+  let raw: string | null;
+  try {
+    raw = localStorage.getItem(KEY);
+  } catch {
+    return { kind: 'unavailable' };
+  }
+  if (raw === null) return { kind: 'empty' };
+  const workspace = decodeWorkspace(raw);
+  if (!workspace) return { kind: 'unreadable', raw };
+  lastKnownWorkspaceRaw = raw;
+  return { kind: 'ready', workspace, raw };
+}
+
+export function saveWorkspace(state: WorkspaceState): void {
+  const current = localStorage.getItem(KEY);
+  // A different tab may replace the cache after this workbench starts.
+  if (current !== null && current !== lastKnownWorkspaceRaw && !decodeWorkspace(current))
+    throw new Error('无法读取当前缓存。请重新打开 Coro 以保留原始缓存。');
+  writeWorkspace(state, current);
+}
+
+export async function replaceUnreadableWorkspace(raw: string, next: WorkspaceState): Promise<string> {
+  if (localStorage.getItem(KEY) !== raw || decodeWorkspace(raw))
+    throw new Error('本机缓存已变化，请重新读取。');
+  const backup = { raw, createdAt: new Date().toISOString() };
+  try {
+    // Keep the exact string in the existing project database without copying any media blobs.
+    await databaseRequest('meta', 'readwrite', (store) => store.add(backup, `workspace-recovery:${crypto.randomUUID()}`));
+  } catch {
+    throw new Error('未能在本机备份原始缓存，原缓存仍保留。');
+  }
+  return writeWorkspace(next, raw);
 }
 
 async function database(): Promise<IDBDatabase> {

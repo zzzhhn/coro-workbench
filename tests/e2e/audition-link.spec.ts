@@ -183,6 +183,18 @@ test('a mismatch or missing bundled asset keeps the saved workspace closed until
   }
 });
 
+test('an unreadable regular workspace remains isolated during audition and on return', async ({ page }) => {
+  const raw = 'coro-z1:4096:@@broken-workspace';
+  await page.addInitScript((raw) => localStorage.setItem('coro.session.v1', raw), raw);
+  await page.goto(url());
+  await expect(page.getByText('固定试听 · 已核验', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '回到工程', exact: true }).click();
+  await expect(page.getByRole('heading', { name: '无法打开已保存的工程' })).toBeVisible();
+  expect(new URL(page.url()).searchParams.has('audition')).toBe(false);
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
+  expect(await page.evaluate(() => localStorage.getItem('coro.session.v1'))).toBe(raw);
+});
+
 test('a local audition rejects external URLs and does not follow file redirects', async ({ page }) => {
   await seedWorkspace(page);
   let redirected = false;

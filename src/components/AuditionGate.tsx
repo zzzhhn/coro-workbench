@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import App from '../App';
+import WorkspaceGate from './WorkspaceGate';
 import { loadAudition, parseAuditionLink, type LoadedAudition } from '../lib/auditionLink';
 import type { WorkspaceState } from '../lib/storage';
 import './audition.css';
@@ -47,7 +48,7 @@ export default function AuditionGate() {
   }, [entry, exited]);
 
   if (exited || (!entry.request && !entry.error))
-    return <App key="workbench" initialWorkspace={nextWorkspace} />;
+    return <WorkspaceGate key="workbench" initialWorkspace={nextWorkspace} />;
   if (loaded) return <App key="audition" audition={{ ...loaded, exit }} />;
   return (
     <main className="audition-opening">
