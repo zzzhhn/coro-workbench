@@ -222,6 +222,11 @@ export default function ScoreView({
   }, [project.id, firstMeasure]);
 
   useLayoutEffect(() => {
+    // A preview uses coordinates from one engraving and one placement grid.
+    setGhost(undefined);
+  }, [project.id, abcResult, staffWidth, placement?.grid]);
+
+  useLayoutEffect(() => {
     const notation = container.current;
     if (!notation) return;
     if (!abcResult) {
@@ -581,10 +586,8 @@ export default function ScoreView({
   useEffect(() => {
     const notation = playbackNotation.current;
     if (!notation) return;
-    if (previousReadingMode.current !== readingMode) {
-      previousReadingMode.current = readingMode;
-      lastScrolledSystem.current = -1;
-    }
+    const modeChanged = previousReadingMode.current !== readingMode;
+    previousReadingMode.current = readingMode;
     const sounding = new Set<SVGElement>();
     if (playing && Number.isFinite(beat)) collectSoundingGlyphs(notation.glyphs, beat, sounding);
     for (const node of notation.sounding) {
@@ -598,7 +601,7 @@ export default function ScoreView({
     const systemIndex = abcResult?.systemMeasures?.length
       ? systemAtMeasure(abcResult.systemMeasures, currentBar + 1)
       : Math.floor(currentBar / (mobile ? 2 : 4));
-    if (lastScrolledSystem.current === systemIndex) return;
+    if (!modeChanged && lastScrolledSystem.current === systemIndex) return;
     const system = notation.systems[systemIndex];
     const scroll = container.current?.closest<HTMLElement>('.score-scroll');
     if (scroll && system) {
@@ -606,11 +609,11 @@ export default function ScoreView({
       const area = scroll.getBoundingClientRect();
       const atStart = beat < 0.05;
       if (atStart && !selection) scroll.scrollTo({ top: 0, left: 0, behavior: 'instant' });
-      else if (bounds.bottom < area.top + 20 || bounds.top > area.bottom - 100) {
+      else if (modeChanged || bounds.bottom < area.top + 20 || bounds.top > area.bottom - 100) {
         scroll.scrollTo({
           top: scroll.scrollTop + bounds.top - area.top - 20,
           behavior:
-            playing && !window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant',
+            !modeChanged && playing && !window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant',
         });
       }
       lastScrolledSystem.current = systemIndex;

@@ -275,6 +275,7 @@ export default function App() {
   const generatedDemo = useRef<string | undefined>(undefined);
   const localAudioUrls = useRef<Map<string, string>>(new Map());
   const switchingWorkspace = useRef(false);
+  const [workspaceSwitching, setWorkspaceSwitching] = useState(false);
   const pendingAssetSignature = [source, arrangement]
     .filter((item): item is ScoreProject => Boolean(item))
     .flatMap((item) => [...item.parts.map((part) => part.stemUrl), ...(item.source.pages ?? [])])
@@ -578,6 +579,7 @@ export default function App() {
   const importProject = async (next: ScoreProject) => {
     if (switchingWorkspace.current) return false;
     switchingWorkspace.current = true;
+    setWorkspaceSwitching(true);
     try {
     if (!await stash({ source: next, active: 'source', savedAt: new Date().toISOString() })) return false;
     setSource(next);
@@ -589,11 +591,15 @@ export default function App() {
     setDialog(undefined);
     notify(`已导入「${next.title}」`);
     return true;
-    } finally { switchingWorkspace.current = false; }
+    } finally {
+      switchingWorkspace.current = false;
+      setWorkspaceSwitching(false);
+    }
   };
   const openWorkspace = async (next: WorkspaceState, imported = false) => {
     if (switchingWorkspace.current) return false;
     switchingWorkspace.current = true;
+    setWorkspaceSwitching(true);
     try {
     if (!await stash(imported ? next : undefined)) return false;
     setSource(next.source);
@@ -604,7 +610,10 @@ export default function App() {
     resetEditor(next.active === 'arrangement' && next.arrangement ? next.arrangement : next.source);
     setDialog(undefined);
     return true;
-    } finally { switchingWorkspace.current = false; }
+    } finally {
+      switchingWorkspace.current = false;
+      setWorkspaceSwitching(false);
+    }
   };
   const switchDocument = (next: ActiveDocument) => {
     if (next === 'arrangement' && !arrangement) {
@@ -830,6 +839,7 @@ export default function App() {
     }
   };
   const placeAt = (target: { partId: string; staffNumber: number; midi: number; beat: number }) => {
+    if (switchingWorkspace.current) return;
     try {
       const result = placeNote(project, {
         ...target,
@@ -1195,6 +1205,7 @@ export default function App() {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement;
       if (
+        switchingWorkspace.current ||
         target.isContentEditable ||
         ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) ||
         dialog ||
@@ -1536,14 +1547,16 @@ export default function App() {
             <UploadSimple size={17} /><span>导入</span>
           </button>
           <span className={`save-status ${saved === 'error' ? 'save-error' : ''}`}>
-            {saved === 'saved' ? (
+            {workspaceSwitching ? (
+              <CircleNotch className="spin" size={14} />
+            ) : saved === 'saved' ? (
               <CheckCircle size={14} />
             ) : saved === 'saving' ? (
               <CircleNotch className="spin" size={14} />
             ) : (
               <WarningCircle size={14} />
             )}
-            {saved === 'saved' ? '已保存' : saved === 'saving' ? '保存中' : '保存失败，请导出'}
+            {workspaceSwitching ? '切换乐谱中' : saved === 'saved' ? '已保存' : saved === 'saving' ? '保存中' : '保存失败，请导出'}
           </span>
           <button
             className="icon-button help-button"
@@ -1570,6 +1583,7 @@ export default function App() {
             className="icon-button"
             aria-label="新建空白乐谱"
             title="新建空白乐谱"
+            disabled={workspaceSwitching}
             onClick={() => importProject(createBlankProject())}
           >
             <FilePlus size={17} />
@@ -1659,6 +1673,7 @@ export default function App() {
         id="score-workspace"
         tabIndex={-1}
         aria-label={tab === 'practice' ? '排练阅谱' : '编配乐谱'}
+        aria-busy={workspaceSwitching}
       >
         {dialog !== 'import' && localStorage.getItem(PENDING_ANALYSIS_KEY) && (
           <div className="pending-analysis-banner">
@@ -2184,7 +2199,7 @@ export default function App() {
           </details>}
         </div>
         <div className={`score-split ${sourceRegionOpen && hasSourcePages && tab === 'workbench' ? 'with-source' : ''}`}>
-        <div className="score-scroll" data-testid="score-scroll">
+        <div className="score-scroll" data-testid="score-scroll" inert={workspaceSwitching}>
           <ScoreView
             project={project}
             visiblePartIds={
@@ -2205,7 +2220,7 @@ export default function App() {
             onSelect={selectNote}
             readingMode={tab === 'practice'}
             rangeKeys={tab === 'workbench' ? (spanKeys ?? rangeKeys) : undefined}
-            placement={tab === 'workbench' && placing ? { grid: Math.min(entryDuration, 1), onPlace: placeAt } : undefined}
+            placement={tab === 'workbench' && placing && !workspaceSwitching ? { grid: Math.min(entryDuration, 1), onPlace: placeAt } : undefined}
             onRubberBand={
               tab === 'workbench'
                 ? (hits) => {

@@ -95,7 +95,7 @@ test('click-to-place on an empty score writes the clicked pitches and beats', as
   await page.goto('/');
   await expect(page.getByTestId('score-note').first()).toBeVisible();
   await page.getByRole('button', { name: '新建空白乐谱' }).click();
-  await expect(page.getByTestId('score')).toBeVisible();
+  await expect(page.getByTestId('score').locator('svg').first()).toHaveAttribute('aria-label', /^未命名乐谱，第 1 小节起/);
   await page.keyboard.press('p');
   await page.keyboard.press('Digit3'); // quarter
   // Each click re-engraves the bar, so read the live geometry before every click:
@@ -132,4 +132,48 @@ test('click-to-place on an empty score writes the clicked pitches and beats', as
     [2, 67, 1],
     [3, 60, 1],
   ]);
+});
+
+test('click-to-place cannot edit the old score while a new score is being opened', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByTestId('score-note').first()).toBeVisible();
+  await page.keyboard.press('p');
+  const staff = await staffGeometry(page, 0, 0);
+  const x = staff.start + (staff.bars[0] - staff.start) * 0.075;
+  await page.mouse.move(x, staff.bottom);
+  await expect(page.getByTestId('placement-ghost')).toContainText('第 1 小节第 1 拍');
+
+  // Keep a real IndexedDB write transaction open so the archive must wait.
+  await page.evaluate(async () => {
+    const { openProjectDatabase } = await import('/src/lib/projectDatabase.ts');
+    const database = await openProjectDatabase();
+    const transaction = database.transaction('library', 'readwrite');
+    const store = transaction.objectStore('library');
+    transaction.oncomplete = transaction.onabort = () => database.close();
+    let release = false;
+    document.addEventListener('release-test-archive', () => { release = true; }, { once: true });
+    await new Promise<void>((ready) => {
+      const hold = () => {
+        store.get('test-archive-lock').onsuccess = () => {
+          ready();
+          if (!release) hold();
+        };
+      };
+      hold();
+    });
+  });
+
+  try {
+    await page.getByRole('button', { name: '新建空白乐谱' }).press('Enter');
+    await expect(page.getByRole('main')).toHaveAttribute('aria-busy', 'true');
+    await expect(page.getByTestId('score').locator('svg').first()).toHaveAttribute('aria-label', /^Blue Hour/);
+    await page.mouse.click(x, staff.bottom);
+    await expect(page.getByTestId('placement-ghost')).toHaveCount(0);
+  } finally {
+    await page.evaluate(() => document.dispatchEvent(new Event('release-test-archive')));
+  }
+
+  await expect(page.getByTestId('score').locator('svg').first()).toHaveAttribute('aria-label', /^未命名乐谱/);
+  await expect(page.getByRole('main')).toHaveAttribute('aria-busy', 'false');
+  await expect(page.getByTestId('score-note')).toHaveCount(0);
 });
