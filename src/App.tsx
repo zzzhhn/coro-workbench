@@ -284,8 +284,11 @@ export default function App({
     else engine.current?.seek(beat);
   }, [clearPlaybackRequest]);
   const history = useRef(newHistory());
-  const workspaceRef = useRef({ source, arrangement, comparison, active });
-  workspaceRef.current = { source, arrangement, comparison, active };
+  // Carry opaque workspace fields through editing, archiving and export.
+  const loadedWorkspace = useRef(initial);
+  const workspaceSnapshot = { ...loadedWorkspace.current, source, arrangement, comparison, active };
+  const workspaceRef = useRef(workspaceSnapshot);
+  workspaceRef.current = workspaceSnapshot;
   const generatedDemo = useRef<string | undefined>(undefined);
   const localAudioUrls = useRef<Map<string, string>>(new Map());
   const switchingWorkspace = useRef(false);
@@ -441,7 +444,7 @@ export default function App({
     let cancelled = false;
     const timer = setTimeout(async () => {
       try {
-        const state = { source, arrangement, comparison, active, savedAt: new Date().toISOString() };
+        const state = { ...workspaceRef.current, savedAt: new Date().toISOString() };
         saveWorkspace(state);
         await archiveWorkspace(state);
         if (!cancelled) setSaved('saved');
@@ -700,6 +703,7 @@ export default function App({
     const incoming: WorkspaceState = { source: next, active: 'source', savedAt: new Date().toISOString() };
     if (!await stash(incoming, true)) return false;
     if (audition) { audition.exit(incoming); return true; }
+    loadedWorkspace.current = incoming;
     setSource(next);
     setArrangement(undefined);
     setComparison(undefined);
@@ -722,6 +726,7 @@ export default function App({
     try {
     if (!await stash(next, imported)) return false;
     if (audition) { audition.exit(next); return true; }
+    loadedWorkspace.current = next;
     setSource(next.source);
     setArrangement(next.arrangement);
     setComparison(next.comparison);
@@ -2598,7 +2603,7 @@ export default function App({
           initialFormat={exportFromLibrary ? 'bundle' : 'musicxml'}
           recordInLibrary={!audition}
           project={project}
-          workspace={{ source, arrangement, comparison, active, savedAt: new Date().toISOString() }}
+          workspace={{ ...workspaceSnapshot, savedAt: new Date().toISOString() }}
           onClose={() => setDialog(undefined)}
           onDone={notify}
         />
@@ -2786,7 +2791,7 @@ export default function App({
         </Modal>
       )}
       {dialog === 'library' && (
-        <LibraryDialog workspace={{ source, arrangement, comparison, active, savedAt: new Date().toISOString() }}
+        <LibraryDialog workspace={{ ...workspaceSnapshot, savedAt: new Date().toISOString() }}
           onClose={() => setDialog(undefined)} onOpen={openWorkspace} onImport={importProject}
           onNew={() => importProject(createBlankProject())}
           onDemo={() => { generatedDemo.current = undefined; return importProject(createDemoProject()); }}
