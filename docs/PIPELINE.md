@@ -8,6 +8,20 @@ acceptance. Bobby's ear and the human reference score are.
 Legend: solid = runs in production; dashed = in progress on a branch;
 `(eval)` = evaluation only, never feeds inference.
 
+## 2026-12-02 · 从工作台两侧工具箱校订谱面
+
+原曲总谱和阿卡贝拉谱使用相同的编辑工具。每次落谱写入当前文档的撤销历史。固定试听链接继续打开本机原包的独立副本。两侧的工具位置、输入方式与拍号适用范围见[工作台交互地图](./CRESCENDO_INTERACTION_MAP.md#工作台两侧工具箱2026-12-02)。
+
+```mermaid
+flowchart LR
+  L[左栏选音符、休止或连线] --> S[在选定谱表和拍位写入]
+  R[右栏选谱号、文字或表情记号] --> S
+  S --> D[当前源谱或编配版本]
+  D --> P[五线谱与 PDF 排版]
+  D --> A[谱曲回放：延音、力度、八度与踏板]
+  D --> X[便携工程及 MusicXML]
+```
+
 ## 2026-11-30 · Reopening the same arrangement for listening
 
 The startup check verifies the frontend checkout, its source fingerprint and its backend port.

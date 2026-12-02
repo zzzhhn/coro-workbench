@@ -25,6 +25,10 @@ export interface NoteEvent {
   confidence?: number;
   origin?: NoteOrigin;
   articulation?: 'staccato' | 'accent' | 'tenuto';
+  /** End note ID of a phrase slur in this part. */
+  slurTo?: string;
+  /** Adjacent same-pitch continuation note ID in this part; one sustained attack. */
+  tieTo?: string;
   arpeggio?: boolean;
   /** A printed arrow on the arpeggio. An unmarked direction plays upwards. */
   arpeggioDirection?: 'up' | 'down';
@@ -44,7 +48,17 @@ export interface NoteEvent {
   sourceRef?: string;
 }
 
+/** A symbol placed on a specific staff, in quarter-note beats. */
+export interface StaffSymbol {
+  tool: string;
+  staff: number;
+  beat: number;
+  endBeat?: number;
+  text?: string;
+  frets?: number[];
+}
 export interface ScorePart {
+  symbols?: StaffSymbol[];
   id: string;
   sourceId?: string;
   name: string;
@@ -272,6 +286,7 @@ export interface ScoreProject {
   composer: string;
   tempo: number;
   timeSignature: [number, number];
+  meterDisplay?: 'common' | 'cut' | 'hidden';
   key: string;
   measures: number;
   parts: ScorePart[];
@@ -306,6 +321,8 @@ export interface ScoreProject {
 export interface AbcRenderResult {
   abc: string;
   noteMap: Record<number, { partId: string; noteId: string }>;
+  /** Explicit event connections, separate from automatic duration-splitting ties. */
+  connections?: Array<{ partId: string; fromId: string; toId: string; kind: 'tie' | 'slur' }>;
   /** Silent, timed chord-annotation lane, included in staffMap for ABC track mapping. */
   harmonyVoiceId?: string;
   staffMap?: Array<{ partId: string; staffNumber: number; clef: Clef; voiceIds: string[] }>;

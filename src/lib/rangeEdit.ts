@@ -4,11 +4,13 @@
 // the staves it crosses; paste asks "paste only / overwrite after / insert";
 // voices 1-4 are a global entry state). Independent implementation over
 // Coro's ScoreProject; see docs/CRESCENDO_INTERACTION_MAP.md.
-import type { ChordEvent, NoteEvent, ScorePart, ScoreProject } from './types';
+import type { ChordEvent, NoteEvent, ScorePart, ScoreProject, StaffSymbol } from './types';
 import { beatsPerBar } from './music';
 import { editId, type Selection } from './editor';
 import { shiftLayout } from './layout';
 import { insertFormBars } from './arrangementForm';
+import { clearPedalSpans, clearStaffSymbols, copyNoteAssociations, copyPedalSpans, copyStaffSymbols,
+  insertPedalSpans, insertStaffSymbols, pruneNoteConnections } from './editAssociations';
 
 const EPS = 1e-6;
 const round = (beat: number) => Math.round(beat * 960) / 960;
@@ -23,7 +25,8 @@ export interface RangeSelection {
 export interface Clip {
   bars: number;
   /** One entry per copied part, in score order; notes are relative to the clip start. */
-  parts: Array<{ partId: string; notes: NoteEvent[] }>;
+  parts: Array<{ partId: string; notes: NoteEvent[]; symbols?: StaffSymbol[];
+    pedals?: ScorePart['pedals']; pedalSustain?: ScorePart['pedalSustain'] }>;
   /** Present only when the copy covered every part, since chords belong to the whole score. */
   chords?: ChordEvent[];
   barLength: number;
@@ -115,14 +118,16 @@ export function copyRange(project: ScoreProject, range: RangeSelection): Clip {
     .filter((part) => range.partIds.includes(part.id))
     .map((part) => ({
       partId: part.id,
-      notes: part.notes
-        .filter((note) => note.start >= start - EPS && note.start < end - EPS)
-        .map((note) => {
+      notes: copyNoteAssociations(part.notes
+        .filter((note) => note.start >= start - EPS && note.start < end - EPS), (note) => {
           const copy = structuredClone(note);
           copy.start = round(note.start - start);
           copy.duration = round(Math.min(note.duration, end - note.start));
           return copy;
         }),
+      ...(part.symbols ? { symbols: copyStaffSymbols(part.symbols, start, end) } : {}),
+      ...(part.pedals ? { pedals: copyPedalSpans(part.pedals, start, end) } : {}),
+      ...(part.pedalSustain ? { pedalSustain: copyPedalSpans(part.pedalSustain, start, end) } : {}),
     }));
   const allParts = project.parts.every((part) => range.partIds.includes(part.id));
   const chords = allParts
@@ -142,8 +147,13 @@ export function clearRange(project: ScoreProject, range: RangeSelection): ScoreP
   const next = structuredClone(project);
   const { start, end } = rangeBeats(project, range);
   for (const part of next.parts)
-    if (range.partIds.includes(part.id))
+    if (range.partIds.includes(part.id)) {
       part.notes = part.notes.filter((note) => !(note.start >= start - EPS && note.start < end - EPS));
+      pruneNoteConnections(part.notes);
+      if (part.symbols) part.symbols = clearStaffSymbols(part.symbols, start, end);
+      if (part.pedals) part.pedals = clearPedalSpans(part.pedals, start, end);
+      if (part.pedalSustain) part.pedalSustain = clearPedalSpans(part.pedalSustain, start, end);
+    }
   if (project.parts.every((part) => range.partIds.includes(part.id)))
     next.chords = next.chords.filter((chord) => !(chord.start >= start - EPS && chord.start < end - EPS));
   next.updatedAt = new Date().toISOString();
@@ -220,10 +230,15 @@ export function pasteClip(
           const tail: NoteEvent = { ...note, id: editId(), start: round(end), duration: round(finish - at) };
           delete tail.lyric;
           delete tail.sourceRef;
+          delete tail.slurTo;
+          delete tail.sourceTuplet;
           shifted.push(tail);
         } else shifted.push(note);
       }
       part.notes = shifted;
+      if (part.symbols) part.symbols = insertStaffSymbols(part.symbols, at, length);
+      if (part.pedals) part.pedals = insertPedalSpans(part.pedals, at, length);
+      if (part.pedalSustain) part.pedalSustain = insertPedalSpans(part.pedalSustain, at, length);
     }
     next.chords = next.chords.flatMap((chord) => {
       const finish = chord.start + chord.duration;
@@ -240,9 +255,18 @@ export function pasteClip(
     if (Math.abs(barLength - clip.barLength) > EPS && next.arrangement?.measureMap)
       next.arrangement.measureMap = next.arrangement.measureMap.slice(0, bar - 1);
     next.measures += clip.bars;
+    // A carried line in the target must not also act on the newly pasted copy.
+    for (const part of targets) {
+      if (part.symbols) part.symbols = clearStaffSymbols(part.symbols, at, end);
+      if (part.pedals) part.pedals = clearPedalSpans(part.pedals, at, end);
+      if (part.pedalSustain) part.pedalSustain = clearPedalSpans(part.pedalSustain, at, end);
+    }
     if (next.originalAudio) warnings.push('插入小节后，乐谱时间线与原音频不再逐拍对应；原音频保持不变。');
   } else {
     for (const part of targets) {
+      if (part.symbols) part.symbols = clearStaffSymbols(part.symbols, at, end);
+      if (part.pedals) part.pedals = clearPedalSpans(part.pedals, at, end);
+      if (part.pedalSustain) part.pedalSustain = clearPedalSpans(part.pedalSustain, at, end);
       part.notes = part.notes
         .filter((note) => !(note.start >= at - EPS && note.start < end - EPS))
         .map((note) =>
@@ -263,9 +287,20 @@ export function pasteClip(
   clip.parts.forEach((source, index) => {
     const target = targets[index];
     if (!target) return;
-    target.notes.push(...source.notes.map((note) => freshNote(note, at, target)));
+    target.notes.push(...copyNoteAssociations(source.notes, note => freshNote(note, at, target)));
     target.notes.sort((a, b) => a.start - b.start || (a.midi ?? 0) - (b.midi ?? 0));
+    if (source.symbols?.length) {
+      const marks = source.symbols.map(mark => ({ ...structuredClone(mark), beat: round(mark.beat + at),
+        ...(mark.endBeat !== undefined ? { endBeat: round(mark.endBeat + at) } : {}),
+        staff: !target.staves?.length ? 1 : target.staves.some(staff => staff.number === mark.staff) ? mark.staff : target.staves[0].number,
+      }));
+      target.symbols = [...(target.symbols ?? []), ...marks].sort((a, b) => a.beat - b.beat);
+    }
+    for (const key of ['pedals', 'pedalSustain'] as const)
+      if (source[key]?.length) target[key] = [...(target[key] ?? []), ...source[key]!.map(span => ({ start: round(span.start + at), end: round(span.end + at) }))]
+        .sort((a, b) => a.start - b.start);
   });
+  for (const part of mode === 'insert' ? next.parts : targets) pruneNoteConnections(part.notes);
   if (clip.chords) {
     if (first !== 0 || targets.length !== next.parts.length)
       warnings.push('和弦标记属于整首谱，只在粘贴到全部声部时一起粘贴。');
@@ -330,11 +365,16 @@ export function setVoice(project: ScoreProject, targets: Selection[], voice: 1 |
         note.voice = storedVoice(original, note.staff, 1);
   }
   if (!changed) return project;
+  const affectedParts = new Set(targets.map(target => target.partId));
+  for (const part of next.parts) if (affectedParts.has(part.id)) pruneNoteConnections(part.notes);
   next.updatedAt = new Date().toISOString();
   return next;
 }
 
 /** Lane fields for a new note entered in voice N next to an existing note (or a part). */
 export function voiceLane(part: ScorePart, staff: number | undefined, voice: 1 | 2 | 3 | 4) {
-  return { staff, voice: storedVoice(part, staff, voice) };
+  const sameStaff = part.notes.filter((note) => (note.staff ?? 1) === (staff ?? 1));
+  // An unnamed voice 1 remains unnamed on entry. An explicit 1 would engrave as a second lane.
+  const implicit = voice === 1 && (!sameStaff.length || sameStaff.some((note) => note.voice === undefined));
+  return { staff, voice: implicit ? undefined : storedVoice(part, staff, voice) };
 }

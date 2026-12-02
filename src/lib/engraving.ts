@@ -35,7 +35,7 @@ export interface EngravingPlan {
 export function getNotationStaffs(part: ScorePart): NonNullable<ScorePart['staves']> {
   if (part.staves?.length)
     return part.staves.map((staff) => ({ ...staff })).sort((a, b) => a.number - b.number);
-  const numbers = [...new Set([1, ...part.notes.map((note) => note.staff ?? 1)])].sort((a, b) => a - b);
+  const numbers = [...new Set([1, ...part.notes.map((note) => note.staff ?? 1), ...(part.symbols ?? []).map(m => m.staff)])].sort((a, b) => a - b);
   return numbers.map((number) => ({ number, clef: number === 1 ? part.clef : 'bass' }));
 }
 
@@ -64,14 +64,21 @@ export function groupNoteLanes(notes: NoteEvent[]): EngravingGroup[][] {
 function packNoteGroups(groups: EngravingGroup[]): EngravingGroup[][] {
   const lanes: EngravingGroup[][] = [];
   const ends: number[] = [];
+  const preferred = new Map<string, number>();
   for (const group of groups) {
-    let index = ends.findIndex((end) => end <= group.start + EPSILON);
+    let index = group.notes.map(note => preferred.get(note.id))
+      .find((lane): lane is number => lane !== undefined && ends[lane] <= group.start + EPSILON) ?? -1;
+    if (index < 0) index = ends.findIndex((end) => end <= group.start + EPSILON);
     if (index < 0) {
       index = lanes.length;
       lanes.push([]);
     }
     lanes[index].push(group);
     ends[index] = group.start + group.duration;
+    for (const note of group.notes) {
+      if (note.tieTo) preferred.set(note.tieTo, index);
+      if (note.slurTo) preferred.set(note.slurTo, index);
+    }
   }
   return lanes.length ? lanes : [[]];
 }
@@ -247,10 +254,12 @@ export function prepareEngravingTune(tune: TuneObject, result: AbcRenderResult):
     });
     line.staff = kept.map(item => item.staff);
   }
-  type Pitch = { startTie?: object; endTie?: boolean; pitch: number; midipitch?: number };
+  type Pitch = { startTie?: object; endTie?: boolean; pitch: number; midipitch?: number;
+    startSlur?: Array<{ label: number }>; endSlur?: number[] };
   type Event = { el_type: string; startChar?: number; pitches?: Pitch[]; duration?: number;
     rest?: { type: string }; startTriplet?: number; endTriplet?: boolean; tripletMultiplier?: number; tripletR?: number };
   const occurrences = new Map<string, Array<{ pitch: Pitch; start: number; end: number }>>();
+  const hasExplicitSlurs = result.connections?.some(connection => connection.kind === 'slur');
   for (const line of tune.lines)
     for (const staff of line.staff ?? [])
       for (const voice of staff.voices ?? [])
@@ -278,6 +287,10 @@ export function prepareEngravingTune(tune: TuneObject, result: AbcRenderResult):
             if (segment.midiPitches?.[index] !== undefined) pitch.midipitch = segment.midiPitches[index];
             delete pitch.startTie;
             delete pitch.endTie;
+            if (hasExplicitSlurs) {
+              delete pitch.startSlur;
+              delete pitch.endSlur;
+            }
             const noteId = segment.noteIds[index];
             if (!noteId) return;
             const key = `${segment.partId}\0${noteId}`;
@@ -295,6 +308,22 @@ export function prepareEngravingTune(tune: TuneObject, result: AbcRenderResult):
       if (index < segments.length - 1 && Math.abs(segments[index + 1].start - segment.end) < EPSILON)
         segment.pitch.startTie = {};
     });
+  }
+  for (const [index, connection] of (result.connections ?? []).entries()) {
+    const from = occurrences.get(`${connection.partId}\0${connection.fromId}`);
+    const to = occurrences.get(`${connection.partId}\0${connection.toId}`);
+    if (!from?.length || !to?.length) continue;
+    if (connection.kind === 'tie') {
+      const tail = from.at(-1)!;
+      if (Math.abs(tail.end - to[0].start) < EPSILON) {
+        tail.pitch.startTie = {};
+        to[0].pitch.endTie = true;
+      }
+    } else {
+      const label = 10001 + index;
+      (from[0].pitch.startSlur ??= []).push({ label });
+      (to[0].pitch.endSlur ??= []).push(label);
+    }
   }
   return tune;
 }

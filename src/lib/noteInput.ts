@@ -7,6 +7,7 @@
 import type { NoteEvent, OmrBox, ScoreProject } from './types';
 import { beatsPerBar, normalizeKey } from './music';
 import { editId, type Selection } from './editor';
+import { pruneNoteConnections } from './editAssociations';
 import { omrReviewOf, sourceRefOf, type OmrIssueKind } from './omrReview';
 import { scoreMeasureOf } from './sourceMap';
 import { unreadableChords } from './chordSymbols';
@@ -188,6 +189,7 @@ function editNote(
   next.measures = Math.max(next.measures, Math.ceil((note.start + note.duration - EPS) / beatsPerBar(next)));
   if (next.measures > 2048) throw new Error('工程最多支持 2048 小节。');
   part.notes.sort((a, b) => a.start - b.start || (a.midi ?? 0) - (b.midi ?? 0));
+  pruneNoteConnections(part.notes);
   next.updatedAt = new Date().toISOString();
   return { next, note };
 }

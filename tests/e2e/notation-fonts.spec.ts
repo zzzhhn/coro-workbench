@@ -11,9 +11,8 @@ test('duration toolbar glyphs render with the loaded Bravura font', async ({ pag
       failedFonts.push(`${response.status()} ${response.url()}`);
   });
   await openDemoWorkspace(page);
-  await page.getByRole('button', { name: '音符输入', exact: true }).click();
-  const buttons = page.locator('.duration-button');
-  await expect(buttons).toHaveCount(5);
+  const buttons = page.locator('.entry-grid .duration-button, .entry-grid .rest-button');
+  await expect(buttons).toHaveCount(14);
   await page.evaluate(() => document.fonts.ready);
 
   const fonts = await page.evaluate(async () => {
@@ -50,7 +49,7 @@ test('duration toolbar glyphs render with the loaded Bravura font', async ({ pag
       for (let i = 3; i < data.length; i += 4) if (data[i] > 128) painted++;
       return { painted, data: canvas.toDataURL() };
     };
-    return [...document.querySelectorAll<HTMLButtonElement>('.duration-button')].map((button) => {
+    return [...document.querySelectorAll<HTMLButtonElement>('.entry-grid .duration-button, .entry-grid .rest-button')].map((button) => {
       const glyph = button.textContent ?? '';
       return {
         glyph: glyph.codePointAt(0)?.toString(16),

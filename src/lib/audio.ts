@@ -488,7 +488,7 @@ export class PlaybackEngine {
       this.updateMixer(project.parts);
     }
     this.events = project.parts
-      .flatMap((part) => performanceNotes(part, project.tempo).filter((note) => note.midi !== null).map((note) => ({ part, note })))
+      .flatMap((part) => performanceNotes(part, project.tempo, project.measures * quarterBeats(project)).filter((note) => note.midi !== null).map((note) => ({ part, note })))
       .sort((a, b) => a.note.start - b.note.start);
     this.anchorBeat = this.beat;
     const preRoll = options.countIn && options.mode === 'score' ? quarterBeats(project) : 0;
@@ -774,7 +774,7 @@ export async function renderProjectAudioBuffer(
     panner.pan.value = part.pan ?? 0;
     gain.connect(panner);
     panner.connect(master);
-    for (const note of performanceNotes(part, project.tempo))
+    for (const note of performanceNotes(part, project.tempo, project.measures * quarterBeats(project)))
       scheduleNote(
         context,
         gain,

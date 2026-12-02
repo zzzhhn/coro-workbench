@@ -2,6 +2,7 @@ import type { NoteEvent, ScorePart, ScoreProject } from './types';
 import { beatsPerBar, transposeChordSymbol, transposeKey } from './music';
 import { shiftLayout } from './layout';
 import { insertFormBars } from './arrangementForm';
+import { copyNoteAssociations, copyPedalSpans, copyStaffSymbols, pruneNoteConnections } from './editAssociations';
 
 export interface Selection {
   partId: string;
@@ -37,6 +38,7 @@ export function modifyNote(
     next.measures = Math.ceil((note.start + note.duration) / beatsPerBar(next));
   checkLength(next);
   part!.notes.sort((a, b) => a.start - b.start || (a.midi ?? 0) - (b.midi ?? 0));
+  pruneNoteConnections(part!.notes);
   next.updatedAt = new Date().toISOString();
   return next;
 }
@@ -70,7 +72,10 @@ export function insertNote(
 export function deleteNote(project: ScoreProject, selection: Selection): ScoreProject {
   const next = structuredClone(project);
   const part = next.parts.find((p) => p.id === selection.partId);
-  if (part) part.notes = part.notes.filter((n) => n.id !== selection.noteId);
+  if (part) {
+    part.notes = part.notes.filter((n) => n.id !== selection.noteId);
+    pruneNoteConnections(part.notes);
+  }
   next.updatedAt = new Date().toISOString();
   return next;
 }
@@ -116,20 +121,31 @@ export function duplicateMeasure(project: ScoreProject, measure: number): ScoreP
       if (note.start >= end) result.push({ ...note, start: note.start + length });
       else if (finish > end) {
         result.push({ ...note, duration: end - note.start });
-        result.push({ ...note, id: editId(), start: end + length, duration: finish - end, lyric: undefined });
+        const tail = { ...note, id: editId(), start: end + length, duration: finish - end, lyric: undefined };
+        delete tail.slurTo;
+        delete tail.sourceTuplet;
+        result.push(tail);
       } else result.push(note);
-      if (note.start < end && finish > start) {
-        const clippedStart = Math.max(note.start, start);
-        result.push({
-          ...note,
-          id: editId(),
-          start: clippedStart + length,
-          duration: Math.min(finish, end) - clippedStart,
-          lyric: note.start < start ? undefined : note.lyric,
-        });
-      }
     }
+    result.push(...copyNoteAssociations(part.notes.filter(note => note.start < end && note.start + note.duration > start), note => {
+      const clippedStart = Math.max(note.start, start);
+      return { ...structuredClone(note), id: editId(), start: clippedStart + length,
+        duration: Math.min(note.start + note.duration, end) - clippedStart,
+        lyric: note.start < start ? undefined : note.lyric };
+    }));
     part.notes = result.sort((a, b) => a.start - b.start);
+    pruneNoteConnections(part.notes);
+    if (part.symbols) part.symbols = [
+      ...copyStaffSymbols(part.symbols, 0, end, 0)!,
+      ...copyStaffSymbols(part.symbols, start, end, length)!,
+      ...copyStaffSymbols(part.symbols, end, Infinity, length)!,
+    ].sort((a, b) => a.beat - b.beat);
+    for (const key of ['pedals', 'pedalSustain'] as const)
+      if (part[key]) part[key] = [
+        ...copyPedalSpans(part[key], 0, end, 0)!,
+        ...copyPedalSpans(part[key], start, end, length)!,
+        ...copyPedalSpans(part[key], end, Infinity, length)!,
+      ].sort((a, b) => a.start - b.start);
   }
   const chords: ScoreProject['chords'] = [];
   for (const chord of next.chords) {

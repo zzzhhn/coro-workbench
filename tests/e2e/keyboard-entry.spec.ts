@@ -77,6 +77,6 @@ test('review queue jumps between overlaps and low-confidence notes', async ({ pa
   const count = Number(await page.locator('.issue-count').innerText());
   expect(count).toBeGreaterThan(0);
   await page.keyboard.press(']');
-  await expect(page.getByRole('status')).toContainText('前一音符尚未结束');
+  await expect(page.locator('.toast[role="status"]')).toContainText('前一音符尚未结束');
   await expect(page.locator('.selected-note').first()).toBeVisible();
 });

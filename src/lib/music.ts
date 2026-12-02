@@ -1,3 +1,4 @@
+import { lookupSymbol, signatureAt, validStaffSymbol } from './symbolTools';
 import { frozenFormPlan } from './auditionPlan';
 import { arrangementMethods, validWrittenSections } from './arrangementEngines';
 import * as ToneMidi from '@tonejs/midi';
@@ -11,6 +12,8 @@ import { createEngravingPlan } from './engraving';
 import { layoutOf, planSystems, validateLayout } from './layout';
 import { noteGateRatio, notePlaybackLevel } from './dynamics';
 import { performanceNotes } from './performance';
+import { noteConnections } from './noteConnections';
+import { NATIVE_SYMBOL_DATA, NATIVE_SYMBOL_ID, readNativeStaffSymbol, staffSymbolNoteNotations, staffSymbolXmlEvents, symbolOctaveOffset } from './musicXmlSymbols';
 import type { MeasureRange } from './scoreWindow';
 
 const Midi = ToneMidi.Midi ?? (ToneMidi as unknown as { default: typeof ToneMidi }).default.Midi;
@@ -250,6 +253,7 @@ export function validateProject(project: ScoreProject): string[] {
       problems.push(`${part.name}: GM 音色编号无效。`);
     if (!Number.isFinite(part.volume) || part.volume < 0 || part.volume > 1)
       problems.push(`${part.name}: 音量无效。`);
+    if (part.symbols !== undefined && (!Array.isArray(part.symbols) || part.symbols.length > 20000 || !part.symbols.every(validStaffSymbol))) problems.push('谱表记号无效。');
     if (!['treble', 'treble8', 'bass', 'alto', 'percussion'].includes(part.clef))
       problems.push(`${part.name}: 谱号无效。`);
     if (
@@ -332,6 +336,10 @@ export function validateProject(project: ScoreProject): string[] {
       }
       if (note.articulation !== undefined && !['staccato', 'accent', 'tenuto'].includes(note.articulation)) {
         problems.push(`${part.name}: 奏法无效。`);
+        break;
+      }
+      if (!optionalText(note.slurTo) || !optionalText(note.tieTo)) {
+        problems.push(`${part.name}: 连线目标必须是音符编号。`);
         break;
       }
       if (note.arpeggio !== undefined && typeof note.arpeggio !== 'boolean') problems.push(`${part.name}: 琶音记号无效。`);
@@ -829,6 +837,32 @@ export function toAbc(
     ...staff,
     lanes: staff.voices.map((voice) => ({ ...voice, lane: voice.groups })),
   }));
+  const connections: NonNullable<AbcRenderResult['connections']> = [];
+  const ties = new Map<string, string>();
+  const slurStarts = new Map<string, number>();
+  const slurEnds = new Map<string, number>();
+  for (const { part, lanes } of voices) {
+    for (const { lane } of lanes) {
+      const notes = lane.flatMap(group => group.notes);
+      const ids = new Set(notes.map(note => note.id));
+      for (const kind of ['tieTo', 'slurTo'] as const) {
+        // ABC connections must live in the same rendered voice. Resolving on
+        // the full part first also detects ambiguous incoming ties.
+        for (const { from, to } of noteConnections(part.notes, kind)) {
+          if (!ids.has(from.id) || !ids.has(to.id)) continue;
+          if (from.start < (firstMeasure - 1) * barLength - EPSILON || to.start >= lastMeasure * barLength - EPSILON) continue;
+          connections.push({ partId: part.id, fromId: from.id, toId: to.id, kind: kind === 'tieTo' ? 'tie' : 'slur' });
+          const key = `${part.id}\0${from.id}`;
+          if (kind === 'tieTo') ties.set(key, to.id);
+          else {
+            slurStarts.set(key, (slurStarts.get(key) ?? 0) + 1);
+            const endKey = `${part.id}\0${to.id}`;
+            slurEnds.set(endKey, (slurEnds.get(endKey) ?? 0) + 1);
+          }
+        }
+      }
+    }
+  }
   const harmonyVoiceId = displayedHarmony.length ? 'CoroHarmony' : undefined;
   // Ped./* marks ride in an invisible annotation voice on each pedalled part's
   // lowest staff. It carries no notes, so playback and note mapping are unchanged.
@@ -856,7 +890,7 @@ export function toAbc(
     .join(' ');
   // abcjs truncates decimal Q values; round the printed mark while playback
   // and exports continue to use the measured project tempo.
-  let abc = `X:1\nT:${cleanText(project.title)}\n${project.composer ? `C:${cleanText(project.composer)}\n` : ''}M:${project.timeSignature.join('/')}\nL:1/8\nQ:1/4=${Math.round(project.tempo)}\n%%barnumbers 1\n%%score [ ${scoreExpression} ]\n%%staffsep ${staffSep}\n%%sysstaffsep ${systemSep}\n%%vocalspace 12\n%%stretchlast 1\n`;
+  let abc = `X:1\nT:${cleanText(project.title)}\n${project.composer ? `C:${cleanText(project.composer)}\n` : ''}M:${project.meterDisplay === 'common' ? 'C' : project.meterDisplay === 'cut' ? 'C|' : project.meterDisplay === 'hidden' ? 'none' : project.timeSignature.join('/')}\nL:1/8\nQ:1/4=${Math.round(project.tempo)}\n%%barnumbers 1\n%%score [ ${scoreExpression} ]\n%%staffsep ${staffSep}\n%%sysstaffsep ${systemSep}\n%%vocalspace 12\n%%stretchlast 1\n`;
   const drumNotes = [
     ...new Set(
       parts
@@ -920,6 +954,15 @@ export function toAbc(
         let hasLyrics = false;
         for (let bar = firstBar; bar < systemEnd; bar++) {
           const start = bar * barLength;
+          const staffNumber = voices[staffIndex].number;
+          const clefMark = signatureAt(part, staffNumber, start, 'clefs');
+          const keyMark = signatureAt(part, staffNumber, start, 'key-signatures');
+          const writtenKey = keyMark ? lookupSymbol(keyMark.tool)!.notation : project.key;
+          const writtenClef = clefMark ? lookupSymbol(clefMark.tool)!.notation : clef;
+          if ((clefMark || keyMark) && (bar === firstBar || clefMark?.beat === start || keyMark?.beat === start)) {
+            const abcClef = writtenClef === 'percussion' ? 'perc' : writtenClef === 'treble8' ? 'treble-8' : writtenClef === 'tab' ? 'perc' : writtenClef;
+            abc += `[K:${writtenClef === 'percussion' || writtenClef === 'tab' ? 'none' : normalizeKey(writtenKey)} clef=${abcClef}] `;
+          }
           const accidentals = new Map<string, number>();
           let previousBeamGroup = -1;
           const otherVoiceSounds = lanes.some((other, index) => index !== laneIndex && other.lane.some(group =>
@@ -942,6 +985,9 @@ export function toAbc(
             if ((tuplet ? tuplet.index === 0 : beamGroup > previousBeamGroup) && !abc.endsWith(' ')) abc += ' ';
             previousBeamGroup = beamGroup;
             let prefix = '';
+            for (const note of segment.notes)
+              if (Math.abs(note.start - segment.start) < EPSILON)
+                prefix += '('.repeat(slurStarts.get(`${part.id}\0${note.id}`) ?? 0);
             const first = segment.notes[0];
             const firstAttack = first && Math.abs(first.start - segment.start) < EPSILON;
             if (firstAttack) {
@@ -963,10 +1009,11 @@ export function toAbc(
             const pitchedTokens = pitches.map((note) =>
               part.role === 'percussion'
                 ? drumPitch(note.midi!, printedKit)
-                : abcPitch(note.midi! + (clef === 'treble8' ? 12 : 0), project.key, accidentals, Math.abs(note.start - segment.start) < EPSILON),
+                : abcPitch(note.midi! + (writtenClef === 'treble8' ? 12 : 0), writtenKey, accidentals, Math.abs(note.start - segment.start) < EPSILON),
             );
             const continuing = pitches.map(
-              (note) => note.start + note.duration > segment.start + segment.duration + EPSILON,
+              (note) => note.start + note.duration > segment.start + segment.duration + EPSILON
+                || ties.has(`${part.id}\0${note.id}`),
             );
             const allContinue = continuing.length > 0 && continuing.every(Boolean);
             const partial = !allContinue && continuing.some(Boolean);
@@ -978,7 +1025,9 @@ export function toAbc(
               : pitches.length === 1
                 ? `${pitchedTokens[0]}${duration}`
                 : `[${glyphTokens.join('')}]${duration}`;
-            const token = prefix + core + (allContinue ? '-' : '');
+            const slurEnd = segment.notes.reduce((count, note) => count + (Math.abs(note.start - segment.start) < EPSILON
+              ? slurEnds.get(`${part.id}\0${note.id}`) ?? 0 : 0), 0);
+            const token = prefix + core + (allContinue ? '-' : '') + ')'.repeat(slurEnd);
             // A headless spacer cannot anchor a beam either. Rest boundaries
             // separate beam groups without changing any note's measured time.
             if (!pitches.length && !abc.endsWith(' ')) abc += ' ';
@@ -1084,6 +1133,7 @@ export function toAbc(
     pageStarts: systemPlan.pageStarts,
     ...(project.layout ? { repeat: layoutOf(project).repeat } : {}),
     noteMap,
+    connections,
     harmonyVoiceId,
     noteSegments,
     systemMeasures,
@@ -1347,6 +1397,35 @@ function xmlHarmony(chord: ChordEvent, offset: number, divisions: number): strin
   return `<harmony><root><root-step>${match[1]}</root-step>${match[2] ? `<root-alter>${match[2] === '#' ? 1 : -1}</root-alter>` : ''}</root><kind text="${xmlText(suffix)}">${kind}</kind>${bass ? `<bass><bass-step>${bass[1]}</bass-step>${bass[2] ? `<bass-alter>${bass[2] === '#' ? 1 : -1}</bass-alter>` : ''}</bass>` : ''}<offset>${Math.round(offset * divisions)}</offset></harmony>`;
 }
 
+interface XmlConnections {
+  tieStarts: Map<string, string>;
+  tieEnds: Map<string, string>;
+  slurStarts: Map<string, number[]>;
+  slurEnds: Map<string, number[]>;
+  symbols: Map<string, string>;
+}
+
+function xmlConnections(part: ScorePart): XmlConnections {
+  const result: XmlConnections = { tieStarts: new Map(), tieEnds: new Map(), slurStarts: new Map(), slurEnds: new Map(), symbols: staffSymbolNoteNotations(part) };
+  noteConnections(part.notes, 'tieTo').forEach(({ from, to }, index) => {
+    const id = `coro-explicit-tie-${part.id}-${index + 1}`;
+    result.tieStarts.set(from.id, id);
+    result.tieEnds.set(to.id, id);
+  });
+  // Reuse the standard MusicXML number levels once a slur ends.
+  const active: Array<{ end: number; number: number }> = [];
+  for (const { from, to } of noteConnections(part.notes, 'slurTo').sort((a, b) => a.from.start - b.from.start)) {
+    for (let index = active.length - 1; index >= 0; index--)
+      if (active[index].end < from.start - EPSILON) active.splice(index, 1);
+    const number = Array.from({ length: 16 }, (_, index) => index + 1).find(n => !active.some(item => item.number === n));
+    if (!number) throw new Error('同一声部同时重叠的圆滑线不能超过 16 条。');
+    active.push({ end: to.start, number });
+    result.slurStarts.set(from.id, [...(result.slurStarts.get(from.id) ?? []), number]);
+    result.slurEnds.set(to.id, [...(result.slurEnds.get(to.id) ?? []), number]);
+  }
+  return result;
+}
+
 function xmlNote(
   segment: Segment,
   note: NoteEvent | undefined,
@@ -1359,6 +1438,7 @@ function xmlNote(
   hiddenRest = false,
   measureRest = false,
   printedKit = false,
+  connections?: XmlConnections,
 ): string {
   const pitched = note?.midi !== null && note?.midi !== undefined;
   const duration = Math.max(1, Math.round(segment.duration * divisions));
@@ -1366,7 +1446,9 @@ function xmlNote(
   const value = tuplet ?? notationDuration(segment.duration);
   let pitch = measureRest ? '<rest measure="yes"/>' : '<rest/>';
   if (pitched) {
-    const spelling = spellPitch(note!.midi!, key);
+    // MusicXML pitches are performed values; octave-shift states how to print
+    // them. The note ID retains an exact written MIDI for a native round trip.
+    const spelling = spellPitch(Math.min(127, Math.max(0, note!.midi! + symbolOctaveOffset(part, note!))), key);
     const drum = note!.midi!;
     const drumDisplay = printedKit && drum === 46 ? 'E' : drum === 54 ? 'D'
       : [35, 36].includes(drum) ? 'F' : [37, 38, 40].includes(drum) ? 'C' : 'G';
@@ -1377,9 +1459,15 @@ function xmlNote(
   }
   const tiedFrom = Boolean(note && note.start < segment.start - EPSILON);
   const tiedTo = Boolean(note && note.start + note.duration > segment.start + segment.duration + EPSILON);
-  const tie = pitched ? `${tiedFrom ? '<tie type="stop"/>' : ''}${tiedTo ? '<tie type="start"/>' : ''}` : '';
+  const explicitFrom = note && !tiedFrom ? connections?.tieEnds.get(note.id) : undefined;
+  const explicitTo = note && !tiedTo ? connections?.tieStarts.get(note.id) : undefined;
+  const tie = pitched ? `${tiedFrom || explicitFrom ? '<tie type="stop"/>' : ''}${tiedTo || explicitTo ? '<tie type="start"/>' : ''}` : '';
   const tiedNotation = pitched
-    ? `${tiedFrom ? '<tied type="stop"/>' : ''}${tiedTo ? '<tied type="start"/>' : ''}`
+    ? `${tiedFrom || explicitFrom ? `<tied type="stop"${explicitFrom ? ` id="${explicitFrom}-stop"` : ''}/>` : ''}${tiedTo || explicitTo ? `<tied type="start"${explicitTo ? ` id="${explicitTo}-start"` : ''}/>` : ''}`
+    : '';
+  const slurs = note && !tiedFrom
+    ? (connections?.slurEnds.get(note.id) ?? []).map(number => `<slur type="stop" number="${number}"/>`).join('')
+      + (connections?.slurStarts.get(note.id) ?? []).map(number => `<slur type="start" number="${number}"/>`).join('')
     : '';
   let tupletNotation = '';
   if (!chord && tuplet) {
@@ -1403,9 +1491,12 @@ function xmlNote(
   const instrument =
     part.role === 'percussion' && pitched ? `<instrument id="${xmlText(part.id)}-D${note!.midi}"/>` : '';
   const rhythm = measureRest ? '' : `<type>${value.type}</type>${'<dot/>'.repeat(value.dots)}${value.actual ? `<time-modification><actual-notes>${value.actual}</actual-notes><normal-notes>${value.normal}</normal-notes></time-modification>` : ''}`;
-  const notations = tiedNotation + tupletNotation + articulation + arpeggio;
+  const notations = tiedNotation + slurs + tupletNotation + articulation + arpeggio
+    + (note && !tiedFrom ? connections?.symbols.get(note.id) ?? '' : '');
   const head = part.role === 'percussion' && pitched ? drumNotehead(note!.midi!) : 'normal';
-  const ref = printedKit && !tiedFrom && note?.sourceRef?.startsWith('pdf-drum-')
+  const octave = note && symbolOctaveOffset(part, note);
+  const octaveId = note && octave ? `coro-octave-${part.id}-${Array.from(String(voice)).map(c => c.codePointAt(0)!.toString(16)).join('-')}-${Math.round(segment.start * divisions)}-m${note.midi}` : undefined;
+  const ref = octaveId ? ` id="${octaveId}"` : printedKit && !tiedFrom && note?.sourceRef?.startsWith('pdf-drum-')
     ? ` id="${xmlText(note.sourceRef)}"` : '';
   return `<note${ref}${hiddenRest ? ' print-object="no"' : ''}${note ? ` dynamics="${Math.round((note.velocity * 10000) / 90)}"` : ''}>${chord ? '<chord/>' : ''}${pitch}<duration>${duration}</duration>${tie}${instrument}<voice>${xmlText(voice)}</voice>${rhythm}${head === 'normal' ? '' : `<notehead>${head}</notehead>`}${staff !== undefined ? `<staff>${staff}</staff>` : ''}${notations ? `<notations>${notations}</notations>` : ''}${lyric}</note>`;
 }
@@ -1450,6 +1541,8 @@ export function toMusicXml(project: ScoreProject, partIds?: string[]): string {
   const body = parts
     .map((part, partIndex) => {
       const staves = plan.staves.filter((staff) => staff.part.id === selected[partIndex].id);
+      const connections = xmlConnections(part);
+      const symbolEvents = staffSymbolXmlEvents(part, divisions, barLength, project.measures * barLength);
       const printedKit = printedDrumLayout(part);
       let laneNumber = 0;
       const lanes = staves.flatMap((staff) => {
@@ -1482,7 +1575,7 @@ export function toMusicXml(project: ScoreProject, partIds?: string[]): string {
             : `<key><fifths>${fifths}</fifths><mode>${project.key.endsWith('m') ? 'minor' : 'major'}</mode></key>`;
         let content =
           bar === 0
-            ? `<attributes><divisions>${divisions}</divisions>${key}<time><beats>${project.timeSignature[0]}</beats><beat-type>${project.timeSignature[1]}</beat-type></time>${staves.length > 1 ? `<staves>${Math.max(...staves.map((staff) => staff.number))}</staves>` : ''}${clefs}</attributes>`
+            ? `<attributes><divisions>${divisions}</divisions>${key}<time${project.meterDisplay === 'common' ? ' symbol="common"' : project.meterDisplay === 'cut' ? ' symbol="cut"' : project.meterDisplay === 'hidden' ? ' print-object="no"' : ''}><beats>${project.timeSignature[0]}</beats><beat-type>${project.timeSignature[1]}</beat-type></time>${staves.length > 1 ? `<staves>${Math.max(...staves.map((staff) => staff.number))}</staves>` : ''}${clefs}</attributes>`
             : '';
         if (bar === 0 && partIndex === 0)
           content += `<direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${project.tempo}</per-minute></metronome></direction-type><sound tempo="${project.tempo}"/></direction>`;
@@ -1496,8 +1589,10 @@ export function toMusicXml(project: ScoreProject, partIds?: string[]): string {
         if (partIndex === 0)
           content += displayedHarmony
             .filter((chord) => chord.start >= start - EPSILON && chord.start < start + barLength - EPSILON)
+            .filter(chord => !part.symbols?.some(mark => mark.tool.startsWith('fretboard-') && Math.abs(mark.beat - chord.start) < EPSILON))
             .map((chord) => xmlHarmony(chord, chord.start - start, divisions))
             .join('');
+        content += symbolEvents.get(bar) ?? '';
         // Sustain pedal as MusicXML <pedal> directions on the lowest staff, each
         // positioned with <offset> from the bar start (no notes are added).
         if (part.pedals?.length) {
@@ -1531,6 +1626,7 @@ export function toMusicXml(project: ScoreProject, partIds?: string[]): string {
                 !note && lane.secondary,
                 isMeasureRest(segment, start, barLength),
                 printedKit,
+                connections,
               );
             });
           }
@@ -1794,6 +1890,9 @@ export function fromMusicXml(xml: string): ScoreProject {
     let transpose = 0;
     const pendingDynamics = new Map<string, NoteEvent['dynamic']>();
     const openTies = new Map<string, NoteEvent>();
+    const explicitTies = new Set<string>();
+    const slurEndpoints = new Map<string, Array<{ note: NoteEvent; type: string }>>();
+    const openPedals = new Map<string, number>();
     for (const measure of allNamed(kids(partNode), 'measure')) {
       // Printed line / page starts of the source (first part only; all parts share them).
       if (partIndex === 0 && measureStart > EPSILON) {
@@ -1815,7 +1914,7 @@ export function fromMusicXml(xml: string): ScoreProject {
         if (tag === 'attributes') {
           divisions = childNumber(node, 'divisions', divisions);
           if (divisions <= 0 || divisions > 10_000_000) throw new Error('MusicXML divisions 无效。');
-          const time = named(kids(node), 'time');
+          const time = allNamed(kids(node), 'time').find(mark => !attrs(mark)['@_id']?.startsWith(NATIVE_SYMBOL_ID));
           if (time) {
             const beatsText = childText(time, 'beats');
             const beats = beatsText.split('+').reduce((sum, item) => sum + Number(item), 0);
@@ -1825,6 +1924,9 @@ export function fromMusicXml(xml: string): ScoreProject {
             localMeter = [beats, unit];
             if (!meterFound) {
               project.timeSignature = localMeter;
+              const display = attrs(time)['@_symbol'];
+              project.meterDisplay = attrs(time)['@_print-object'] === 'no' ? 'hidden'
+                : display === 'common' ? 'common' : display === 'cut' ? 'cut' : undefined;
               meterFound = true;
             } else if (project.timeSignature.join('/') !== localMeter.join('/'))
               warnings.add('乐谱包含变拍号；音符绝对拍点已保留，工作台按第一个拍号重新分小节。');
@@ -1836,7 +1938,7 @@ export function fromMusicXml(xml: string): ScoreProject {
               12 * childNumber(transposition, 'octave-change', 0);
             if (transpose) warnings.add('移调乐器已转换为实音；导出也使用实音总谱。');
           }
-          const key = named(kids(node), 'key');
+          const key = allNamed(kids(node), 'key').find(mark => !attrs(mark)['@_id']?.startsWith(NATIVE_SYMBOL_ID));
           if (
             key &&
             part.role !== 'percussion' &&
@@ -1852,7 +1954,7 @@ export function fromMusicXml(xml: string): ScoreProject {
             } else if (keyName !== project.key)
               warnings.add('乐谱包含调号变化；音高保留，谱面统一使用第一个调号。');
           }
-          const clefs = allNamed(kids(node), 'clef');
+          const clefs = allNamed(kids(node), 'clef').filter(mark => !attrs(mark)['@_id']?.startsWith(NATIVE_SYMBOL_ID));
           const count = Math.max(
             childNumber(node, 'staves', part.staves?.length ?? 1),
             ...clefs.map((clef) => Number(attrs(clef)['@_number']) || 1),
@@ -1893,6 +1995,14 @@ export function fromMusicXml(xml: string): ScoreProject {
           }
           if (part.clef === 'percussion') part.role = 'percussion';
         } else if (tag === 'direction' || tag === 'sound') {
+          const directionTypes = allNamed(kids(node), 'direction-type').flatMap(kids);
+          const nativeData = allNamed(directionTypes, 'other-direction').map(textOf)
+            .find(text => text.startsWith(NATIVE_SYMBOL_DATA));
+          if (nativeData || attrs(node)['@_id']?.startsWith(NATIVE_SYMBOL_ID)) {
+            const mark = nativeData && readNativeStaffSymbol(nativeData);
+            if (mark) (part.symbols ??= []).push(mark);
+            continue;
+          }
           const sound = tag === 'sound' ? node : named(kids(node), 'sound');
           const metronome = named(kids(named(kids(node), 'direction-type')), 'metronome');
           const beatUnit = childText(metronome, 'beat-unit');
@@ -1920,6 +2030,18 @@ export function fromMusicXml(xml: string): ScoreProject {
             );
           if (named(kids(named(kids(node), 'direction-type')), 'wedge'))
             warnings.add('渐强/渐弱线暂未导入，音符力度保留。');
+          const pedal = named(directionTypes, 'pedal');
+          if (pedal) {
+            const at = roundBeat(measureStart + cursor + childNumber(node, 'offset', 0) / divisions);
+            const key = `${childText(node, 'staff') || '1'}:${attrs(pedal)['@_number'] || '1'}`;
+            const action = attrs(pedal)['@_type'];
+            const opened = openPedals.get(key);
+            if (['stop', 'change', 'discontinue'].includes(action) && opened !== undefined) {
+              if (at > opened + EPSILON) (part.pedals ??= []).push({ start: opened, end: at });
+              openPedals.delete(key);
+            }
+            if (action === 'start' || action === 'change' || action === 'resume') openPedals.set(key, at);
+          }
         } else if (tag === 'backup') cursor -= childNumber(node, 'duration', 0) / divisions;
         else if (tag === 'forward') {
           cursor += childNumber(node, 'duration', 0) / divisions;
@@ -1971,6 +2093,8 @@ export function fromMusicXml(xml: string): ScoreProject {
             const drumDefinition = instrumentById.get(instrumentId) ?? midiInstrument;
             midi = childNumber(drumDefinition, 'midi-unpitched', 39) - 1;
           }
+          const writtenOctaveMidi = String(attrs(node)['@_id'] ?? '').match(/^coro-octave-.+-m(\d+)$/);
+          if (pitch && writtenOctaveMidi && Number(writtenOctaveMidi[1]) <= 127) midi = Number(writtenOctaveMidi[1]);
           const voice = childText(node, 'voice') || '1';
           const staff = childText(node, 'staff') || '1';
           const staffNumber = Number(staff);
@@ -1991,11 +2115,17 @@ export function fromMusicXml(xml: string): ScoreProject {
           const tiedTo = tieTypes.includes('start');
           const tieKey = `${voice}:${staff}:${midi}`;
           const existing = openTies.get(tieKey);
+          const explicitStop = allNamed(notations, 'tied').some(mark => attrs(mark)['@_type'] === 'stop'
+            && String(attrs(mark)['@_id'] ?? '').startsWith('coro-explicit-tie-'));
+          const explicitStart = allNamed(notations, 'tied').some(mark => attrs(mark)['@_type'] === 'start'
+            && String(attrs(mark)['@_id'] ?? '').startsWith('coro-explicit-tie-'));
+          const boundary = tiedFrom && (explicitStop || explicitTies.has(tieKey));
           const absoluteStart = roundBeat(measureStart + onset);
           let importedNote: NoteEvent | undefined;
           if (
             midi !== null &&
             tiedFrom &&
+            !boundary &&
             existing &&
             Math.abs(existing.start + existing.duration - absoluteStart) < 0.01
           ) {
@@ -2050,11 +2180,27 @@ export function fromMusicXml(xml: string): ScoreProject {
                     : {}),
             };
             part.notes.push(note);
+            if (boundary && existing && midi !== null && existing.midi === midi
+              && Math.abs(existing.start + existing.duration - absoluteStart) < 0.01) existing.tieTo = note.id;
             importedNote = note;
             if (midi !== null) chordAttack.notes.push({ note, duration });
             pendingDynamics.delete(dynamicKey);
             if (midi !== null && tiedTo) openTies.set(tieKey, note);
-            else if (tiedFrom) warnings.add('发现缺少起音的延音线；已按独立音符导入。');
+            else if (tiedFrom && (!boundary || !existing || Math.abs(existing.start + existing.duration - absoluteStart) >= 0.01))
+              warnings.add('发现缺少起音的延音线；已按独立音符导入。');
+          }
+          if (tiedTo && explicitStart) explicitTies.add(tieKey);
+          else explicitTies.delete(tieKey);
+          const slurNote = importedNote ?? (tiedFrom && !boundary ? existing : undefined);
+          if (slurNote) {
+            for (const mark of allNamed(notations, 'slur')) {
+              const type = attrs(mark)['@_type'];
+              if (type !== 'start' && type !== 'stop') continue;
+              const number = String(attrs(mark)['@_number'] ?? '1');
+              const endpoints = slurEndpoints.get(number) ?? [];
+              endpoints.push({ note: slurNote, type });
+              slurEndpoints.set(number, endpoints);
+            }
           }
           if (hasTuplets) {
             const key = `${staff}:${voice}`;
@@ -2109,6 +2255,20 @@ export function fromMusicXml(xml: string): ScoreProject {
       maxEnd = Math.max(maxEnd, measureStart + extent);
       measureStart += pickup ? extent : localBarLength;
       maxEnd = Math.max(maxEnd, measureStart);
+    }
+    for (const opened of openPedals.values())
+      if (measureStart > opened + EPSILON) (part.pedals ??= []).push({ start: opened, end: roundBeat(measureStart) });
+    part.symbols?.sort((a, b) => a.beat - b.beat);
+    for (const endpoints of slurEndpoints.values()) {
+      endpoints.sort((a, b) => a.note.start - b.note.start || (a.type === 'stop' ? -1 : 1));
+      let start: NoteEvent | undefined;
+      for (const endpoint of endpoints) {
+        if (endpoint.type === 'start') start = endpoint.note;
+        else if (start && endpoint.note.start > start.start + EPSILON) {
+          start.slurTo = endpoint.note.id;
+          start = undefined;
+        }
+      }
     }
     part.notes.sort((a, b) => a.start - b.start || (b.midi ?? -1) - (a.midi ?? -1));
     if (part.role !== 'percussion' && part.clef === 'bass') part.role = 'bass';
@@ -2194,7 +2354,7 @@ export function toMidi(project: ScoreProject, partIds?: string[]): Uint8Array {
     track.addCC({ number: 7, ticks: 0, value: part.volume });
     track.addCC({ number: 10, ticks: 0, value: ((part.pan ?? 0) + 1) / 2 });
     track.endOfTrackTicks = Math.round(project.measures * beatsPerBar(project) * midi.header.ppq);
-    performanceNotes(part, project.tempo)
+    performanceNotes(part, project.tempo, project.measures * beatsPerBar(project))
       .filter((note) => note.midi !== null && note.velocity > 0)
       .forEach((note) =>
         track.addNote({

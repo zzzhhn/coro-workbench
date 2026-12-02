@@ -1,0 +1,202 @@
+@media screen {
+  .note-palette.crescendo-entry.editing-toolbar {
+    gap: 12px;
+    padding: 12px 9px 9px 3px;
+    --entry-key: #fff;
+    --entry-key-active: #2474db;
+    --entry-cursor-edge: #738096;
+    --entry-key-line: #cfd4da;
+    background: #ecedf0;
+    color: #16191f;
+    scrollbar-width: none;
+  }
+
+  .crescendo-entry .entry-grid,
+  .crescendo-entry .entry-voices {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7.25px 3px;
+  }
+
+  .crescendo-entry .entry-duration-pair {
+    display: contents;
+  }
+
+  .crescendo-entry .entry-key {
+    display: grid;
+    width: 100%;
+    height: 45px;
+    position: relative;
+    overflow: hidden;
+    place-items: center;
+    padding: 0;
+    color: inherit;
+    background: var(--entry-key);
+    border: 1px solid var(--entry-key-line);
+    border-radius: 5px;
+  }
+
+  .crescendo-entry .entry-key > * { pointer-events: none; }
+
+  .crescendo-entry .entry-key:hover:not(:disabled) {
+    border-color: var(--entry-key-active);
+  }
+
+  .crescendo-entry .entry-key[aria-pressed='true'] {
+    background: var(--entry-key-active);
+    border-color: var(--entry-key-active);
+    color: white;
+  }
+
+  .crescendo-entry .entry-grid .entry-key[aria-pressed='true'] {
+    --entry-key-active: #2f7bef;
+  }
+
+  .crescendo-entry .entry-key:disabled {
+    opacity: .4;
+  }
+
+  .crescendo-entry .entry-barline {
+    width: 2px;
+    height: 31px;
+    background: currentColor;
+  }
+
+  .crescendo-entry .entry-glyph {
+    display: block;
+    font: 28px/1 Bravura, serif;
+  }
+
+  /* The Bravura origins are on the notes and rests, not at the center of their ink. */
+  .crescendo-entry .entry-glyph--note-2 { transform: translate(-0.5px, 10px) scale(1.15, 1.02); }
+  .crescendo-entry .entry-glyph--note-3 { transform: translate(-0.5px, 10.5px) scale(1.25, 1.06); }
+  .crescendo-entry .entry-glyph--note-4 { transform: translate(0.5px, 10px) scale(1.15, 1.08); }
+  .crescendo-entry .entry-glyph--note-5 { transform: translateY(9.75px) scale(1.15, 1.04); }
+  .crescendo-entry .entry-glyph--note-6 { transform: translateY(11.5px); }
+  .crescendo-entry .entry-glyph--note-7 { transform: translate(-0.5px, 13px) scale(0.86, 0.9); }
+
+  .crescendo-entry .entry-glyph--rest-3 { transform: translate(0.5px, -0.75px) scale(1.4, 1.42); }
+  .crescendo-entry .entry-glyph--rest-4 { transform: translateY(-3.5px) scale(2.52, 2.38); }
+  .crescendo-entry .entry-glyph--rest-5 { transform: translateY(-7px) scale(1.5, 1.55); }
+  .crescendo-entry .entry-glyph--rest-6 { transform: translate(-0.5px, -1px) scale(1.25, 1.14); }
+  .crescendo-entry .entry-glyph--rest-7 { transform: translateY(-4px) scaleY(0.97); }
+
+  .crescendo-entry .entry-key--tie {
+    grid-column: span 2;
+  }
+
+  .crescendo-entry .entry-gesture-glyph,
+  .crescendo-entry .entry-long-glyph,
+  .crescendo-entry .entry-span-glyph {
+    display: block;
+    width: 35px;
+    height: 35px;
+    max-height: 100%;
+  }
+
+  .crescendo-entry .entry-span-glyph { width: 38px; height: 38px; }
+  .crescendo-entry .entry-key--triplet .entry-span-glyph { transform: scale(0.95, 1.08); }
+  .crescendo-entry .entry-key--tie .entry-span-glyph { transform: translate(1.5px, -1px) scale(1.2, 1.07); }
+  .crescendo-entry .entry-zoom-plus { color: #328157; }
+  .crescendo-entry .entry-key[aria-pressed='true'] .entry-zoom-plus { color: inherit; }
+  .crescendo-entry .entry-long-note { fill: currentColor; font-family: Bravura, serif; }
+  .crescendo-entry .entry-triplet-number { fill: currentColor; font: italic 12px Georgia, serif; }
+
+  .crescendo-entry .entry-voices {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 2px;
+  }
+  .crescendo-entry .entry-voices .entry-key { height: 20px; font-size: 11px; }
+  .notation .selected-note .coro-tab-digits text { fill: var(--score-selection); }
+
+  .placement-ghost .symbol-placement-marker {
+    width: 1px;
+    height: 24px;
+    border-radius: 0;
+  }
+
+  .entry-modes {
+    flex: none;
+    display: flex;
+    align-items: center;
+    position: relative;
+  }
+
+  .measure-rail .entry-modes .icon-button {
+    width: 23px;
+    height: 26px;
+  }
+
+  .measure-rail .entry-modes .entry-mode-toggle {
+    width: 29px;
+    gap: 1px;
+  }
+
+  .entry-mode-toggle[aria-expanded='true'] svg:last-child { transform: rotate(180deg); }
+
+  .entry-mode-menu:not([hidden]),
+  .entry-status {
+    background: var(--panel);
+    border: 1px solid var(--line-strong);
+    border-radius: 5px;
+    position: absolute;
+    z-index: 6;
+    top: calc(100% + 4px);
+    inset-inline-end: 0;
+    color: var(--ink);
+    box-shadow: 0 4px 12px #211b1018;
+    white-space: nowrap;
+    font-size: 12px;
+  }
+
+  .entry-mode-menu:not([hidden]) {
+    display: grid;
+    min-width: 113px;
+    padding: 3px;
+  }
+  .entry-mode-menu button {
+    display: flex;
+    align-items: center;
+    min-height: 31px;
+    gap: 6px;
+    padding: 4px 7px;
+    border-radius: 3px;
+  }
+  .entry-mode-menu button:hover { background: var(--soft); }
+
+  .entry-status {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 8px;
+    right: 0;
+  }
+  .entry-status button { color: var(--accent); }
+
+  .score-scroll[data-paper-tool='pan'], .score-scroll[data-paper-tool='pan'] * { cursor: grab; }
+  .score-scroll[data-paper-tool='pan'] { touch-action: none; }
+  .score-scroll[data-paper-tool='pan']:active,
+  .score-scroll[data-paper-tool='pan']:active * { cursor: grabbing; }
+  .score-scroll[data-paper-tool='zoom'],
+  .score-scroll[data-paper-tool='zoom'] * { cursor: zoom-in; }
+  .score-scroll[data-paper-tool='barline'],
+  .score-scroll[data-paper-tool='barline'] * { cursor: crosshair; }
+  .score-scroll:is([data-paper-tool='triplet'], [data-paper-tool='slur'], [data-paper-tool='tie']) [data-note-id] { cursor: crosshair; }
+  .notation .abcjs-ledger { pointer-events: none; }
+}
+
+@media screen and (max-height: 840px) {
+  .crescendo-entry .entry-grid { row-gap: 4px; }
+  .crescendo-entry .entry-key { height: 37px; }
+}
+
+@media screen and (prefers-color-scheme: dark) {
+  .note-palette.crescendo-entry.editing-toolbar {
+    --entry-key: #333640;
+    --entry-key-active: #246fe0;
+    --entry-cursor-edge: #8393a7;
+    --entry-key-line: #525663;
+    background: #24262d;
+    color: #f2f4f7;
+  }
+}

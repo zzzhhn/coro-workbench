@@ -1,9 +1,11 @@
+import { SymbolToolbox } from './components/SymbolToolbox';
+import { SymbolEntryDialog } from './components/SymbolEntryDialog';
+import type { SymbolTool } from './lib/symbolTools';
+import { isSpanSymbol, lookupSymbol, placeStaffSymbol, type SymbolTarget } from './lib/staffSymbols';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { auditionPart, auditionProject, isVocalBacking, type BackgroundTimbre } from './lib/auditionTimbre';
 import {
-  ArrowClockwise,
-  ArrowCounterClockwise,
   ArrowDown,
   ArrowElbowDownLeft,
   ArrowLeft,
@@ -17,7 +19,6 @@ import {
   Copy,
   DotsThree,
   FilePlus,
-  Cursor,
   Crosshair,
   FileArrowDown,
   FolderOpen,
@@ -127,7 +128,10 @@ import {
   type PasteMode,
   type RangeSelection,
 } from './lib/rangeEdit';
-import Inspector, { durationGlyphs, durationOptions } from './components/Inspector';
+import Inspector from './components/Inspector';
+import ScoreEntryPalette, { EntryModeControls, type EntryMode, type PaperTool } from './components/ScoreEntryPalette';
+import { usePaperPointer } from './components/usePaperPointer';
+import { canConnectTie, noteConnections, sameNoteLane } from './lib/noteConnections';
 import EnsemblePanel from './components/EnsemblePanel';
 import PracticePanel from './components/PracticePanel';
 import SourceReference from './components/SourceReference';
@@ -236,9 +240,16 @@ export default function App({
   const clipboard = useRef<Clip | undefined>(undefined);
   const [entryVoice, setEntryVoice] = useState<1 | 2 | 3 | 4>(1);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [activeSymbolTool, setActiveSymbolTool] = useState<SymbolTool>();
+  const [symbolAnchor, setSymbolAnchor] = useState<SymbolTarget>();
+  const [inspectedSymbol, setInspectedSymbol] = useState<{tool: SymbolTool; at: SymbolTarget; text?: string}>();
+  const [symbolDialog, setSymbolDialog] = useState<{tool: SymbolTool; at: SymbolTarget; initial: string}>();
+  const cancelSymbolTool = () => { setActiveSymbolTool(undefined); setSymbolAnchor(undefined); setSymbolDialog(undefined); setInspectedSymbol(undefined); };
   const palette = useRef<HTMLDivElement>(null);
   const paletteButton = useRef<HTMLButtonElement>(null);
-  const [entryMode, setEntryMode] = useState<'closed' | 'ready' | 'placing' | 'step'>('closed');
+  const [entryMode, setEntryMode] = useState<EntryMode>('closed');
+  const [paperTool, setPaperTool] = useState<PaperTool>('select');
+  const [toolAnchor, setToolAnchor] = useState<Selection>();
   const entryToolsOpen = entryMode !== 'closed';
   const placing = entryMode === 'placing';
   const stepEntry = entryMode === 'step';
@@ -266,6 +277,9 @@ export default function App({
   const [loopStart, setLoopStart] = useState(1);
   const [loopEnd, setLoopEnd] = useState(Math.min(4, project.measures));
   const [zoom, setZoom] = useState(100);
+  const { onClickCapture: onPaperClick, ...paperPointer } = usePaperPointer(tab === 'workbench' ? paperTool : 'select', (direction) =>
+    setZoom((value) => Math.max(75, Math.min(150, value + direction * 10))),
+  );
   const [pageSize, setPageSize] = useState<4 | 8 | 'all'>(audition ? 'all' : defaultPageSize);
   const [followPlayback, setFollowPlayback] = useState(() => localStorage.getItem('coro.follow-playback') !== 'off');
   const [browsedBar, setBrowsedBar] = useState(1);
@@ -351,7 +365,7 @@ export default function App({
   });
   const denseScore = project.parts.length >= 8 || project.measures > 24;
   const partsOpen = panelPreference.parts ?? (wideDesk && !denseScore);
-  const inspectorOpen = panelPreference.inspector ?? (Boolean(selection) && !scoreFocus?.review && !placing && !stepEntry);
+  const inspectorOpen = panelPreference.inspector ?? (Boolean(selection) && !scoreFocus?.review && !placing && !stepEntry && paperTool === 'select');
   const recording = project.originalAudio;
   const comparisonStems = useMemo(() => {
     const namesByUrl = new Map<string, string[]>();
@@ -652,6 +666,8 @@ export default function App({
   };
   const resetEditor = (next: ScoreProject) => {
     setPaletteOpen(false);
+    cancelSymbolTool();
+    closeNoteEntry();
     stopPlayback(0);
     setBrowsedBar(1);
     setScoreFocus(undefined);
@@ -865,6 +881,12 @@ export default function App({
       if (note) seekBeat(beat ?? note.start);
       return;
     }
+    if (paperTool === 'barline') return;
+    if (paperTool === 'triplet' || paperTool === 'slur' || paperTool === 'tie') {
+      pickLinkEndpoint(paperTool, next);
+      return;
+    }
+    if (paperTool === 'zoom' || paperTool === 'pan') return;
     // ⌥-click: a note span in the anchor's lane (Crescendo's tuplet tool picks first and last note).
     if (spanClick && selection && selection.partId === next.partId) {
       setRange(undefined);
@@ -888,8 +910,10 @@ export default function App({
     setScoreFocus(undefined);
     setVisitedIssue(undefined);
     setInspectorTab('note');
-    if (!placing && !stepEntry) setPanelPreference(value => ({ ...value, inspector: true }));
-    if (window.innerWidth <= 1120) setMobilePanel('inspector');
+    if (!placing && !stepEntry) {
+      setPanelPreference(value => ({ ...value, inspector: true }));
+      if (window.innerWidth <= 1120) setMobilePanel('inspector');
+    }
     if (note && !playingState.playing) {
       setBrowsedBar(measureOfBeat(project, beat ?? note.start));
       stopPlayback(beat ?? note.start);
@@ -930,11 +954,7 @@ export default function App({
         start,
         duration,
         midi,
-        stepEntry && selectedNote
-          ? voiceLane(part, selectedNote.staff, entryVoice)
-          : entryVoice !== 1
-            ? voiceLane(part, undefined, entryVoice)
-            : undefined,
+        voiceLane(part, stepEntry ? selectedNote?.staff : undefined, entryVoice),
       );
       updateProject(result.project);
       setSelection(result.selection);
@@ -988,8 +1008,9 @@ export default function App({
   };
   const applyVoice = (voice: 1 | 2 | 3 | 4) => {
     setEntryVoice(voice);
-    setEntryMode(mode => mode === 'closed' ? 'ready' : mode);
-    const targets = range ? notesInRange(project, range) : selection ? [selection] : [];
+    const targets = placing || stepEntry || paperTool !== 'select' || activeSymbolTool
+      ? []
+      : range ? notesInRange(project, range) : selection ? [selection] : [];
     if (!targets.length) {
       notify(`之后输入的音符写入声部 ${voice}。`);
       return;
@@ -1040,6 +1061,70 @@ export default function App({
       notify(cleanError(error), true);
     }
   };
+  const toggleNoteTie = (part: ScorePart, from: NoteEvent, to: NoteEvent): boolean => {
+    const linked = from.tieTo === to.id;
+    if (!linked && !canConnectTie(from, to)) {
+      notify('延音线只能连接相邻的同音高音符。', true);
+      return false;
+    }
+    if (!linked && noteConnections(part.notes, 'tieTo').some(({ to: end }) => end.id === to.id)) {
+      notify('这个末音已有延音线，请先移除原连线。', true);
+      return false;
+    }
+    updateProject(modifyNote(project, { partId: part.id, noteId: from.id }, { tieTo: linked ? undefined : to.id }));
+    notify(`已${linked ? '移除' : '添加'}延音线。`);
+    return true;
+  };
+  const pickLinkEndpoint = (tool: 'triplet' | 'slur' | 'tie', next: Selection) => {
+    const nextPart = project.parts.find((item) => item.id === next.partId);
+    const note = nextPart?.notes.find((item) => item.id === next.noteId);
+    if (!note || (tool !== 'triplet' && note.midi === null)) {
+      notify('请选择有音高的音符作为连接端点。', true);
+      return;
+    }
+    if (!toolAnchor) {
+      setToolAnchor(next);
+      setSelection(next);
+      setSelectedPartId(next.partId);
+      setScoreFocus(undefined);
+      return;
+    }
+
+    const anchor = nextPart?.notes.find((item) => item.id === toolAnchor.noteId);
+    if (toolAnchor.partId !== next.partId || !nextPart || !anchor || !sameNoteLane(anchor, note)) {
+      notify('请在同一谱表、同一记谱声部选择末音。', true);
+      return;
+    }
+    if (anchor.start === note.start) {
+      notify('请选择不同起拍的音符。', true);
+      return;
+    }
+
+    const [first, last] = anchor.start < note.start ? [anchor, note] : [note, anchor];
+    const firstSelection = { partId: next.partId, noteId: first.id };
+    const lastSelection = { partId: next.partId, noteId: last.id };
+    try {
+      if (tool === 'triplet') {
+        const targets = attacksBetween(project, firstSelection, lastSelection);
+        if (targets.length !== 3) {
+          notify('三连音需要正好三个起音，请重新点选末音。', true);
+          return;
+        }
+        applyRhythm(makeTuplet(project, targets), '三连音');
+      } else {
+        if (tool === 'tie' && !toggleNoteTie(nextPart, first, last)) return;
+        if (tool === 'slur') {
+          const linked = first.slurTo === last.id;
+          updateProject(modifyNote(project, firstSelection, { slurTo: linked ? undefined : last.id }));
+          notify(`已${linked ? '移除' : '添加'}圆滑线。`);
+        }
+      }
+      setToolAnchor(undefined);
+      setSelection(undefined);
+    } catch (error) {
+      notify(cleanError(error), true);
+    }
+  };
   const placeAt = (target: { partId: string; staffNumber: number; midi: number; beat: number }) => {
     if (switchingWorkspace.current) return;
     try {
@@ -1076,14 +1161,17 @@ export default function App({
     goToMeasure(Math.min(focusBar, change.project.measures));
     notify([message, ...change.warnings].join(' '), change.warnings.some((warning) => warning.includes('原音频')));
   };
-  const insertBars = (after: boolean) => {
-    const [start, end] = targetBars();
-    const bar = after ? end + 1 : start;
+  const insertBar = (bar: number, after: boolean) => {
     try {
       applyMeasures(insertMeasures(project, bar), `已在第 ${bar - (after ? 1 : 0)} 小节${after ? '后' : '前'}插入一个空小节。`, bar);
     } catch (error) {
       notify(cleanError(error), true);
     }
+  };
+  const insertBarAfter = (bar: number) => insertBar(bar + 1, true);
+  const insertBars = (after: boolean) => {
+    const [start, end] = targetBars();
+    insertBar(after ? end + 1 : start, after);
   };
   const deleteBars = () => {
     const [start, end] = targetBars();
@@ -1312,12 +1400,13 @@ export default function App({
   };
   const changeWorkspaceMode = (mode: 'workbench' | 'practice') => {
     if (mode === tab) return;
+    cancelSymbolTool();
     setPaletteOpen(false);
     if (mode === 'practice') {
       setPracticePartId(visiblePart);
       if (playbackMode === 'source') changePlaybackMode('score');
       setSelection(undefined);
-      setEntryMode('closed');
+      closeNoteEntry();
     } else {
       setVisiblePart(practicePartId);
       if (practicePartId !== 'all') setSelectedPartId(practicePartId);
@@ -1329,19 +1418,99 @@ export default function App({
   };
   useEffect(() => {
     if (!paletteOpen) return;
-    entryToggle.current?.focus({ preventScroll: true });
+    palette.current?.querySelector<HTMLButtonElement>('.crescendo-entry button')?.focus({ preventScroll: true });
     const dismiss = (event: PointerEvent) => {
-      if (event.target instanceof Node && !palette.current?.contains(event.target) && !paletteButton.current?.contains(event.target)) {
+      const target = event.target;
+      if (target instanceof Element && !target.closest('.entry-modes') &&
+          !palette.current?.contains(target) && !paletteButton.current?.contains(target)) {
         setPaletteOpen(false);
       }
     };
     document.addEventListener('pointerdown', dismiss);
     return () => document.removeEventListener('pointerdown', dismiss);
   }, [paletteOpen]);
-  const closeNoteEntry = (returnFocus = false) => {
+  const closeNoteEntry = useCallback((returnFocus = false) => {
     setEntryMode('closed');
+    setPaperTool('select');
+    setToolAnchor(undefined);
     if (returnFocus || entryControls.current?.contains(document.activeElement)) {
       entryToggle.current?.focus({ preventScroll: true });
+    }
+  }, []);
+  const chooseSymbolTool = useCallback((tool: SymbolTool) => {
+    closeNoteEntry();
+    setSymbolAnchor(undefined);
+    setActiveSymbolTool(current => current?.id === tool.id ? undefined : tool);
+    setPaletteOpen(false);
+  }, [closeNoteEntry]);
+  const placeDeskSymbol = (target: SymbolTarget) => {
+    const tool = activeSymbolTool;
+    if (!tool) return;
+    const at = { ...target };
+    const owner = project.parts.find(p => p.id === at.partId);
+    if (!owner) return;
+    if (tool.id === 'lyrics' && !at.noteId) { notify('请点击要填词的音符。'); return; }
+    if (tool.group === 'text' || tool.group === 'time-signatures' || tool.id === 'fretboard-custom') {
+      const initial = tool.id === 'lyrics' ? owner.notes.find(n => n.id === at.noteId)?.lyric
+        : owner.symbols?.find(m => m.tool === tool.id && m.staff === at.staffNumber && Math.abs(m.beat - at.beat) < 1e-5)?.text;
+      setSymbolDialog({ tool, at, initial: initial ?? '' }); return;
+    }
+    if (isSpanSymbol(tool)) {
+      if (!symbolAnchor) { setSymbolAnchor(at); return; }
+      if (at.partId !== symbolAnchor.partId || at.staffNumber !== symbolAnchor.staffNumber || at.beat <= symbolAnchor.beat) {
+        notify('请选择同一谱表上较晚的结束拍。'); return;
+      }
+    }
+    try {
+      const start = symbolAnchor ?? at;
+      updateProject(placeStaffSymbol(project, tool, start, symbolAnchor ? { endBeat: at.beat } : {}));
+      setSymbolAnchor(undefined);
+    } catch (cause) { notify((cause as Error).message, true); }
+  };
+  const changeEntryMode = (mode: EntryMode) => {
+    if (mode === 'closed') {
+      closeNoteEntry(true);
+      return;
+    }
+    cancelSymbolTool();
+    setPaperTool('select');
+    setToolAnchor(undefined);
+    if (mode === 'step') setPlaceRest(false);
+    setEntryMode(mode);
+    if (entryControls.current?.contains(document.activeElement)) {
+      entryToggle.current?.focus({ preventScroll: true });
+    }
+  };
+  const choosePaperTool = (tool: PaperTool) => {
+    setPaletteOpen(false);
+    cancelSymbolTool();
+    closeNoteEntry();
+    if (tool === 'tie' && paperTool === 'select' && !placing && !stepEntry && selectedNote && !range) {
+      const linked = part.notes.find(note => note.id === selectedNote.tieTo);
+      const adjacent = linked ?? part.notes.find(note => canConnectTie(selectedNote, note));
+      if (adjacent) {
+        try {
+          toggleNoteTie(part, selectedNote, adjacent);
+        } catch (error) {
+          notify(cleanError(error), true);
+        }
+        return;
+      }
+    }
+    setPaperTool(paperTool === tool ? 'select' : tool);
+    if (tool !== 'select') {
+      setRange(undefined);
+      setSpan(undefined);
+    }
+  };
+  const chooseDuration = (duration: number, rest: boolean) => {
+    setPaletteOpen(false);
+    setEntryDuration(duration);
+    if (stepEntry) {
+      if (rest) addNote(null, duration);
+    } else {
+      setPlaceRest(rest);
+      changeEntryMode('placing');
     }
   };
   const openInspector = (mode: 'note' | 'check' = 'note') => {
@@ -1469,6 +1638,7 @@ export default function App({
         target.isContentEditable ||
         ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) ||
         dialog ||
+        symbolDialog || inspectedSymbol ||
         chordEdit !== undefined ||
         chordInline !== undefined
       )
@@ -1550,6 +1720,7 @@ export default function App({
         return;
       }
       if (event.key === 'Escape') {
+        if (activeSymbolTool) { cancelSymbolTool(); return; }
         if (paletteOpen && paletteButton.current?.getClientRects().length) {
           event.preventDefault();
           closeNoteEntry();
@@ -1557,7 +1728,7 @@ export default function App({
           paletteButton.current.focus({ preventScroll: true });
           return;
         }
-        if (entryToolsOpen) {
+        if (entryToolsOpen || paperTool !== 'select') {
           closeNoteEntry();
           return;
         }
@@ -1574,6 +1745,16 @@ export default function App({
         }
         return;
       }
+      if (!command && !event.altKey && !event.shiftKey && !stepEntry &&
+          (event.code === 'KeyS' || (event.code === 'KeyB' && !selectedNote))) {
+        event.preventDefault();
+        if (!event.repeat) choosePaperTool(event.code === 'KeyS' ? 'slur' : 'barline');
+        return;
+      }
+      if (!command && !event.altKey && !selection && !stepEntry && (event.code === 'KeyL' || event.code === 'KeyT')) {
+        const tool = lookupSymbol(event.code === 'KeyL' ? 'lyrics' : 'text');
+        if (tool) { event.preventDefault(); chooseSymbolTool(tool); return; }
+      }
       if (event.code === 'KeyK' && !command && tab === 'workbench' && selectedNote) {
         // K: chord symbol above the selected note (edit the change that starts there).
         event.preventDefault();
@@ -1587,17 +1768,17 @@ export default function App({
         event.preventDefault();
         if (event.repeat) return;
         if (event.shiftKey) {
-          setEntryMode('placing');
+          changeEntryMode('placing');
           setPlaceRest((value) => !value);
         } else if (placing) closeNoteEntry();
-        else setEntryMode('placing');
+        else changeEntryMode('placing');
         return;
       }
       if (event.key.toLowerCase() === 'n' && !command && !event.altKey) {
         event.preventDefault();
         if (event.repeat) return;
         if (stepEntry) closeNoteEntry();
-        else setEntryMode('step');
+        else changeEntryMode('step');
         return;
       }
       if (event.key.toLowerCase() === 'o' && !command && hasSourcePages) {
@@ -1623,6 +1804,10 @@ export default function App({
       if (digit && !command && !event.altKey) {
         event.preventDefault();
         const value = DURATION_KEYS[digit];
+        if (!placing && !stepEntry && !selection && !range) {
+          chooseDuration(value, event.shiftKey);
+          return;
+        }
         setEntryDuration(value);
         if (placing && !event.shiftKey) setPlaceRest(false);
         if (event.shiftKey && placing) {
@@ -1957,6 +2142,101 @@ export default function App({
               </>}
             </div>
             <div className="document-tools">
+              {tab === 'workbench' && <div className="desk-reading-actions">
+                <div className="score-review-tools">
+                  {queue.length > 0 && <button
+                    className="text-tool next-review-issue"
+                    aria-label="下一处待校对"
+                    aria-keyshortcuts="]"
+                    title="定位到下一处音符或小节。按 ] 向后，按 [ 向前。"
+                    onClick={() => goToIssue(1)}
+                  >
+                    下一处 <span className="issue-count">{reviewPosition ? `${reviewPosition}/` : ''}{queue.length}</span>
+                  </button>}
+                  <span className="tool-divider" />
+                  <div className="tool-group zoom-tools">
+                    <button
+                      className="icon-button"
+                      aria-label="缩小谱面"
+                      disabled={zoom <= 75}
+                      onClick={() => setZoom((value) => value - 10)}
+                    >
+                      <Minus size={15} />
+                    </button>
+                    <button className="zoom-value" onClick={() => setZoom(100)} title="恢复缩放">
+                      {zoom}%
+                    </button>
+                    <button
+                      className="icon-button"
+                      aria-label="放大谱面"
+                      disabled={zoom >= 150}
+                      onClick={() => setZoom((value) => value + 10)}
+                    >
+                      <Plus size={15} />
+                    </button>
+                  </div>
+                  <ScoreTools
+                    showConfidence={showConfidence}
+                    onConfidenceChange={setShowConfidence}
+                    chordNavigation={project.chords.length ? {
+                      open: chordNavOpen,
+                      toggle: () => setChordNavOpen((value) => !value),
+                    } : undefined}
+                    onReview={() => openInspector('check')}
+                    onRecognitionDetails={project.source.kind === 'audio' && project.source.analysis
+                      ? () => setDialog('source-evidence')
+                      : undefined}
+                    source={hasSourcePages ? {
+                      open: sourceRegionOpen,
+                      toggle: () => setSourceRegionOpen((value) => !value),
+                      details: () => setDialog('source-evidence'),
+                    } : undefined}
+                    onRepair={() => {
+                      setRepairEntry('staff');
+                      setDialog('repair');
+                    }}
+                    notationSuggestion={readableHint ? {
+                      targetTempo: readableHint.targetTempo,
+                      open: () => {
+                        setRepairEntry('beat');
+                        setDialog('repair');
+                      },
+                    } : undefined}
+                    onEditXml={() => {
+                      setXmlDraft(toMusicXml(project));
+                      setXmlError('');
+                      setDialog('source');
+                    }}
+                  />
+                </div>
+              </div>}
+              {tab === 'workbench' && active === 'arrangement' && <details className="desk-versions">
+                <summary aria-label="编配版本与试听">版本</summary>
+                {active === 'arrangement' && arrangement?.arrangement && (
+                  <ArrangementVersionBar source={source} current={arrangement} previous={comparison}
+                    onEditLocks={() => openArrangement(true)}
+                    onVariant={() => {
+                      const options = arrangement.arrangement!.options;
+                      arrange({ ...options, variant: (options.variant ?? 0) + 1 });
+                    }}
+                    onSwitch={() => {
+                      if (!comparison) return;
+                      const { beat, rehearsal } = alignDeskPosition(comparison);
+                      stageFullScore(comparison);
+                      setComparison(arrangement);
+                      setArrangement(comparison);
+                      history.current.arrangement = { past: [], future: [] };
+                      setHistoryVersion(v => v + 1);
+                      setSelection(undefined);
+                      setStem(undefined);
+                      setPlaybackMode('score');
+                      if (!comparison.parts.some(p => p.id === selectedPartId)) setSelectedPartId(comparison.parts[0].id);
+                      if (!comparison.parts.some(p => p.id === visiblePart)) setVisiblePart('all');
+                      if (playingState.playing) void beginPlayback(beat, 'score', null, auditionProject(comparison, backgroundTimbre), rehearsal);
+                    }} />
+                )}
+              </details>}
+
               {tab === 'workbench' && (!arrangement || active === 'arrangement') && (
                 <button className="arrange-cta" onClick={() => openArrangement()}>
                   <Sparkle size={15} /><span>{arrangement ? '重新编配' : '生成阿卡贝拉'}</span>
@@ -2143,6 +2423,22 @@ export default function App({
             </button>
               </div>
             </details>}
+            {tab === 'workbench' && (
+              <EntryModeControls
+                tool={paperTool}
+                mode={entryMode}
+                rest={placeRest}
+                hasAnchor={Boolean(toolAnchor)}
+                canUndo={Boolean(history.current[active].past.length)}
+                canRedo={Boolean(history.current[active].future.length)}
+                entryToggle={entryToggle}
+                entryControls={entryControls}
+                onMode={changeEntryMode}
+                onInsert={(rest) => rest ? addNote(null) : addNote()}
+                onUndo={undo}
+                onRedo={redo}
+              />
+            )}
           </div>
         </div>
         {tab === 'practice' && (
@@ -2230,214 +2526,48 @@ export default function App({
           </div>
         )}
         <div className="score-desk-frame">
+        {activeSymbolTool && tab === 'workbench' && <div className="desk-symbol-status" role="status">
+          <span>{activeSymbolTool.label} · {symbolAnchor ? '点同一谱表的结束拍' : activeSymbolTool.id === 'lyrics' ? '点音符填词' : isSpanSymbol(activeSymbolTool) ? '点起始拍，再点结束拍' : '点击谱面放置'}</span>
+          <button onClick={cancelSymbolTool}>退出 <kbd>Esc</kbd></button>
+        </div>}
           {tab === 'workbench' && (
             <div id="desk-palettes" className={`desk-palettes${paletteOpen ? ' is-open' : ''}`} ref={palette}>
-              <aside className="note-palette editing-toolbar" aria-label="音符工具箱">
-                <div className="score-entry-tools">
-                  <div className="tool-group">
-                    <button
-                      className="icon-button"
-                      aria-label="撤销"
-                      title="撤销 (⌘ Z)"
-                      disabled={!history.current[active].past.length}
-                      onClick={undo}
-                    >
-                      <ArrowCounterClockwise size={18} />
-                    </button>
-                    <button
-                      className="icon-button"
-                      aria-label="重做"
-                      title="重做 (⌘ ⇧ Z)"
-                      disabled={!history.current[active].future.length}
-                      onClick={redo}
-                    >
-                      <ArrowClockwise size={18} />
-                    </button>
-                  </div>
-                  <span className="tool-divider" />
-                  <button
-                    type="button"
-                    ref={entryToggle}
-                    className="text-tool note-entry-toggle"
-                    aria-expanded={entryToolsOpen}
-                    aria-controls="score-note-entry-controls"
-                    title="音符输入（P 鼠标放音，N 逐步输入）"
-                    onClick={() => entryToolsOpen ? closeNoteEntry() : setEntryMode('ready')}
-                  >
-                    音符输入 <CaretDown size={13} aria-hidden="true" />
-                  </button>
-                </div>
-                <div
-                  ref={entryControls}
-                  id="score-note-entry-controls"
-                  className="score-note-entry-controls"
-                  role="group"
-                  aria-label="音符输入工具"
-                  hidden={!entryToolsOpen}
-                >
-                  <div className="tool-group">
-                    <button
-                      className={`icon-button ${placing ? 'active-tool' : ''}`}
-                      aria-label="鼠标放音"
-                      aria-keyshortcuts="P"
-                      title="鼠标放音 (P)：在谱表上点击放置当前时值的音符；⇧P 切换为放休止符；Esc 退出"
-                      aria-pressed={placing}
-                      onClick={() => setEntryMode(placing ? 'ready' : 'placing')}
-                    >
-                      <Cursor size={18} />
-                    </button>
-                    <button
-                      className={`icon-button ${stepEntry ? 'active-tool' : ''}`}
-                      aria-label="逐步输入音符"
-                      aria-keyshortcuts="N"
-                      title="逐步输入 (N)，再按 A–G"
-                      aria-pressed={stepEntry}
-                      onClick={() => setEntryMode(stepEntry ? 'ready' : 'step')}
-                    >
-                      <NotePencil size={19} />
-                    </button>
-                    {[4, 2, 1, 0.5, 0.25].map((value) => (
-                      <button
-                        key={value}
-                        className={`duration-button ${entryDuration === value ? 'active-tool' : ''}`}
-                        aria-label={`输入${durationOptions.find((option) => option.value === value)?.label}`}
-                        aria-pressed={entryDuration === value}
-                        title={durationOptions.find((option) => option.value === value)?.label}
-                        onClick={() => setEntryDuration(value)}
-                      >
-                        {durationGlyphs[value]}
-                      </button>
-                    ))}
-                    <button className="text-tool" onClick={() => addNote()} title="在播放光标位置添加音符">
-                      <Plus size={14} />
-                      音符
-                    </button>
-                    <button
-                      className="text-tool rest-tool"
-                      onClick={() => addNote(null)}
-                      title="在播放光标位置添加休止符 (R)"
-                    >
-                      休止
-                    </button>
-                  </div>
-                  <span className="tool-divider" />
-                  <div className="tool-group voice-tools" role="group" aria-label="记谱声部">
-                    {([1, 2, 3, 4] as const).map((voice) => (
-                      <button
-                        key={voice}
-                        className={`voice-button voice-${voice} ${entryVoice === voice ? 'active-tool' : ''}`}
-                        aria-pressed={entryVoice === voice}
-                        aria-label={`声部 ${voice}`}
-                        title={`声部 ${voice} (⌥${voice})：选中音符或范围时移入该声部；否则作为之后输入的声部`}
-                        onClick={() => applyVoice(voice)}
-                      >
-                        {voice}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                {(placing || stepEntry) && (
-                  <div className="palette-mode" role="status" aria-label={placing ? '鼠标放音' : '逐步输入'}>
-                    <span>{placing ? placeRest ? '点谱放休止符' : '点谱放音' : 'A–G 写入'}</span>
-                    <button onClick={() => closeNoteEntry(true)}>退出</button>
-                  </div>
-                )}
-              </aside>
-              <aside className="reading-palette" aria-label="阅谱与版本工具">
-                <div className="score-review-tools">
-                  {queue.length > 0 && <button
-                    className="text-tool next-review-issue"
-                    aria-label="下一处待校对"
-                    aria-keyshortcuts="]"
-                    title="定位到下一处音符或小节。按 ] 向后，按 [ 向前。"
-                    onClick={() => goToIssue(1)}
-                  >
-                    下一处 <span className="issue-count">{reviewPosition ? `${reviewPosition}/` : ''}{queue.length}</span>
-                  </button>}
-                  <span className="tool-divider" />
-                  <div className="tool-group zoom-tools">
-                    <button
-                      className="icon-button"
-                      aria-label="缩小谱面"
-                      disabled={zoom <= 75}
-                      onClick={() => setZoom((value) => value - 10)}
-                    >
-                      <Minus size={15} />
-                    </button>
-                    <button className="zoom-value" onClick={() => setZoom(100)} title="恢复缩放">
-                      {zoom}%
-                    </button>
-                    <button
-                      className="icon-button"
-                      aria-label="放大谱面"
-                      disabled={zoom >= 150}
-                      onClick={() => setZoom((value) => value + 10)}
-                    >
-                      <Plus size={15} />
-                    </button>
-                  </div>
-                  <ScoreTools
-                    showConfidence={showConfidence}
-                    onConfidenceChange={setShowConfidence}
-                    chordNavigation={project.chords.length ? {
-                      open: chordNavOpen,
-                      toggle: () => setChordNavOpen((value) => !value),
-                    } : undefined}
-                    onReview={() => openInspector('check')}
-                    onRecognitionDetails={project.source.kind === 'audio' && project.source.analysis
-                      ? () => setDialog('source-evidence')
-                      : undefined}
-                    source={hasSourcePages ? {
-                      open: sourceRegionOpen,
-                      toggle: () => setSourceRegionOpen((value) => !value),
-                      details: () => setDialog('source-evidence'),
-                    } : undefined}
-                    onRepair={() => {
-                      setRepairEntry('staff');
-                      setDialog('repair');
-                    }}
-                    notationSuggestion={readableHint ? {
-                      targetTempo: readableHint.targetTempo,
-                      open: () => {
-                        setRepairEntry('beat');
-                        setDialog('repair');
-                      },
-                    } : undefined}
-                    onEditXml={() => {
-                      setXmlDraft(toMusicXml(project));
-                      setXmlError('');
-                      setDialog('source');
-                    }}
-                  />
-                </div>
-                {active === 'arrangement' && arrangement?.arrangement && (
-                  <ArrangementVersionBar source={source} current={arrangement} previous={comparison}
-                    onEditLocks={() => openArrangement(true)}
-                    onVariant={() => {
-                      const options = arrangement.arrangement!.options;
-                      arrange({ ...options, variant: (options.variant ?? 0) + 1 });
-                    }}
-                    onSwitch={() => {
-                      if (!comparison) return;
-                      const { beat, rehearsal } = alignDeskPosition(comparison);
-                      stageFullScore(comparison);
-                      setComparison(arrangement);
-                      setArrangement(comparison);
-                      history.current.arrangement = { past: [], future: [] };
-                      setHistoryVersion(v => v + 1);
-                      setSelection(undefined);
-                      setStem(undefined);
-                      setPlaybackMode('score');
-                      if (!comparison.parts.some(p => p.id === selectedPartId)) setSelectedPartId(comparison.parts[0].id);
-                      if (!comparison.parts.some(p => p.id === visiblePart)) setVisiblePart('all');
-                      if (playingState.playing) void beginPlayback(beat, 'score', null, auditionProject(comparison, backgroundTimbre), rehearsal);
-                    }} />
-                )}
+              <ScoreEntryPalette
+                tool={paperTool}
+                mode={entryMode}
+                duration={entryDuration}
+                rest={placeRest}
+                voice={entryVoice}
+                symbolActive={Boolean(activeSymbolTool)}
+                onTool={choosePaperTool}
+                onDuration={chooseDuration}
+                onVoice={applyVoice}
+              />
+              <aside className="reading-palette" aria-label="符号工具箱">
+                <SymbolToolbox activeToolId={activeSymbolTool?.id ?? null} onChoose={chooseSymbolTool}/>
               </aside>
             </div>
           )}
           <div className={`score-split ${sourceRegionOpen && hasSourcePages && tab === 'workbench' ? 'with-source' : ''}`}>
-            <div className="score-scroll" data-testid="score-scroll" inert={workspaceSwitching}>
+            <div className="score-scroll" data-testid="score-scroll" inert={workspaceSwitching} {...paperPointer}
+              data-inspect-symbols={tab === 'workbench' && !activeSymbolTool && !placing && paperTool === 'select' ? 'true' : undefined}
+              onClickCapture={event => {
+                onPaperClick(event);
+                if (!event.currentTarget.dataset.inspectSymbols || !(event.target instanceof Element)) return;
+                const el = event.target.closest<SVGGElement>('[data-coro-symbol]');
+                const tool = lookupSymbol(el?.dataset.coroSymbol ?? '');
+                if (!tool || !el) return;
+                event.stopPropagation();
+                const at = { partId: el.dataset.symbolOwner!, beat: Number(el.dataset.symbolBeat), staffNumber: Number(el.dataset.symbolStaff) };
+                const mark = project.parts.find(p => p.id === at.partId)?.symbols?.find(m => m.staff === at.staffNumber && m.tool === tool.id && m.beat === at.beat);
+                if (mark) setInspectedSymbol({tool, at, text: mark.text});
+              }}
+              onContextMenu={event => {
+                if (tab === 'workbench' && (activeSymbolTool || paperTool !== 'select' || entryToolsOpen)) {
+                  event.preventDefault(); cancelSymbolTool(); closeNoteEntry();
+                }
+              }}
+              data-paper-tool={tab === 'workbench' ? paperTool : undefined}>
               <ScoreView
                 project={project}
                 visiblePartIds={
@@ -2457,12 +2587,24 @@ export default function App({
                 zoom={zoom}
                 showConfidence={showConfidence}
                 measureRange={printing ? undefined : visibleMeasures}
-                onSelect={selectNote}
+                onSelect={(next, beat, extend, spanClick) => {
+                  if (!activeSymbolTool || tab !== 'workbench') return selectNote(next, beat, extend, spanClick);
+                  const note = project.parts.find(p => p.id === next.partId)?.notes.find(n => n.id === next.noteId);
+                  if (note) placeDeskSymbol({ ...next, staffNumber: note.staff ?? 1, beat: note.start });
+                }}
                 readingMode={tab === 'practice'}
                 rangeKeys={tab === 'workbench' ? (spanKeys ?? rangeKeys) : undefined}
-                placement={tab === 'workbench' && placing && !workspaceSwitching ? { grid: Math.min(entryDuration, 1), onPlace: placeAt } : undefined}
+                placement={tab === 'workbench' && !workspaceSwitching
+                  ? activeSymbolTool
+                    ? { kind: 'symbol', grid: .25, onPlace: placeDeskSymbol }
+                    : placing
+                      ? { grid: Math.min(entryDuration, 1), onPlace: placeAt }
+                      : paperTool === 'barline'
+                        ? { grid: 1, kind: 'barline', onPlace: ({ beat }) => insertBarAfter(Math.round(beat / barLength)) }
+                        : undefined
+                  : undefined}
                 onRubberBand={
-                  tab === 'workbench'
+                  tab === 'workbench' && paperTool === 'select' && !activeSymbolTool
                     ? (hits) => {
                         const next = rangeFromHits(project, hits, visibleIds);
                         if (next) {
@@ -2472,7 +2614,7 @@ export default function App({
                       }
                     : undefined
                 }
-                onChordClick={tab === 'workbench' ? openChordInline : (beat) => seekBeat(beat)}
+                onChordClick={tab === 'workbench' ? paperTool === 'select' && !placing && !activeSymbolTool ? openChordInline : undefined : (beat) => seekBeat(beat)}
                 overlay={
                   chordInline && tab === 'workbench' ? (
                     <ChordInlineEditor
@@ -2639,6 +2781,28 @@ export default function App({
           </button>
         </div>
       )}
+      {inspectedSymbol && <Modal title={inspectedSymbol.text || inspectedSymbol.tool.label}
+        onClose={() => setInspectedSymbol(undefined)}>
+        <p>第 {measureOfBeat(project, inspectedSymbol.at.beat)} 小节 · 第 {+(inspectedSymbol.at.beat % barLength + 1).toFixed(2)} 拍</p>
+        <div className="modal-actions">
+          <button className="secondary-button" onClick={() => setInspectedSymbol(undefined)}>关闭</button>
+          {inspectedSymbol.tool.id === 'text' && <button className="secondary-button" onClick={() => {
+            setSymbolDialog({ ...inspectedSymbol, initial: inspectedSymbol.text ?? '' }); setInspectedSymbol(undefined);
+          }}>编辑文字</button>}
+          <button className="secondary-button" onClick={() => {
+            const { at, tool } = inspectedSymbol;
+            updateProject({ ...project, updatedAt: new Date().toISOString(), parts: project.parts.map(p => p.id !== at.partId ? p : {
+              ...p, symbols: p.symbols?.filter(m => !(m.tool === tool.id && m.staff === at.staffNumber && m.beat === at.beat)),
+            }) });
+            setInspectedSymbol(undefined);
+          }}>删除记号</button>
+        </div>
+      </Modal>}
+      {symbolDialog && <SymbolEntryDialog tool={symbolDialog.tool} initial={symbolDialog.initial}
+        onClose={() => setSymbolDialog(undefined)} onApply={(value, frets) => {
+          updateProject(placeStaffSymbol(project, symbolDialog.tool, symbolDialog.at, { text: value, ...(frets ? { frets } : {}) }));
+          setSymbolDialog(undefined);
+        }}/>}
       {dialog === 'audition-exit' && (
         <Modal title="保留试听改动？" onClose={() => { if (!savingAudition) setDialog(undefined); }}>
           <p className="modal-description">可把改动保存为工程库里的命名版本，再回到原工程。</p>
@@ -3046,8 +3210,10 @@ function HelpDialog({ engineReady, onClose }: { engineReady?: boolean; onClose: 
               ['⌥ ↑ / ↓ · ⇧ ↑ / ↓', '半音 / 八度'],
               ['A–G', '改为该音名（按调号，取最近八度）；逐步模式下为追加'],
               ['= · - · 0', '升号 / 降号 / 还原号'],
-              ['1–7', '全 / 二分 / 四分 / 八分 / 16 / 32 / 64 分（选中时直接改时值）'],
-              ['⇧ 1–7', '同等时值的休止符'],
+              ['1–7', '全 / 二分 / 四分 / 八分 / 16 / 32 / 64 分。未选音符时选放置工具，选中时改时值'],
+              ['⇧ 1–7', '同等时值的休止符。逐步输入时直接追加'],
+              ['B', '无选中音符时，启用小节线工具。在已显示的小节边界插入空小节'],
+              ['S', '圆滑线工具。点选首音与末音'],
               ['.  ·  T', '附点 / 三连音（再按取消）'],
               ['R', '音符 ↔ 休止符'],
               ['L', '为选中音符输入歌词：空格 / Tab 下一音，- 连字符，⇧Tab 上一音'],

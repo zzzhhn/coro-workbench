@@ -1,3 +1,6 @@
+import { guitarStringAtY, openGuitarStrings } from '../lib/guitarTab';
+import { signatureAt, lookupSymbol } from '../lib/staffSymbols';
+import { engraveStaffSymbols } from '../lib/engraveStaffSymbols';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import abcjs from 'abcjs';
 import type { TuneObject } from 'abcjs';
@@ -44,6 +47,7 @@ interface Props {
   /** Click-to-place entry: when set, clicks on empty staff space place a note there. */
   placement?: {
     grid: number;
+    kind?: 'barline' | 'symbol';
     onPlace: (target: { partId: string; staffNumber: number; clef: Clef; midi: number; beat: number }) => void;
   };
 }
@@ -53,6 +57,7 @@ export interface StaffHit {
   staffNumber: number;
   clef: Clef;
   step: number;
+  tabString?: number;
   midi: number;
   beat: number;
   /** Ghost marker position in surface pixels. */
@@ -258,7 +263,7 @@ export default function ScoreView({
   useLayoutEffect(() => {
     // A preview uses coordinates from one engraving and one placement grid.
     setGhost(undefined);
-  }, [project.id, abcResult, staffWidth, placement?.grid]);
+  }, [project.id, abcResult, staffWidth, placement?.grid, placement?.kind]);
 
   useLayoutEffect(() => {
     const notation = container.current;
@@ -308,6 +313,7 @@ export default function ScoreView({
       // abcjs places multi-voice staff names above their staff; recentre on the staff itself.
       alignEngravingStaffNames(systems);
       alignEngravingArpeggios(systems, tune.current, abcResult);
+      engraveStaffSymbols(systems, tune.current, abcResult, project, measureRange);
       const boxes = fitEngravingSystems(systems);
       setEngravedWidth(Math.ceil(Math.max(0, ...boxes.map((box) => box.width))));
       // Mark systems that start because of a forced line or page break.
@@ -582,24 +588,50 @@ export default function ScoreView({
       for (const staff of svg.querySelectorAll<SVGGElement>('.abcjs-staff')) {
         const voice = Number(/abcjs-v(\d+)/.exec(staff.getAttribute('class') ?? '')?.[1]);
         const owner = voiceOwner[voice];
-        const lines = [...staff.querySelectorAll('path')].map((line) => line.getBoundingClientRect());
+        const lines = [...staff.querySelectorAll('path:not([data-tab-sixth])')].map((line) => line.getBoundingClientRect());
         if (!owner || lines.length < 2) continue;
+        const sixthString = [...staff.querySelectorAll('[data-tab-sixth]')]
+          .map(line => line.getBoundingClientRect()).find(box => clientX >= box.left && clientX <= box.right);
         const top = lines[0].top + lines[0].height / 2;
-        const bottom = lines.at(-1)!.top + lines.at(-1)!.height / 2;
+        const base = sixthString ?? lines.at(-1)!;
+        const bottom = base.top + base.height / 2;
         const left = Math.min(...lines.map((line) => line.left));
         const right = Math.max(...lines.map((line) => line.right));
         const reach = ((bottom - top) / 8) * 7; // up to three ledger lines
-        if (clientX < left || clientX > right || clientY < top - reach || clientY > bottom + reach) continue;
+        const horizontalMargin = placement.kind === 'barline' ? 5 : 0;
+        if (clientX < left - horizontalMargin || clientX > right + horizontalMargin ||
+            clientY < top - reach || clientY > bottom + reach) continue;
         const distance = clientY < top ? top - clientY : clientY > bottom ? clientY - bottom : 0;
         if (!best || distance < best.distance) best = { distance, svg, index, top, bottom, owner };
       }
     });
-    if (!best || best.owner.clef === 'percussion') return undefined;
+    if (!best) return undefined;
     const bar = beatsPerBar(project);
-    const firstBar = (abcResult.systemMeasures?.[best.index] ?? (firstMeasure ?? 1) + best.index * (mobile ? 2 : 4)) - 1;
+    const hitSvg = best.svg;
+    const scoreSystem = playbackNotation.current?.systems.find(system => system.svg === hitSvg);
+    const firstBar = (scoreSystem?.firstBar ?? abcResult.systemMeasures?.[best.index] ??
+      (firstMeasure ?? 1) + best.index * (mobile ? 2 : 4)) - 1;
+    if (placement.kind === 'barline') {
+      // A fixed meter supports an insertion on the printed boundary. Rhythmic snapping
+      // inside a measure would silently insert a full measure at a different time.
+      let closest: { measure: number; x: number; distance: number } | undefined;
+      for (const stroke of best.svg.querySelectorAll<SVGPathElement>('.abcjs-bar path[data-name="bar"]')) {
+        const group = stroke.closest('.abcjs-bar');
+        const index = Number(/\babcjs-m(\d+)\b/.exec(group?.getAttribute('class') ?? '')?.[1]);
+        if (!Number.isFinite(index)) continue;
+        const bounds = stroke.getBoundingClientRect();
+        const x = bounds.left + bounds.width / 2;
+        const distance = Math.abs(clientX - x);
+        if (bounds.height < 5 || distance > 5 || clientY < bounds.top - 3 || clientY > bounds.bottom + 3) continue;
+        if (!closest || distance < closest.distance) closest = { measure: firstBar + index + 1, x, distance };
+      }
+      if (!closest || closest.measure > project.measures) return undefined;
+      return { ...best.owner, step: 0, midi: 60, beat: closest.measure * bar,
+        x: closest.x - surface.left, y: (best.top + best.bottom) / 2 - surface.top };
+    }
     const anchors: BeatAnchor[] = [];
     for (const node of best.svg.querySelectorAll<SVGElement>('[data-note-id]')) {
-      const head = node.querySelector('.abcjs-notehead, .abcjs-rest') ?? node;
+      const head = node.querySelector('[data-tab-fret]') ?? node.querySelector('.abcjs-notehead, .abcjs-rest') ?? node;
       const r = head.getBoundingClientRect();
       if (r.width) anchors.push({ x: r.left + r.width / 2, beat: Number(node.dataset.start) });
     }
@@ -609,19 +641,31 @@ export default function ScoreView({
       if (Number.isFinite(m) && r.height) anchors.push({ x: r.left + r.width / 2, beat: (firstBar + m + 1) * bar });
     }
     // System start: after the clef / key / time signature (abcjs "staff-extra"), at the first bar's start.
-    const extras = [...best.svg.querySelectorAll<SVGElement>('.abcjs-staff-extra')].map((item) => item.getBoundingClientRect().right);
-    if (extras.length) anchors.push({ x: Math.max(...extras) + 4, beat: firstBar * bar });
+    const extras = [...best.svg.querySelectorAll<SVGElement>('.abcjs-staff-extra')]
+      .filter(item => !/\babcjs-m[1-9]\d*\b/.test(item.getAttribute('class') ?? ''))
+      .map(item => item.getBoundingClientRect().right);
+    const initialStaff = best.svg.querySelector('.abcjs-staff')?.getBoundingClientRect();
+    if (extras.length || initialStaff)
+      anchors.push({ x: extras.length ? Math.max(...extras) + 4 : initialStaff!.left + 12, beat: firstBar * bar });
     const beat = beatAtX(anchors, clientX, placement.grid);
     if (beat === undefined) return undefined;
-    const step = stepAtY(clientY, best.top, best.bottom);
-    const half = (best.bottom - best.top) / 8;
+    const owner = best.owner;
+    const ownerPart = project.parts.find(p => p.id === owner.partId);
+    const staffMark = ownerPart && signatureAt(ownerPart, best.owner.staffNumber, beat, 'clefs');
+    const keyMark = ownerPart && signatureAt(ownerPart, best.owner.staffNumber, beat, 'key-signatures');
+    const key = keyMark ? lookupSymbol(keyMark.tool)!.notation : project.key;
+    const clef = staffMark ? lookupSymbol(staffMark.tool)!.notation : best.owner.clef;
+    if (clef === 'percussion' && !placement.kind) return undefined;
+    const tabString = clef === 'tab' ? guitarStringAtY(clientY, best.top, best.bottom) : undefined;
+    const step = tabString ?? stepAtY(clientY, best.top, best.bottom);
     return {
       ...best.owner,
       step,
-      midi: pitchAtStep(best.owner.clef, step, project.key),
+      tabString,
+      midi: tabString === undefined ? pitchAtStep(clef as Clef | 'tenor', step, key) : openGuitarStrings[tabString],
       beat,
       x: clientX - surface.left,
-      y: best.top + step * half - surface.top,
+      y: best.top + step * (best.bottom - best.top) / (tabString === undefined ? 8 : 5) - surface.top,
     };
   };
 
@@ -693,6 +737,7 @@ export default function ScoreView({
       const systems = [...container.current.querySelectorAll<SVGSVGElement>('svg')];
       alignEngravingStaffNames(systems);
       alignEngravingArpeggios(systems, engravedTune, abcResult);
+      engraveStaffSymbols(systems, engravedTune, abcResult, project, measureRange);
       // Keep the cursor out of the ink bounds used to fit the SVGs.
       playback.line.remove();
       const boxes = fitEngravingSystems(systems);
@@ -860,10 +905,11 @@ export default function ScoreView({
             style={{ left: ghost.x, top: ghost.y }}
             aria-hidden="true"
           >
-            <i />
+            <i className={placement.kind ? 'symbol-placement-marker' : undefined} />
             <span>
-              {pitchName(ghost.midi)} · 第 {Math.floor(ghost.beat / beatsPerBar(project)) + 1} 小节第{' '}
-              {+((ghost.beat % beatsPerBar(project)) + 1).toFixed(2)} 拍
+              {placement.kind === 'barline'
+                ? `在第 ${Math.round(ghost.beat / beatsPerBar(project))} 小节后插入空小节`
+                : `${placement.kind === 'symbol' ? '' : ghost.tabString === undefined ? `${pitchName(ghost.midi)} · ` : `${ghost.tabString + 1} 弦 0 品 · `}第 ${Math.floor(ghost.beat / beatsPerBar(project)) + 1} 小节第 ${+((ghost.beat % beatsPerBar(project)) + 1).toFixed(2)} 拍`}
             </span>
           </div>
         )}
