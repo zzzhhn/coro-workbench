@@ -70,7 +70,7 @@ function spansOf(source: ScoreProject, lead: ScorePart): Span[] {
 }
 
 // A written staff/voice is stronger evidence than the top note of a mixed keyboard part.
-function backingLines(source: ScoreProject, lead: ScorePart) {
+export function backingLines(source: ScoreProject, lead: ScorePart) {
   const bar = beatsPerBar(source);
   return source.parts
     .filter((p) => p.id !== lead.id && !['percussion', 'bass'].includes(p.role))
@@ -93,6 +93,7 @@ function backingLines(source: ScoreProject, lead: ScorePart) {
         }
         return {
           source: p.name,
+          partId: p.id,
           clarity: attacks.size / notes.length,
           notes: [...attacks.values()].sort((a, b) => a.start - b.start),
         };

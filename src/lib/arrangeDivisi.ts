@@ -1,0 +1,217 @@
+import { inspectArrangement } from './arrange';
+import { parseChord } from './chordSymbols';
+import { beatsPerBar } from './music';
+import type { NoteEvent, ScorePart, ScoreProject } from './types';
+import { MIN_BREATH_SECONDS, planVocalBreaths } from './vocalBreathing';
+
+export type DivisiVoice = 'S' | 'A' | 'T' | 'B';
+
+const EPS = 1e-6;
+const VOICES: Record<DivisiVoice, { name: string; range: [number, number]; center: number }> = {
+  S: { name: 'Soprano II', range: [60, 76], center: 67 },
+  A: { name: 'Alto II', range: [55, 69], center: 61 },
+  T: { name: 'Tenor II', range: [48, 64], center: 55 },
+  B: { name: 'Bass II', range: [43, 58], center: 51 },
+};
+const PRIMARY = ['voice-s', 'voice-a', 'voice-t', 'voice-b'];
+// Keeping Bass II above the existing bass retains the written harmonic inversion.
+const ORDER = ['voice-s', 'voice-s2', 'voice-a', 'voice-a2', 'voice-t', 'voice-t2', 'voice-b2', 'voice-b'];
+const pc = (pitch: number) => pitch % 12;
+type Span = { start: number; end: number };
+type Sound = Span & { pitch: number };
+type Slot = Span & { pitchClasses: number[] };
+type Window = Span & { emphasis: number; slots: Slot[] };
+type Candidate = Sound & { quality: number };
+
+function sounds(part?: ScorePart): Sound[] {
+  return (part?.notes ?? [])
+    .flatMap(({ midi, velocity, start, duration }) =>
+      midi === null || velocity <= 0 ? [] : [{ pitch: midi, start, end: start + duration }],
+    )
+    .sort((a, b) => a.start - b.start);
+}
+
+function within(notes: Sound[], { start, end }: Span): Sound[] {
+  return notes.filter((note) => note.start < end - EPS && note.end > start + EPS);
+}
+
+function coverage(notes: Sound[], { start, end }: Span): number {
+  let reached = start;
+  let used = 0;
+  for (const note of notes) {
+    const next = Math.min(end, note.end);
+    used += Math.max(0, next - Math.max(reached, note.start));
+    reached = Math.max(reached, next);
+  }
+  return used;
+}
+
+function phraseWindows(project: ScoreProject, bar: number): Window[] {
+  const windowBars = Math.max(1, Math.min(4, Math.round((5 * project.tempo) / (60 * bar))));
+  const sections = project.arrangement?.plan?.sections ?? project.source.arrangementSections ?? [];
+  const chordSpans = [...project.chords].sort((a, b) => a.start - b.start).flatMap((chord, i, sorted) => {
+    const parsed = parseChord(chord.symbol);
+    if (parsed?.noChord) return [];
+    const pitches = chord.pitches.length ? chord.pitches : parsed?.pitches ?? [];
+    const pitchClasses = [...new Set(pitches.map(pc))];
+    return pitchClasses.length < 2 ? [] : [{
+      start: chord.start,
+      end: Math.min(chord.start + chord.duration, sorted[i + 1]?.start ?? Infinity),
+      pitchClasses,
+    }];
+  });
+  const grid = Math.min(0.25, bar / 4);
+  const windows: Window[] = [];
+  for (let first = 0; first < project.measures;) {
+    const section = sections.find(({ startBar, bars }) => first >= startBar - 1 && first < startBar - 1 + bars);
+    const nextSection = sections.reduce((next, { startBar }) => startBar - 1 > first ? Math.min(next, startBar - 1) : next, project.measures);
+    const last = Math.min(project.measures, first + windowBars, nextSection);
+    const start = first * bar;
+    const end = last * bar;
+    const emphasis = !section ? 0 : (section.energy - 3) * 0.8 + Number(section.kind === 'chorus') * 1.5 - Number(section.texture === 'sparse');
+    const slots = chordSpans.flatMap((chord) => {
+      if (chord.end <= start + EPS || chord.start >= end - EPS) return [];
+      // Keep entrances and releases on a readable grid inside the evidenced chord.
+      const from = Math.ceil((Math.max(start, chord.start) - EPS) / grid) * grid;
+      const to = Math.floor((Math.min(end, chord.end) + EPS) / grid) * grid;
+      return to > from + EPS ? [{ start: from, end: to, pitchClasses: chord.pitchClasses }] : [];
+    });
+    if (slots.length) windows.push({ start, end, emphasis, slots });
+    first = last;
+  }
+  return windows;
+}
+
+function writePart(
+  project: ScoreProject, voice: DivisiVoice, parts: Map<string, ScorePart>, windows: Window[], bar: number,
+): ScorePart | undefined {
+  const primaryId = `voice-${voice.toLowerCase()}`;
+  const primary = parts.get(primaryId);
+  if (!primary) return undefined;
+  const id = `${primaryId}2`;
+  const place = ORDER.indexOf(id);
+  const { name, range, center } = VOICES[voice];
+  const splits = ORDER.map((partId) => sounds(parts.get(partId)));
+  const lead = sounds(project.parts.find((part) => part.id === 'solo' && part.role === 'lead'));
+  const parent = sounds(primary);
+  const minimum = Math.max(Math.min(0.75, bar / 2), project.tempo * 0.38 / 60);
+  const step = Math.min(0.25, bar / 4);
+  const breath = Math.ceil((project.tempo * MIN_BREATH_SECONDS / 60 - EPS) / step) * step;
+
+  function fit(span: Slot, previous?: Candidate): Candidate | undefined {
+    const duration = span.end - span.start;
+    if (duration < minimum - EPS) return undefined;
+    const primaryHere = within(parent, span);
+    if (coverage(primaryHere, span) < duration * 0.4 - EPS) return undefined;
+    const upper = splits.slice(0, place).flatMap((notes) => within(notes, span));
+    const lower = splits.slice(place + 1).flatMap((notes) => within(notes, span));
+    const choir = [...upper, ...lower];
+    const melody = within(lead, span);
+    // Keep the whole sustained note in order, including attacks underneath it.
+    const low = Math.max(range[0], ...lower.map(({ pitch }) => pitch + 2));
+    const high = Math.min(range[1], ...upper.map(({ pitch }) => pitch - 2));
+    const room = 1 - coverage(melody, span) / duration;
+    let best: Candidate | undefined;
+    for (let pitch = low; pitch <= high; pitch++) {
+      const tone = pc(pitch);
+      if (!span.pitchClasses.includes(tone) || primaryHere.some((note) => pc(note.pitch) === tone)) continue;
+      if (melody.some((note) => Math.abs(note.pitch - pitch) <= 1)) continue;
+      const motion = previous ? Math.abs(pitch - previous.pitch) : 0;
+      if (previous && span.start - previous.end < breath - EPS && motion > 7) continue;
+      const duplicate = choir.some((note) => pc(note.pitch) === tone);
+      const quality = 3 + room * 1.3 - Math.abs(pitch - center) * 0.18 - motion * 0.25 - Number(duplicate) * 0.9;
+      if (!best || quality > best.quality) best = { start: span.start, end: span.end, pitch, quality };
+    }
+    return best;
+  }
+
+  const phrases = windows.flatMap((window) => {
+    const notes: Candidate[] = [];
+    for (const slot of window.slots) {
+      const full = fit(slot, notes.at(-1));
+      if (full) {
+        notes.push(full);
+        continue;
+      }
+      const middle = Math.round((slot.start + slot.end) / (2 * step)) * step;
+      const left = fit({ ...slot, end: middle }, notes.at(-1));
+      if (left) notes.push(left);
+      const right = fit({ ...slot, start: middle }, notes.at(-1));
+      if (right) notes.push(right);
+    }
+    const length = notes.reduce((sum, note) => sum + note.end - note.start, 0);
+    if (length < minimum - EPS) return [];
+    const quality = notes.reduce((sum, note) => sum + note.quality * (note.end - note.start), 0) / length;
+    return [{ window, notes, rank: window.emphasis + quality + 2.5 * length / (window.end - window.start) }];
+  });
+
+  // Pick short, separated entries. Favor well-supported, fuller sections and clear Solo space.
+  const selected: typeof phrases = [];
+  const limit = Math.max(1, Math.ceil(windows.length / 4));
+  for (const phrase of phrases.sort((a, b) => b.rank - a.rank || a.window.start - b.window.start)) {
+    if (selected.length >= limit) break;
+    const spaced = selected.every(({ window }) => phrase.window.start - window.end >= bar - EPS || window.start - phrase.window.end >= bar - EPS);
+    if (spaced) selected.push(phrase);
+  }
+  if (!selected.length) return undefined;
+
+  const line: NoteEvent[] = [];
+  for (const { window, notes } of selected.sort((a, b) => a.window.start - b.window.start)) {
+    for (const { start, end, pitch } of notes) {
+      const previous = line.at(-1);
+      const gap = previous ? start - previous.start - previous.duration : Infinity;
+      if (previous?.midi === pitch && Math.abs(gap) < EPS) {
+        previous.duration = end - previous.start;
+        continue;
+      }
+      line.push({
+        id: `${id}-${line.length + 1}`, midi: pitch, start, duration: end - start, origin: 'arranged',
+        velocity: window.emphasis >= 1 ? 0.5 : 0.42,
+        ...(gap >= breath - EPS ? { lyric: 'oo' } : {}),
+      });
+    }
+  }
+  let breathId = 0;
+  const notes = planVocalBreaths(line, project.tempo, bar, 7, () => `${id}-breath-${++breathId}`, 0.38).notes;
+  const { instrument, clef, program, color, pan, volume } = primary;
+  return { id, name, shortName: `${voice}2`, role: primary.role, instrument, clef, program, color, pan, range,
+    volume: volume * 0.8, notes, muted: false, solo: false };
+}
+
+/** Layer selected splits on an existing Solo + SATB without altering its written parts. */
+export function arrangeDivisi(project: ScoreProject, divisions: readonly DivisiVoice[]): ScoreProject {
+  if (!divisions.length || !PRIMARY.every((id) => project.parts.some((part) => part.id === id))) return project;
+  const bar = beatsPerBar(project);
+  const windows = phraseWindows(project, bar);
+  const parts = new Map(project.parts.map((part) => [part.id, part]));
+  const added = new Map<string, ScorePart>();
+  for (const voice of ['S', 'A', 'T', 'B'] as const) {
+    if (!divisions.includes(voice) || parts.has(`voice-${voice.toLowerCase()}2`)) continue;
+    const split = writePart(project, voice, parts, windows, bar);
+    if (!split) continue;
+    parts.set(split.id, split);
+    added.set(split.id, split);
+  }
+  if (!added.size) return project;
+  const next: ScoreProject = {
+    ...project,
+    parts: project.parts.flatMap((part) => {
+      if (part.id === 'voice-b' && added.has('voice-b2'))
+        return [added.get('voice-b2')!, part];
+      const split = added.get(`${part.id}2`);
+      return split ? [part, split] : [part];
+    }),
+  };
+  if (project.arrangement) {
+    const report = project.arrangement.report;
+    const inspection = inspectArrangement({ ...next, parts: [...added.values()] });
+    next.arrangement = { ...project.arrangement, report: {
+      ...report,
+      warnings: [...new Set([...report.warnings, ...inspection.warnings])],
+      changes: [...report.changes, `分部：${[...added.values()].map(({ shortName }) => shortName).join('、')} 在有和弦依据的段落加入。`],
+      ranges: [...report.ranges, ...inspection.ranges],
+      breathing: [...(report.breathing ?? []), ...(inspection.breathing ?? [])],
+    } };
+  }
+  return next;
+}

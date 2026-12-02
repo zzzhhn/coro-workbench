@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { generateArrangementVersion } from '../src/lib/arrangementVersions';
 import { createBlankProject, createDemoProject } from '../src/lib/demo';
 import { toAbc, toMusicXml, fromMusicXml, validateProject } from '../src/lib/music';
-import { deleteMeasures, insertMeasures } from '../src/lib/measures';
+import { changeMeter, deleteMeasures, insertMeasures } from '../src/lib/measures';
 import { projectFromOmr } from '../src/lib/import';
 import { omrMeasureOf, regionFor, scoreMeasureOf } from '../src/lib/sourceMap';
 import { reviewIssues } from '../src/lib/noteInput';
@@ -246,4 +246,19 @@ describe('measure edits keep the source-image review aligned', () => {
       .map((issue) => issue.measure);
     expect(underfull).toEqual([1, 10, 11, 19]);
   });
+});
+
+it('re-bars a compact arrangement without moving notes or leaving locks outside the score', () => {
+  const source = score();
+  const opts: ArrangementOptions = { preset: 'satb', style: 'pop', difficulty: 'easy', transpose: 0, percussion: false };
+  const original = generateArrangementVersion(source, opts).project;
+  original.arrangement!.measureMap = [1, 2, 7];
+  original.arrangement!.locks = [{ first: 3, last: 3 }];
+  const changed = changeMeter(original, [12, 8]);
+  expect(changed.measures).toBe(2);
+  expect(changed.parts).toEqual(original.parts);
+  expect(changed.arrangement!.locks).toEqual([{ first: 2, last: 2 }]);
+  expect(changed.arrangement!.measureMap).toEqual([]);
+  expect(original.arrangement!.measureMap).toEqual([1, 2, 7]);
+  expect(validateProject(changed)).toEqual([]);
 });

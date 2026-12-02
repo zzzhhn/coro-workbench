@@ -2,6 +2,8 @@ import { arrangementMethods } from './arrangementEngines';
 import { arrangeGroove } from './arrangeGroove';
 import { arrangeJazzBallad } from './arrangeJazzBallad';
 import { arrangeLyrical } from './arrangeLyrical';
+import { arrangeDivisi } from './arrangeDivisi';
+import { vocalPercussionPart } from './arrangeVocalPercussion';
 import type {
   ArrangementOptions,
   ArrangementReport,
@@ -22,6 +24,7 @@ import {
 import { MIN_BREATH_SECONDS, planVocalBreaths, vocalPhrases } from './vocalBreathing';
 import { arrangeV2 as arrangeSoloSatb } from './arrangeV2';
 import { arrangeSourceChant } from './arrangeSourceChant';
+import { compactSourceInterludes, type InterludeContext } from './arrangeSourceInterludes';
 import { harmonyNoteDuration, minimumHarmonySeconds, planHarmonySlots } from './harmonyRhythm';
 
 const EPSILON = 0.00001;
@@ -449,17 +452,23 @@ function mergeSustains(notes: NoteEvent[]): NoteEvent[] {
   return result;
 }
 
-export function arrangeForVoices(source: ScoreProject, options: ArrangementOptions): ScoreProject {
+export function arrangeForVoices(source: ScoreProject, options: ArrangementOptions, interludeContext?: InterludeContext): ScoreProject {
   if (options.engine !== undefined && !Object.hasOwn(arrangementMethods, options.engine))
     throw new Error('此工作台未安装该编配方法，请选择可用的方法。');
   const errors = validateProject(source);
   if (errors.length) throw new Error(errors.join('\n'));
   if (options.preset === 'solo-satb') {
-    if (options.engine === 'source-chant' || options.engine === 'open-chant') return arrangeSourceChant(source, options);
-    if (options.engine === 'jazz-ballad') return arrangeJazzBallad(source, options);
-    if (options.engine === 'groove') return arrangeGroove(source, options);
-    if (options.engine === 'lyrical') return arrangeLyrical(source, options);
-    return arrangeSoloSatb(source, options);
+    const engines = { 'source-chant': arrangeSourceChant, 'open-chant': arrangeSourceChant,
+      'jazz-ballad': arrangeJazzBallad, groove: arrangeGroove, lyrical: arrangeLyrical, v2: arrangeSoloSatb };
+    const base = engines[options.engine ?? 'v2'](source, options);
+    const project = arrangeDivisi(base, options.divisi ?? []);
+    if (options.vpSourceId) {
+      const vp = vocalPercussionPart(source, project, options.vpSourceId, options.difficulty);
+      project.parts.push(vp);
+      project.arrangement!.options.percussion = true;
+      project.arrangement!.report.changes.push('VP 从所选鼓谱保留底鼓、反拍和镲片重音，同时出现的鼓件简化为一个可发出的音节。');
+    }
+    return compactSourceInterludes(source, project, interludeContext);
   }
   if (
     !(options.preset in ENSEMBLES) ||

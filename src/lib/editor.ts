@@ -1,6 +1,7 @@
 import type { NoteEvent, ScorePart, ScoreProject } from './types';
 import { beatsPerBar, transposeChordSymbol, transposeKey } from './music';
 import { shiftLayout } from './layout';
+import { insertFormBars } from './arrangementForm';
 
 export interface Selection {
   partId: string;
@@ -144,6 +145,7 @@ export function duplicateMeasure(project: ScoreProject, measure: number): ScoreP
     }
   }
   next.chords = chords.sort((a, b) => a.start - b.start);
+  insertFormBars(next, measure + 1, 1, measure);
   next.measures++;
   checkLength(next);
   if (next.originalAudio)

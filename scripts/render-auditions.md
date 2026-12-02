@@ -4,9 +4,11 @@
 node scripts/render-auditions.mjs /absolute/path/to/arrangement-directory
 ```
 
-The directory must contain a validated `ScoreProject` named `arrangement.json`, with a lead part and four SATB parts, all using the official `choir_aahs` bank. Other soundbanks and percussion are rejected so cache fingerprints cover every used asset. SATB is selected by `voice-s`, `voice-a`, `voice-t`, `voice-b` IDs or matching short names; the lead is selected by `solo` ID or lead role. Outputs are `mix.m4a`, `solo.m4a`, `s.m4a`, `a.m4a`, `t.m4a`, `b.m4a`, and `audio.json`.
+The directory must contain a validated `ScoreProject` named `arrangement.json`, with a lead and four SATB parts using the official `choir_aahs` bank. The renderer writes a full mix, one M4A per singer, and `audio.json`. Primary stems are named `solo`, `s`, `a`, `t`, and `b`. A split singer adds `s2`, `a2`, `t2`, or `b2`. A source-derived `voice-vp` part uses Coro's local vocal percussion synthesizer and adds `vp.m4a`. The soundbank and percussion implementation are fingerprinted for cache verification.
 
 ## Runtime assumptions
+
+`--source-kit DIRECTORY` reads the original instrument score from `score.json` in that directory and renders fresh `mix.m4a` and `drums.m4a` files. The isolated stem includes every unpitched percussion part on the original timeline. This mode records the soundbanks actually used and skips the choir cache. Use a new output directory per comparison.
 
 Use the repository's supported Node version and installed dependencies, including `@playwright/test`. `ffmpeg` and `ffprobe` must be on `PATH`. A system Chrome installation is selected through Playwright's `chrome` channel; `AUDITION_BROWSER_EXECUTABLE` may specify another compatible installed Chromium executable. The script never downloads a browser.
 

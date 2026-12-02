@@ -2,7 +2,8 @@ import { metronomeGrid } from '../src/lib/audio';
 import type { ScoreProject } from '../src/lib/types';
 
 export const reviewParts = {
-  mix: '合唱混音', solo: 'Solo', s: 'S 女高', a: 'A 女低', t: 'T 男高', b: 'B 男低',
+  mix: '合唱混音', solo: 'Solo', s: 'S 女高', s2: 'S2 女高二部', a: 'A 女低', a2: 'A2 女低二部',
+  t: 'T 男高', t2: 'T2 男高二部', b: 'B 男低', b2: 'B2 男低二部', vp: 'VP 人声打击', drums: '原谱鼓组',
 };
 export type ReviewPart = keyof typeof reviewParts;
 export type CommentField = 'favorite' | 'problem';

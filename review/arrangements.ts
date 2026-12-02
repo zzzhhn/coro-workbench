@@ -10,7 +10,7 @@ import type { CommentField, Rating, Readiness, ReviewPart, ReviewPosition } from
 import './arrangements.css';
 
 interface Version { label: string; dir: string; identity?: string; segments?: TimelineSegment[] }
-interface Song { id: string; title: string; feature?: string; issue?: string; versions: Version[] }
+interface Song { id: string; title: string; kind?: 'drum-source'; feature?: string; issue?: string; versions: Version[] }
 interface Manifest { roundId: string; songs: Song[]; related?: { label: string; manifest: string } }
 interface AudioPosition { time: number; playing: boolean }
 const app = document.querySelector<HTMLDivElement>('#review-app')!;
@@ -47,6 +47,7 @@ const commentFields = { favorite: '最喜欢的地方', problem: '最需要改�
 const esc = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id)! as T;
 const song = () => manifest.songs[songIndex];
+const scoreFile = () => song().kind === 'drum-source' ? 'score.json' : 'arrangement.json';
 const choices = (s = song()) => reviewChoices(manifest.roundId, s.id, s.versions, reviewer);
 const choice = () => choices()[versionIndex];
 const version = () => choice().version;
@@ -311,7 +312,7 @@ async function switchAudio(position: AudioPosition) {
   audio.load();
 }
 async function readProject(candidate: Version) {
-  const url = asset('arrangement.json', candidate);
+  const url = asset(scoreFile(), candidate);
   const cached = projects.get(url);
   if (cached) return cached;
   const response = await fetch(url);
@@ -340,10 +341,16 @@ async function loadVersion(position: AudioPosition, previous?: { project: ScoreP
   try {
     const selectedVersion = versionIndex;
     const candidates = choices().map(c => c.version);
-    const cached = candidates.map(candidate => projects.get(asset('arrangement.json', candidate)));
+    const cached = candidates.map(candidate => projects.get(asset(scoreFile(), candidate)));
     const loaded = cached.every(item => item !== undefined) ? cached : await Promise.all(candidates.map(readProject));
     if (token !== generation) return;
     project = loaded[selectedVersion];
+    const selector = element<HTMLSelectElement>('part');
+    const available: ReviewPart[] = song().kind === 'drum-source' ? ['mix','drums'] : (Object.keys(reviewParts) as ReviewPart[]).filter(voice =>
+      voice === 'mix' || project!.parts.some(p => partMatches(p, voice)));
+    selector.replaceChildren(...available.map(voice => new Option(song().kind === 'drum-source' && voice === 'mix' ? '原谱总混音' : reviewParts[voice], voice)));
+    if (!available.includes(part)) part = 'mix';
+    selector.value = part;
     if (anchor) {
       const time = positionTime(anchor, project);
       if (time === undefined) element('position-error').textContent = '此定位超出当前乐谱的范围。';
@@ -526,12 +533,19 @@ function renderScore() {
   updateCursor(true);
 }
 function partMatches(scorePart: ScorePart, voice: Exclude<ReviewPart, 'mix'>): boolean {
+  if (voice === 'drums') return song().kind === 'drum-source' && scorePart.role === 'percussion';
+  const split = /^voice-([satb]2)$/.exec(scorePart.id);
+  if (split) return split[1] === voice;
+  if (voice.endsWith('2')) return false;
+  if (voice === 'vp') return scorePart.role === 'percussion' && song().kind !== 'drum-source';
   const label = `${scorePart.id} ${scorePart.shortName} ${scorePart.name}`.toLowerCase();
   if (voice === 'solo') return scorePart.role === 'lead' || /\bsolo\b/.test(label);
-  return new RegExp(`(^|[^a-z])${voice}([^a-z]|$)`).test(label) || { s: /soprano|女高/, a: /alto|女低/, t: /tenor|男高/, b: /bass|男低/ }[voice].test(label);
+  const names: Partial<Record<ReviewPart, RegExp>> = {s: /soprano|女高/, a: /alto|女低/, t: /tenor|男高/, b: /bass|男低/};
+  return new RegExp(`(^|[^a-z])${voice}([^a-z0-9]|$)`).test(label) || Boolean(names[voice]?.test(label));
 }
 function anonymousNotation(score: ScoreProject): ScoreProject {
-  const voices = ['solo', 's', 'a', 't', 'b'] as const;
+  if (song().kind === 'drum-source') return { ...score, title: '', composer: '' };
+  const voices = (Object.keys(reviewParts) as ReviewPart[]).filter(v => v !== 'mix');
   return {
     ...score,
     title: '',
@@ -551,7 +565,7 @@ function currentPosition(index: number): ReviewPosition | undefined {
   const current = { songId: song().id, versionRef: choice().ref, part, bar: atPlayback ? playback.bar : browseBar, beat: atPlayback ? playback.pulse : 1 };
   if (index === versionIndex) return current;
   const target = choices()[index];
-  const score = projects.get(asset('arrangement.json', target.version));
+  const score = projects.get(asset(scoreFile(), target.version));
   const time = positionTime(current, project);
   if (!score || time === undefined) return;
   const mapped = playbackPosition(mappedVersionTime(time, project, score, version().segments, target.version.segments), score);

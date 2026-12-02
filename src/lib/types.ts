@@ -199,6 +199,13 @@ export interface ArrangementPlan {
 }
 
 export interface ArrangementOptions {
+  /** Additional singers within each SATB section. */
+  divisi?: Array<'S' | 'A' | 'T' | 'B'>;
+  /** The unpitched source part to reduce for one vocal percussionist. */
+  vpSourceId?: string;
+  balladPhrasing?: 'source-phrases';
+  /** Source chants can retain the source form or turn long instrumental gaps into vocal transitions. */
+  sourceInterludes?: 'preserve' | 'compact';
   /** Opt into phrase-responsive Soprano and Bass writing on the groove engine. */
   groovePhrasing?: 'responsive' | 'pulse';
   /** Revoice one selected soprano phrase of the pulse arrangement. */
@@ -276,7 +283,13 @@ export interface ScoreProject {
     offsetSeconds: number;
     tempo?: number;
   };
-  arrangement?: { options: ArrangementOptions; report: ArrangementReport; plan?: ArrangementPlan; revision?: number; locks?: MeasureLock[] };
+  arrangement?: {
+    options: ArrangementOptions; report: ArrangementReport; plan?: ArrangementPlan; revision?: number;
+    /** Locked ranges use the displayed arrangement's measure numbers. */
+    locks?: MeasureLock[];
+    /** Source measure by displayed bar; null or a missing tail entry marks a newly added bar. */
+    measureMap?: Array<number | null>;
+  };
   createdAt: string;
   updatedAt: string;
   layout?: ScoreLayout;

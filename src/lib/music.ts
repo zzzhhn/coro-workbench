@@ -502,6 +502,11 @@ export function validateProject(project: ScoreProject): string[] {
       !Number.isInteger(options.transpose) ||
       Math.abs(options.transpose) > 24 ||
       !optionalText(options.leadPartId) ||
+      !optionalText(options.vpSourceId) ||
+      (options.divisi !== undefined && (!Array.isArray(options.divisi) || options.divisi.length > 4 ||
+        options.divisi.some(voice => !['S', 'A', 'T', 'B'].includes(voice)) || new Set(options.divisi).size !== options.divisi.length)) ||
+      (options.balladPhrasing !== undefined && options.balladPhrasing !== 'source-phrases') ||
+      (options.sourceInterludes !== undefined && options.sourceInterludes !== 'preserve' && options.sourceInterludes !== 'compact') ||
       (options.variant !== undefined && (!Number.isSafeInteger(options.variant) || options.variant < 0)) ||
       (options.engine !== undefined && !Object.hasOwn(arrangementMethods, options.engine)) ||
       (options.groovePhrasing !== undefined && options.groovePhrasing !== 'responsive' && options.groovePhrasing !== 'pulse') ||
@@ -524,6 +529,17 @@ export function validateProject(project: ScoreProject): string[] {
       catch { problems.push('保存的全曲构思无效。'); }
     }
     const locks = arrangement?.locks;
+    const measureMap = arrangement?.measureMap;
+    if (measureMap !== undefined) {
+      let lastMeasure = 0;
+      if (!Array.isArray(measureMap) || measureMap.length > project.measures ||
+        Array.from(measureMap).some(measure => {
+          if (measure === null) return false;
+          if (!Number.isInteger(measure) || measure <= lastMeasure || measure > 2048) return true;
+          lastMeasure = measure;
+          return false;
+        })) problems.push('编配的原谱小节映射无效。');
+    }
     if (locks !== undefined && (!Array.isArray(locks) || locks.length > project.measures ||
       locks.some((lock, index) => !lock || !Number.isInteger(lock.first) || !Number.isInteger(lock.last) ||
         lock.first < 1 || lock.first > lock.last || lock.last > project.measures ||
