@@ -8,7 +8,7 @@ import {
   MagnifyingGlass,
   NotePencil,
 } from '@phosphor-icons/react';
-import type { Ref } from 'react';
+import type { KeyboardEvent, Ref } from 'react';
 import './score-entry-palette.css';
 
 export type PaperTool = 'select' | 'barline' | 'pan' | 'zoom' | 'triplet' | 'slur' | 'tie';
@@ -24,13 +24,17 @@ interface Props {
   symbolActive: boolean;
   onTool: (tool: PaperTool) => void;
   onDuration: (duration: number, rest: boolean) => void;
+  onPreviewDuration: (duration: number, rest: boolean) => void;
+  onClearPreview: () => void;
+  previewing: boolean;
+  replacing: boolean;
   onVoice: (voice: Voice) => void;
 }
 
 type DurationSymbol = readonly [glyph: string, size: number, x: number, baseline: number];
 
 // Bravura anchors these glyphs to the staff. Offset them to center the ink in each key.
-const durations = [
+export const scoreDurations = [
   { value: 4, label: '1', name: '全', note: ['\ue1d2', 28, 5.6, 12], rest: ['\ue4e3', 28, 8, 10.2] },
   { value: 2, label: '1/2', name: '二分', note: ['\ue1d3', 18, 8.9, 18.6], rest: ['\ue4e4', 28, 8, 13.9] },
   { value: 1, label: '1/4', name: '四分', note: ['\ue1d5', 18, 9, 18.6], rest: ['\ue4e5', 24, 8.7, 12] },
@@ -49,7 +53,7 @@ const paperTools = [
 
 const spanNames = { triplet: '三连音', slur: '圆滑线', tie: '延音线' };
 
-function DurationGlyph({ symbol: [glyph, size, x, baseline], staffLine = false }: {
+export function DurationGlyph({ symbol: [glyph, size, x, baseline], staffLine = false }: {
   symbol: DurationSymbol;
   staffLine?: boolean;
 }) {
@@ -81,11 +85,27 @@ function SpanGlyph({ kind }: { kind: keyof typeof spanNames }) {
 }
 
 export default function ScoreEntryPalette({
-  tool, mode, duration, rest, voice, symbolActive, onTool, onDuration, onVoice,
+  tool, mode, duration, rest, voice, symbolActive, onTool, onDuration, onPreviewDuration, onClearPreview,
+  previewing, replacing, onVoice,
 }: Props) {
   const placing = mode === 'placing';
   const step = mode === 'step';
   const selecting = !placing && !step && !symbolActive;
+  const durationKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    const activatesButton = event.key === ' ' || event.key === 'Enter';
+    if (event.key === 'Escape') {
+      if (!previewing) return;
+      event.stopPropagation();
+      event.preventDefault();
+      onClearPreview();
+    } else if (activatesButton && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      event.stopPropagation();
+      if (event.repeat) event.preventDefault();
+    } else if (event.currentTarget.matches(':focus-visible') && !event.metaKey && !event.ctrlKey && !event.altKey &&
+      !/^Digit[1-7]$/.test(event.code)) {
+      event.stopPropagation();
+    }
+  };
   return (
     <aside className="note-palette editing-toolbar score-entry-palette" aria-label="音符工具箱">
       <h2 className="desk-palette-heading"><NotePencil size={16} aria-hidden="true" />写谱</h2>
@@ -100,22 +120,34 @@ export default function ScoreEntryPalette({
       </div>
       <div className="entry-grid entry-section" role="group" aria-label="音符输入工具">
         <div className="entry-duration-row entry-label" aria-hidden="true">
-          <span>音符</span><span>时值</span><span>休止</span>
+          <span>音符<kbd>1–7</kbd></span><span>时值</span><span>休止<kbd>⇧1–7</kbd></span>
         </div>
-        {durations.map(({ value, label, name, note, rest: restSymbol }, index) => (
+        {scoreDurations.map(({ value, label, name, note, rest: restSymbol }, index) => (
           <div className="entry-duration-row" key={value}>
             <button type="button" className="entry-key duration-button" aria-label={`输入${name}音符`}
+              aria-description={replacing ? `将所选改为${name}音符` : undefined}
               aria-pressed={(placing || step) && !rest && duration === value}
               aria-keyshortcuts={String(index + 1)}
-              title={`${name}音符（${index + 1}）`}
+              title={`${replacing ? '将所选改为' : ''}${name}音符（${index + 1}）`}
+              onPointerEnter={event => { if (event.pointerType !== 'touch') onPreviewDuration(value, false); }}
+              onPointerLeave={onClearPreview}
+              onFocus={event => { if (event.currentTarget.matches(':focus-visible')) onPreviewDuration(value, false); }}
+              onBlur={onClearPreview}
+              onKeyDown={durationKeyDown}
               onClick={() => onDuration(value, false)}>
               <DurationGlyph symbol={note} />
             </button>
             <span className="entry-duration-value" aria-hidden="true">{label}</span>
             <button type="button" className="entry-key rest-button" aria-label={`输入${name}休止符`}
+              aria-description={replacing ? `将所选改为${name}休止符` : undefined}
               aria-pressed={placing && rest && duration === value}
               aria-keyshortcuts={`Shift+${index + 1}`}
-              title={`${name}休止符（⇧${index + 1}）`}
+              title={`${replacing ? '将所选改为' : ''}${name}休止符（⇧${index + 1}）`}
+              onPointerEnter={event => { if (event.pointerType !== 'touch') onPreviewDuration(value, true); }}
+              onPointerLeave={onClearPreview}
+              onFocus={event => { if (event.currentTarget.matches(':focus-visible')) onPreviewDuration(value, true); }}
+              onBlur={onClearPreview}
+              onKeyDown={durationKeyDown}
               onClick={() => onDuration(value, true)}>
               <DurationGlyph symbol={restSymbol} staffLine={index < 2} />
             </button>

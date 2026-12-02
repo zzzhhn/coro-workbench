@@ -11,6 +11,104 @@ async function openBlank(page: Page) {
   await expect(page.getByTestId('score').locator('svg').first()).toHaveAttribute('aria-label', /^未命名乐谱/);
 }
 
+test('the writing palette previews real notes and rests and commits only on activation', async ({ page }) => {
+  await openBlank(page);
+  await page.keyboard.press('n');
+  for (const key of ['Digit3', 'a', 'a']) await page.keyboard.press(key);
+  await page.keyboard.press('Escape');
+  await page.getByRole('combobox', { name: '每段显示小节' }).selectOption('all');
+  const head = page.locator('[data-testid="score-note"][data-start="0"] path.abcjs-notehead');
+  await head.click();
+  await tool(page, '延音线').click();
+  const before = await exportedProject(page);
+  const secondSystem = page.locator('.notation > div > svg').filter({ has: page.locator('.abcjs-staff') }).nth(1);
+  await secondSystem.evaluate(svg => svg.setAttribute('data-test-unaffected', 'true'));
+  const undo = page.getByRole('button', { name: '撤销', exact: true });
+  const originalTie = page.locator('.notation > div > svg .abcjs-tie');
+  await expect(originalTie).toHaveCount(1);
+  await page.waitForTimeout(550);
+  const saved = await page.evaluate(() => localStorage.getItem('coro.session.v1'));
+  expect(saved).toBeTruthy();
+
+  const preview = page.locator('.entry-preview-system [data-entry-preview-start="0"]');
+  const durations = [
+    ['全', 4, 'whole'], ['二分', 2, 'half'], ['四分', 1, 'quarter'], ['八分', 0.5, '8th'],
+    ['十六分', 0.25, '16th'], ['三十二分', 0.125, '32nd'], ['六十四分', 0.0625, '64th'],
+  ] as const;
+  for (const [name, value, glyph] of durations) {
+    await tool(page, `输入${name}休止符`).hover();
+    await expect(preview).toHaveAttribute('data-entry-preview-duration', String(value));
+    await expect(preview.locator(`path[data-name="rests.${glyph}"]`)).toBeVisible();
+    await expect(page.locator('.entry-preview-system .abcjs-tie')).toHaveCount(0);
+    await expect(page.locator('.entry-preview-system')).toHaveCount(1);
+  }
+  await tool(page, '输入二分音符').hover();
+  await expect(preview).toHaveAttribute('data-entry-preview-duration', '2');
+  await expect(preview.locator('path.abcjs-notehead')).toBeVisible();
+  await page.getByRole('heading', { name: '写谱', exact: true }).hover();
+  await expect(preview).toHaveCount(0);
+  await expect(originalTie).toBeVisible();
+  await expect(secondSystem).toHaveAttribute('data-test-unaffected', 'true');
+  expect(await page.evaluate(() => localStorage.getItem('coro.session.v1'))).toBe(saved);
+
+  const rest = tool(page, '输入八分休止符');
+  await page.keyboard.press('Tab');
+  await rest.focus();
+  await expect(preview.locator('path[data-name="rests.8th"]')).toBeVisible();
+  await page.keyboard.press('g');
+  await expect(preview.locator('path[data-name="rests.8th"]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(preview).toHaveCount(0);
+  await expect(originalTie).toBeVisible();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('[data-testid="score-note"][data-start="0"].abcjs-rest')).toBeVisible();
+  await expect(originalTie).toHaveCount(0);
+  await expect(cue(page, '鼠标放音')).toHaveCount(0);
+  const committed = await exportedProject(page);
+  expect(committed.parts[0].notes[0]).toMatchObject({ id: before.parts[0].notes[0].id, start: 0, duration: 0.5, midi: null, restMidi: 69 });
+
+  for (const [name, value] of durations) {
+    await tool(page, `输入${name}音符`).hover();
+    await expect(preview).toHaveAttribute('data-entry-preview-duration', String(value));
+    await expect(preview.locator('path.abcjs-notehead')).toBeVisible();
+  }
+  await tool(page, '输入四分音符').click();
+  await expect(head).toBeVisible();
+  const restored = await exportedProject(page);
+  expect(restored.parts[0].notes[0]).toMatchObject({ id: before.parts[0].notes[0].id, start: 0, duration: 1, midi: 69 });
+  expect(restored.parts[0].notes[0].restMidi).toBeUndefined();
+  await undo.click();
+  expect((await exportedProject(page)).parts[0].notes).toEqual(committed.parts[0].notes);
+  await undo.click();
+  expect((await exportedProject(page)).parts[0].notes).toEqual(before.parts[0].notes);
+});
+
+test('a selected duration preview redraws beams and a tie across systems', async ({ page }) => {
+  await openBlank(page);
+  await page.keyboard.press('n');
+  for (const key of ['Digit1', 'c', 'c', 'c', 'Digit2', 'c', 'Digit3', 'c', 'c', 'c', 'Digit4', 'd', 'e', 'f'])
+    await page.keyboard.press(key);
+  await page.keyboard.press('Escape');
+  await page.getByRole('combobox', { name: '每段显示小节' }).selectOption('all');
+  const headAt = (beat: number) => page.locator(`[data-testid="score-note"][data-start="${beat}"] path.abcjs-notehead`);
+  await headAt(15).click();
+  await tool(page, '延音线').click();
+  await expect(page.locator('.notation > div > svg .abcjs-tie')).toHaveCount(2);
+  await tool(page, '输入十六分音符').hover();
+  await expect(page.locator('.entry-preview-system')).toHaveCount(2);
+  await expect(page.locator('.entry-preview-system .abcjs-tie')).toHaveCount(0);
+  await expect(page.locator('[data-entry-preview-start="15"]')).toHaveAttribute('data-entry-preview-duration', '0.25');
+  await page.getByRole('heading', { name: '写谱', exact: true }).hover();
+  await expect(page.locator('.entry-preview-system')).toHaveCount(0);
+  await expect(page.locator('.notation > div > svg .abcjs-tie')).toHaveCount(2);
+
+  await headAt(17).click();
+  await expect(page.locator('.notation > div > svg .abcjs-beam-elem').first()).toBeVisible();
+  await tool(page, '输入八分休止符').hover();
+  await expect(page.locator('.entry-preview-system [data-entry-preview-start="17"] path[data-name="rests.8th"]')).toBeVisible();
+  await expect(page.locator('.entry-preview-system .abcjs-beam-elem')).toHaveCount(0);
+});
+
 test('the writing palette labels paired note and rest values and groups spans and voices', async ({ page }) => {
   await openDemoWorkspace(page);
   const left = palette(page);
@@ -18,7 +116,7 @@ test('the writing palette labels paired note and rest values and groups spans an
   await expect(left.getByRole('button')).toHaveCount(25);
   await expect(tool(page, '选择')).toHaveAttribute('aria-pressed', 'true');
   const input = left.getByRole('group', { name: '音符输入工具' });
-  await expect(input.locator('.entry-label > span')).toHaveText(['音符', '时值', '休止']);
+  await expect(input.locator('.entry-label > span')).toHaveText(['音符1–7', '时值', '休止⇧1–7']);
   const values = input.locator('.entry-duration-value');
   await expect(values).toHaveText(['1', '1/2', '1/4', '1/8', '1/16', '1/32', '1/64']);
   const rows = input.locator('.entry-duration-row').filter({ has: page.getByRole('button') });

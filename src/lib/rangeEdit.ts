@@ -325,7 +325,7 @@ export function pasteClip(
  * MusicXML numbers a grand staff's lower-staff voices 5-8. Show every staff's
  * voices as 1-4 and write back in the numbering that staff already uses.
  */
-export function voiceNumber(note: NoteEvent): number | undefined {
+export function voiceNumber(note: Pick<NoteEvent, 'voice'>): number | undefined {
   const value = Number(note.voice ?? '1');
   return Number.isInteger(value) && value >= 1 ? ((value - 1) % 4) + 1 : undefined;
 }

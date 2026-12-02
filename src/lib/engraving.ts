@@ -84,8 +84,9 @@ function packNoteGroups(groups: EngravingGroup[]): EngravingGroup[][] {
 }
 
 function meanPitch(groups: EngravingGroup[]): number {
-  const notes = groups.flatMap((group) => group.notes).filter((note) => note.midi !== null);
-  return notes.reduce((sum, note) => sum + note.midi!, 0) / (notes.length || 1);
+  const pitches = groups.flatMap(group => group.notes.map(note => note.midi ?? note.restMidi))
+    .filter((pitch): pitch is number => pitch !== undefined);
+  return pitches.reduce((sum, pitch) => sum + pitch, 0) / (pitches.length || 1);
 }
 
 export function createEngravingPlan(
@@ -100,9 +101,9 @@ export function createEngravingPlan(
   const generatedLayering = project.source.kind === 'audio'
     && project.source.analysis?.quality?.decoderProfile === 'yourmt3';
   parts.forEach((part, partIndex) => {
-    const pitched = part.notes.filter((note) => note.midi !== null);
-    const low = Math.min(...pitched.map((note) => note.midi!));
-    const high = Math.max(...pitched.map((note) => note.midi!));
+    const pitches = part.notes.map(note => note.midi ?? note.restMidi).filter((pitch): pitch is number => pitch !== undefined);
+    const low = Math.min(...pitches);
+    const high = Math.max(...pitches);
     const laneCount = groupNoteLanes(part.notes).length;
     const keyboard =
       /piano|keyboard|harp|organ|钢琴|键盘|竖琴|管风琴/i.test(part.name + part.instrument) ||
@@ -133,7 +134,7 @@ export function createEngravingPlan(
     definitions.forEach((definition, staffIndex) => {
       const notes = part.notes.filter((note) =>
         inferredGrand
-          ? (note.midi !== null && note.midi < 60 ? 2 : 1) === definition.number
+          ? ((note.midi ?? note.restMidi ?? 60) < 60 ? 2 : 1) === definition.number
           : (note.staff ?? definitions[0].number) === definition.number,
       );
       const sourceVoices = [...new Set(notes.map((note) => note.voice ?? ''))];
@@ -254,7 +255,7 @@ export function prepareEngravingTune(tune: TuneObject, result: AbcRenderResult):
     });
     line.staff = kept.map(item => item.staff);
   }
-  type Pitch = { startTie?: object; endTie?: boolean; pitch: number; midipitch?: number;
+  type Pitch = { startTie?: object; endTie?: boolean; pitch: number; midipitch?: number; coroNoteId?: string;
     startSlur?: Array<{ label: number }>; endSlur?: number[] };
   type Event = { el_type: string; startChar?: number; pitches?: Pitch[]; duration?: number;
     rest?: { type: string }; startTriplet?: number; endTriplet?: boolean; tripletMultiplier?: number; tripletR?: number };
@@ -293,6 +294,8 @@ export function prepareEngravingTune(tune: TuneObject, result: AbcRenderResult):
             }
             const noteId = segment.noteIds[index];
             if (!noteId) return;
+            // abcjs reorders this array by staff position before drawing its heads.
+            pitch.coroNoteId = noteId;
             const key = `${segment.partId}\0${noteId}`;
             if (!occurrences.has(key)) occurrences.set(key, []);
             occurrences

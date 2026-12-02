@@ -15,6 +15,10 @@ Legend: solid = runs in production; dashed = in progress on a branch;
 ```mermaid
 flowchart LR
   L[写谱 · 选音符、休止或连线] --> S[在选定谱表和拍位写入]
+  N[选中谱面音符或可见休止符] --> H[悬停左栏 · 临时重画对应谱行]
+  H -->|移开或取消| N
+  H -->|确认| S
+  N -->|轮盘或时值快捷键| S
   R[谱面标记 · 选歌词、力度或其他记号] --> S
   S --> D[当前源谱或编配版本]
   D --> P[五线谱与 PDF 排版]

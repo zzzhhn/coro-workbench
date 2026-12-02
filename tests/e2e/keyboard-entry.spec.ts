@@ -80,3 +80,27 @@ test('review queue jumps between overlaps and low-confidence notes', async ({ pa
   await expect(page.locator('.toast[role="status"]')).toContainText('前一音符尚未结束');
   await expect(page.locator('.selected-note').first()).toBeVisible();
 });
+
+test('all seven note and rest shortcuts replace one selected event and preserve its pitch and neighbours', async ({ page }) => {
+  await openDemoWorkspace(page);
+  const before = await exportedProject(page);
+  const original = before.parts[0].notes[0];
+  await page.getByTestId('score-note').first().locator('path').first().click();
+  const duration = page.getByLabel('音符时值', { exact: true });
+  const wheel = page.getByRole('group', { name: /快捷轮盘$/ });
+  for (const [index, length] of [4, 2, 1, 0.5, 0.25, 0.125, 0.0625].entries()) {
+    await page.keyboard.press(`Shift+Digit${index + 1}`);
+    await expect(heading(page)).toHaveText('休止符');
+    await expect(wheel.getByRole('button', { pressed: true })).toHaveAttribute('aria-keyshortcuts', `Shift+${index + 1}`);
+    await page.keyboard.press(`Digit${index + 1}`);
+    await expect(heading(page)).toHaveText('A4');
+    await expect(wheel.getByRole('button', { pressed: true })).toHaveAttribute('aria-keyshortcuts', String(index + 1));
+    await expect(duration).toHaveValue(String(length));
+  }
+  const after = await exportedProject(page);
+  expect(after.parts[0].notes[0]).toMatchObject({
+    id: original.id, start: original.start, midi: original.midi, duration: 0.0625,
+  });
+  expect(after.parts[0].notes.slice(1)).toEqual(before.parts[0].notes.slice(1));
+  expect(after.parts.slice(1)).toEqual(before.parts.slice(1));
+});

@@ -21,6 +21,7 @@ test('TAB on a blank staff adds six strings, accepts a note at the open string, 
   await openDemoWorkspace(page);
   await page.getByRole('button', { name: '新建空白乐谱' }).click();
   await expect(page.getByTestId('score').locator('svg').first()).toHaveAttribute('aria-label', /^未命名乐谱/);
+  await page.getByRole('button', { name: '谱号', exact: true }).click();
   const tab = page.getByRole('button', { name: '吉他六线谱号', exact: true });
   await tab.click();
   await clickStaff(page, 1, 2);

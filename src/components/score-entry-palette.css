@@ -46,6 +46,13 @@
     text-align: center;
   }
 
+  .entry-label kbd {
+    display: block;
+    color: var(--quiet);
+    font: 10px/1.35 'DM Mono', monospace;
+    white-space: nowrap;
+  }
+
   .entry-duration-value,
   .entry-voices .entry-key {
     font: 11px/1 'DM Mono', monospace;
@@ -182,4 +189,31 @@
 @media screen and (max-height: 760px) {
   .entry-section { gap: 3px; padding-block-start: 6px; }
   .score-entry-palette .entry-key { height: 29px; }
+}
+.entry-preview-staging {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.notation > div:has(> [data-entry-preview-source]) {
+  position: relative;
+}
+
+.notation [data-entry-preview-source] {
+  opacity: 0;
+}
+
+.entry-preview-system {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+@media print {
+  .entry-preview-system { display: none; }
+  .notation [data-entry-preview-source] { opacity: 1; }
 }

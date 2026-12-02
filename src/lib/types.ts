@@ -18,6 +18,8 @@ export interface SourceTuplet {
 export interface NoteEvent {
   id: string;
   midi: number | null;
+  /** Last pitch of a manually converted rest, restored when it becomes a note. */
+  restMidi?: number;
   start: number;
   duration: number;
   velocity: number;
@@ -318,9 +320,19 @@ export interface ScoreProject {
   };
 }
 
+/** A visible rest supplied by engraving for an unfilled interval. */
+export interface WrittenRest {
+  start: number;
+  duration: number;
+  clef: Clef | 'tab';
+  staff?: number;
+  voice?: string;
+}
+
 export interface AbcRenderResult {
   abc: string;
   noteMap: Record<number, { partId: string; noteId: string }>;
+  writtenRests?: Record<number, { partId: string; noteId: string; writtenRest: WrittenRest }>;
   /** Explicit event connections, separate from automatic duration-splitting ties. */
   connections?: Array<{ partId: string; fromId: string; toId: string; kind: 'tie' | 'slur' }>;
   /** Silent, timed chord-annotation lane, included in staffMap for ABC track mapping. */

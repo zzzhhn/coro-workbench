@@ -6,11 +6,12 @@
 // ScoreProject model; no Crescendo code, assets or file formats are used.
 import type { NoteEvent, OmrBox, ScoreProject } from './types';
 import { beatsPerBar, normalizeKey } from './music';
-import { editId, type Selection } from './editor';
+import { editId, replaceNotePitch, type Selection } from './editor';
 import { pruneNoteConnections } from './editAssociations';
 import { omrReviewOf, sourceRefOf, type OmrIssueKind } from './omrReview';
 import { scoreMeasureOf } from './sourceMap';
 import { unreadableChords } from './chordSymbols';
+import { lookupSymbol, signatureAt } from './staffSymbols';
 
 /** Crescendo's number-key ladder: 1 whole ... 7 sixty-fourth (in quarter beats). */
 export const DURATION_KEYS: Record<string, number> = {
@@ -171,6 +172,8 @@ export function crossPartNote(
 
 export interface DurationChange {
   project: ScoreProject;
+  /** Selection after a written rest becomes a saved event. */
+  selection?: Selection;
   /** Following attacks in the same lane that the new length now overlaps. */
   overlaps: number;
 }
@@ -180,10 +183,16 @@ function editNote(
   selection: Selection,
   edit: (note: NoteEvent) => void,
 ): { next: ScoreProject; note: NoteEvent } | undefined {
-  const next = structuredClone(project);
-  const part = next.parts.find((item) => item.id === selection.partId);
-  const note = part?.notes.find((item) => item.id === selection.noteId);
-  if (!part || !note) return undefined;
+  const partIndex = project.parts.findIndex(item => item.id === selection.partId);
+  const current = project.parts[partIndex];
+  const noteIndex = current?.notes.findIndex(item => item.id === selection.noteId);
+  if (noteIndex === undefined || noteIndex < 0) return undefined;
+  // Connection pruning can change other events in this part. Reuse untouched
+  // parts and project metadata so a speculative edit does not copy every track.
+  const part = { ...current, notes: current.notes.map(item => ({ ...item })) };
+  const next = { ...project, parts: project.parts.slice() };
+  next.parts[partIndex] = part;
+  const note = part.notes[noteIndex];
   edit(note);
   note.origin = 'manual';
   next.measures = Math.max(next.measures, Math.ceil((note.start + note.duration - EPS) / beatsPerBar(next)));
@@ -207,6 +216,8 @@ const overlapCount = (project: ScoreProject, selection: Selection) => {
   ).length;
 };
 
+const entryPitch = (clef: string) => clef === 'bass' ? 48 : clef === 'percussion' ? 36 : 60;
+
 /**
  * Change written length in place. Like Crescendo, neighbours never move:
  * shortening leaves an implied rest; lengthening is allowed but reported,
@@ -226,32 +237,84 @@ export function setNoteDuration(
   return { project: result.next, overlaps: overlapCount(result.next, selection) };
 }
 
+/** Change the selected event's note/rest value in one edit, retaining its onset and lane. */
+export function setNoteEntryValue(
+  project: ScoreProject,
+  selection: Selection,
+  duration: number,
+  rest: boolean,
+  writtenRestPitch?: number,
+): DurationChange {
+  if (!Number.isFinite(duration) || duration <= 0) throw new Error('时值必须大于 0。');
+  const part = project.parts.find((item) => item.id === selection.partId);
+  const note = part?.notes.find((item) => item.id === selection.noteId);
+  if (!part) return { project, overlaps: 0 };
+  const length = round(duration);
+  if (!note && selection.writtenRest) {
+    const { start, clef, staff, voice } = selection.writtenRest;
+    const result = insertNote(project, part.id, {
+      id: editId(),
+      midi: rest ? null : writtenRestPitch ?? entryPitch(clef),
+      start,
+      duration: length,
+      velocity: 0.75,
+      origin: 'manual',
+      ...(staff !== undefined ? { staff } : {}),
+      ...(voice !== undefined ? { voice } : {}),
+      // An inferred lower staff uses the pitch to keep an explicit rest in the same hand.
+      ...(rest && clef === 'bass' && staff === undefined ? { restMidi: entryPitch(clef) } : {}),
+    }, true);
+    return { ...result, overlaps: overlapCount(result.project, result.selection) };
+  }
+  if (!note) return { project, overlaps: 0 };
+  if (note.duration === length && (note.midi === null) === rest) return { project, overlaps: 0 };
+  const result = editNote(project, selection, (edited) => {
+    edited.duration = length;
+    if (rest) replaceNotePitch(edited, null);
+    else if (edited.midi === null) {
+      const staff = part.staves?.find(item => item.number === (note.staff ?? part.staves?.[0]?.number));
+      const clefMark = signatureAt(part, note.staff ?? staff?.number ?? 1, note.start, 'clefs');
+      const clef = (clefMark && lookupSymbol(clefMark.tool)?.notation) ?? staff?.clef ?? part.clef;
+      replaceNotePitch(edited, edited.restMidi ?? entryPitch(clef));
+    }
+    delete edited.confidence;
+  });
+  if (!result) return { project, overlaps: 0 };
+  return { project: result.next, overlaps: overlapCount(result.next, selection) };
+}
+
 /** Toggle one augmentation dot (x1.5) on the written value. */
 export function toggleDot(project: ScoreProject, selection: Selection): DurationChange {
   const note = project.parts
     .find((item) => item.id === selection.partId)
-    ?.notes.find((item) => item.id === selection.noteId);
+    ?.notes.find((item) => item.id === selection.noteId) ?? selection.writtenRest;
   if (!note) return { project, overlaps: 0 };
   const plain = [4, 2, 1, 0.5, 0.25, 0.125, 0.0625];
   const dotted = plain.find((value) => Math.abs(value * 1.5 - note.duration) < EPS);
-  return setNoteDuration(project, selection, dotted ? dotted : note.duration * 1.5);
+  const duration = dotted ? dotted : note.duration * 1.5;
+  return selection.writtenRest
+    ? setNoteEntryValue(project, selection, duration, true)
+    : setNoteDuration(project, selection, duration);
 }
 
 /** Toggle a 3:2 triplet value (x2/3) on the written value. */
 export function toggleTriplet(project: ScoreProject, selection: Selection): DurationChange {
   const note = project.parts
     .find((item) => item.id === selection.partId)
-    ?.notes.find((item) => item.id === selection.noteId);
+    ?.notes.find((item) => item.id === selection.noteId) ?? selection.writtenRest;
   if (!note) return { project, overlaps: 0 };
   const plain = [4, 2, 1, 0.5, 0.25, 0.125, 0.0625];
   const triplet = plain.find((value) => Math.abs((value * 2) / 3 - note.duration) < EPS);
-  return setNoteDuration(project, selection, triplet ?? (note.duration * 2) / 3);
+  const duration = triplet ?? (note.duration * 2) / 3;
+  return selection.writtenRest
+    ? setNoteEntryValue(project, selection, duration, true)
+    : setNoteDuration(project, selection, duration);
 }
 
 /** Replace pitch (or make a rest) while keeping onset, length, lyric and lane. */
 export function setNotePitch(project: ScoreProject, selection: Selection, midi: number | null): ScoreProject {
   const result = editNote(project, selection, (note) => {
-    note.midi = midi === null ? null : Math.max(0, Math.min(127, Math.round(midi)));
+    replaceNotePitch(note, midi === null ? null : Math.max(0, Math.min(127, Math.round(midi))));
     delete note.confidence;
   });
   return result?.next ?? project;
@@ -269,10 +332,7 @@ export function appendNote(
   midi: number | null,
   lane?: Pick<NoteEvent, 'staff' | 'voice'>,
 ): { project: ScoreProject; selection: Selection } {
-  const next = structuredClone(project);
-  const part = next.parts.find((item) => item.id === partId);
-  if (!part) throw new Error('请先选择一个声部。');
-  const note: NoteEvent = {
+  return insertNote(project, partId, {
     id: editId(),
     midi: midi === null ? null : Math.max(0, Math.min(127, Math.round(midi))),
     start: round(Math.max(0, start)),
@@ -281,9 +341,28 @@ export function appendNote(
     origin: 'manual',
     ...(lane?.staff !== undefined ? { staff: lane.staff } : {}),
     ...(lane?.voice !== undefined ? { voice: lane.voice } : {}),
-  };
-  part.notes.push(note);
-  part.notes.sort((a, b) => a.start - b.start || (a.midi ?? 0) - (b.midi ?? 0));
+  });
+}
+
+function insertNote(
+  project: ScoreProject,
+  partId: string,
+  note: NoteEvent,
+  preserveExistingOrder = false,
+): { project: ScoreProject; selection: Selection } {
+  const index = project.parts.findIndex((item) => item.id === partId);
+  if (index < 0) throw new Error('请先选择一个声部。');
+  const part = project.parts[index];
+  const notes = [...part.notes];
+  if (preserveExistingOrder) {
+    const nextAttack = notes.findIndex(item => item.start > note.start);
+    notes.splice(nextAttack < 0 ? notes.length : nextAttack, 0, note);
+  } else {
+    notes.push(note);
+    notes.sort((a, b) => a.start - b.start || (a.midi ?? 0) - (b.midi ?? 0));
+  }
+  const next = { ...project, parts: project.parts.slice() };
+  next.parts[index] = { ...part, notes };
   next.measures = Math.max(next.measures, Math.ceil((note.start + note.duration - EPS) / beatsPerBar(next)));
   if (next.measures > 2048) throw new Error('工程最多支持 2048 小节。');
   next.updatedAt = new Date().toISOString();

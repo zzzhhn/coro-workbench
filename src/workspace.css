@@ -770,17 +770,17 @@
 .notation svg text {
   fill: #3e434a;
 }
-.notation [data-note-id] {
+.notation :is([data-note-id], [data-written-rest-id]) {
   cursor: pointer;
 }
-.notation [data-note-id] .abcjs-notehead {
-  /* Hollow heads must remain selectable through their unpainted centre. */
+.notation :is([data-note-id], [data-written-rest-id]) :is(.abcjs-notehead, path[data-name^='rests.']) {
+  /* Select the glyph across its full printed footprint. */
   pointer-events: bounding-box;
 }
-.notation [data-note-id]:hover {
+.notation :is([data-note-id], [data-written-rest-id]):hover {
   fill: var(--score-selection);
 }
-.notation [data-note-id]:focus-visible {
+.notation :is([data-note-id], [data-written-rest-id]):focus-visible {
   outline: 2px solid var(--score-selection);
   outline-offset: 3px;
   border-radius: 3px;

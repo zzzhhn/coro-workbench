@@ -3,7 +3,7 @@ import { signatureAt, lookupSymbol } from '../lib/staffSymbols';
 import { engraveStaffSymbols } from '../lib/engraveStaffSymbols';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import abcjs from 'abcjs';
-import type { TuneObject } from 'abcjs';
+import type { AbcVisualParams, TuneObject } from 'abcjs';
 import type { ScoreProject } from '../lib/types';
 import type { Selection } from '../lib/editor';
 import { beatsPerBar, pitchName, toAbc } from '../lib/music';
@@ -14,6 +14,8 @@ import { alignEngravingArpeggios, alignEngravingStaffNames, fitEngravingSystems,
 import { readScoreSystems, scorePlayhead, type ScoreSystem } from '../lib/scorePlayhead';
 import type { MeasureRange } from '../lib/scoreWindow';
 import { overlapsUncertainSource } from './workspaceView';
+import { showEntryPreview, type EntryPreview } from './scoreEntryPreview';
+import { chordHeadSelector, markSelectedChordTone, tagChordHeads } from './scoreChordHeads';
 
 /** An explicit navigation gesture, independent of the continuously moving transport. */
 export interface ScoreFocus {
@@ -27,6 +29,7 @@ interface Props {
   project: ScoreProject;
   visiblePartIds?: string[];
   selection?: Selection;
+  entryPreview?: EntryPreview;
   beat: number;
   playing: boolean;
   followPlayback?: boolean;
@@ -80,6 +83,33 @@ interface GlyphSpanIndex {
 
 const mobileScoreQuery = '(max-width: 760px)';
 
+const scoreAbcLayout = (mobile: boolean, measureRange?: MeasureRange) =>
+  ({ barsPerSystem: mobile ? 2 : 4, staffSep: 37, systemSep: 34, measureRange });
+
+function scoreVisualOptions(notation: HTMLElement, staffWidth: number): AbcVisualParams {
+  return {
+    add_classes: true,
+    responsive: 'resize',
+    staffwidth: staffWidth,
+    paddingtop: 0,
+    paddingbottom: 30,
+    paddingleft: 10,
+    paddingright: 16,
+    scale: 1,
+    oneSvgPerLine: true,
+    selectionColor: getComputedStyle(notation).getPropertyValue('--score-selection').trim() || '#b45a39',
+    selectTypes: ['note'],
+    format: {
+      titlefont: 'Newsreader 27',
+      composerfont: 'DM Sans 11',
+      voicefont: 'DM Sans 11',
+      gchordfont: 'DM Sans 12',
+      vocalfont: 'DM Sans 12',
+      measurefont: 'DM Mono 9',
+    },
+  };
+}
+
 function revealInScore(scroll: HTMLElement, area: DOMRect, bounds: DOMRect, fixedTop?: number) {
   const margin = 14;
   const delta = (start: number, end: number, near: number, far: number) => {
@@ -124,6 +154,7 @@ export default function ScoreView({
   project,
   visiblePartIds,
   selection,
+  entryPreview,
   beat,
   playing,
   followPlayback = true,
@@ -194,7 +225,7 @@ export default function ScoreView({
         result: toAbc(
           notationProject,
           visiblePartIds?.filter((id) => project.parts.some((part) => part.id === id)),
-          { barsPerSystem: mobile ? 2 : 4, staffSep: 37, systemSep: 34, measureRange },
+          scoreAbcLayout(mobile, measureRange),
         ),
         error: '',
       };
@@ -277,34 +308,19 @@ export default function ScoreView({
     try {
       setError('');
       const rendered = abcjs.renderAbc(notation, abcResult.abc, {
-        add_classes: true,
-        responsive: 'resize',
-        staffwidth: staffWidth,
-        paddingtop: 0,
-        paddingbottom: 30,
-        paddingleft: 10,
-        paddingright: 16,
-        scale: 1,
-        oneSvgPerLine: true,
+        ...scoreVisualOptions(notation, staffWidth),
         afterParsing: (tune) => prepareEngravingTune(tune, abcResult),
-        selectionColor:
-          getComputedStyle(notation).getPropertyValue('--score-selection').trim() || '#b45a39',
-        selectTypes: ['note'],
-        format: {
-          titlefont: 'Newsreader 27',
-          composerfont: 'DM Sans 11',
-          voicefont: 'DM Sans 11',
-          gchordfont: 'DM Sans 12',
-          vocalfont: 'DM Sans 12',
-          measurefont: 'DM Mono 9',
-        },
-        clickListener: (element, _tune, _classes, _analysis, _drag, mouseEvent?: MouseEvent) => {
+        clickListener: (element, _tune, _classes, analysis, _drag, mouseEvent?: MouseEvent) => {
           if (element.startChar === undefined) return;
-          const mapped = abcResult.noteMap[element.startChar];
+          const mapped = abcResult.noteMap[element.startChar] ?? abcResult.writtenRests?.[element.startChar];
           const extend = Boolean(mouseEvent?.shiftKey ?? shiftDown.current);
           const span = Boolean(mouseEvent?.altKey ?? altDown.current);
           const segment = abcResult.noteSegments?.[element.startChar];
-          if (mapped) onSelectRef.current(mapped, segment?.measured?.start ?? segment?.start, extend, span);
+          const head = mouseEvent?.target instanceof Element
+            ? mouseEvent.target.closest<SVGElement>('[data-chord-note-id]') : undefined;
+          const noteId = head && analysis.selectableElement.contains(head) ? head.dataset.chordNoteId : undefined;
+          if (mapped) onSelectRef.current(noteId && segment?.noteIds.includes(noteId) ? { ...mapped, noteId } : mapped,
+            segment?.measured?.start ?? segment?.start ?? abcResult.writtenRests?.[element.startChar]?.writtenRest.start, extend, span);
         },
         ariaLabel: `${project.title}，可交互五线谱。点击音符编辑，键盘上下键改变音高。`,
       });
@@ -334,12 +350,23 @@ export default function ScoreView({
       const selectableByNode = new Map(selectables.map((item) => [item.svgEl, item.absEl]));
       for (const item of selectables) {
         const character = item.absEl?.abcelem?.startChar;
-        const mapped = character === undefined ? undefined : abcResult.noteMap[character];
+        if (character === undefined || !item.svgEl) continue;
+        const generated = abcResult.writtenRests?.[character];
+        if (generated) {
+          const { writtenRest } = generated;
+          item.svgEl.dataset.writtenRestId = generated.noteId;
+          item.svgEl.dataset.partId = generated.partId;
+          item.svgEl.dataset.start = String(writtenRest.start);
+          item.svgEl.dataset.end = String(writtenRest.start + writtenRest.duration);
+          item.svgEl.setAttribute('data-testid', 'score-written-rest');
+          continue;
+        }
+        const mapped = abcResult.noteMap[character];
         if (!mapped || !item.svgEl) continue;
         item.svgEl.dataset.noteId = mapped.noteId;
         item.svgEl.dataset.partId = mapped.partId;
         const found = noteLookup.get(`${mapped.partId}\0${mapped.noteId}`);
-        const segment = character === undefined ? undefined : abcResult.noteSegments?.[character];
+        const segment = abcResult.noteSegments?.[character];
         if (found) {
           item.svgEl.dataset.start = String(segment?.start ?? found.note.start);
           item.svgEl.dataset.end = String(
@@ -348,6 +375,7 @@ export default function ScoreView({
           if (segment) {
             item.svgEl.dataset.noteIds = JSON.stringify(segment.noteIds);
             item.svgEl.dataset.exactSegment = 'true';
+            tagChordHeads(item.svgEl, item.absEl.abcelem.pitches, segment.noteIds);
             if (segment.measured) {
               item.svgEl.dataset.playbackStart = String(segment.measured.start);
               item.svgEl.dataset.playbackEnd = String(segment.measured.start + segment.measured.duration);
@@ -458,26 +486,52 @@ export default function ScoreView({
     };
   }, [abcResult, staffWidth, mobile, firstMeasure]);
 
+  useLayoutEffect(() => {
+    const notation = container.current;
+    const systems = playbackNotation.current?.systems;
+    if (!entryPreview || !notation || !systems) return;
+    let restore: (() => void) | undefined;
+    const frame = requestAnimationFrame(() => {
+      try {
+        restore = showEntryPreview(entryPreview, {
+          notation,
+          systems,
+          project: notationProject,
+          partIds: visiblePartIds?.filter(id => project.parts.some(part => part.id === id)),
+          layout: scoreAbcLayout(mobile, measureRange),
+          visual: scoreVisualOptions(notation, staffWidth),
+        });
+      } catch (cause) {
+        if (import.meta.env.DEV) console.warn('Score entry preview could not be engraved', cause);
+      }
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      restore?.();
+    };
+  }, [entryPreview, notationProject, renderVersion, staffWidth, mobile, visibleSignature, firstMeasure, lastMeasure]);
+
   useEffect(() => {
-    const nodes = container.current?.querySelectorAll<SVGElement>('[data-note-id]');
+    const nodes = container.current?.querySelectorAll<SVGElement>('[data-note-id], [data-written-rest-id]');
     let selectedGlyph: SVGElement | undefined;
     nodes?.forEach((node) => {
       const selected =
         node.dataset.partId === selection?.partId &&
-        (node.dataset.noteId === selection?.noteId ||
+        ((node.dataset.noteId ?? node.dataset.writtenRestId) === selection?.noteId ||
           Boolean(
             selection &&
             node.dataset.noteIds &&
             (JSON.parse(node.dataset.noteIds) as string[]).includes(selection.noteId),
           ));
       node.classList.toggle('selected-note', selected);
+      if (selected || node.classList.contains('selected-chord')) markSelectedChordTone(node, selected ? selection?.noteId : undefined);
       if (selected && (!selectedGlyph || (beat >= Number(node.dataset.start) && beat < Number(node.dataset.end))))
         selectedGlyph = node;
     });
     // Keep keyboard selection visible on a low staff when it crosses into a new window.
     const scroll = container.current?.closest<HTMLElement>('.score-scroll');
     if (!scroll || !selectedGlyph || playing || focus) return;
-    const bounds = selectedGlyph.getBoundingClientRect();
+    const bounds = (selectedGlyph.querySelector('.selected-chord-tone') ?? selectedGlyph).getBoundingClientRect();
     const area = scroll.getBoundingClientRect();
     revealInScore(scroll, area, bounds);
   }, [selection, renderVersion]);
@@ -516,22 +570,7 @@ export default function ScoreView({
     const glyph = focus.noteId ? [...svg.querySelectorAll<SVGElement>('.selected-note')].find(node =>
       Number(node.dataset.end) > start + 0.000001 && Number(node.dataset.start) < start + bar - 0.000001,
     ) : undefined;
-    let head: SVGGraphicsElement | undefined;
-    if (glyph?.dataset.noteIds && focus.partId) {
-      const ids = JSON.parse(glyph.dataset.noteIds) as string[];
-      if (ids.length > 1) {
-        // ABCJS draws a single stem for a chord. Match the printed heads bottom
-        // to top, so stepping between its tones highlights the specific pitch.
-        const byPitch = (id: string) => noteLookup.get(`${focus.partId}\0${id}`)?.note.midi ?? -1;
-        const heads = [...glyph.querySelectorAll<SVGGraphicsElement>('.abcjs-notehead')]
-          .sort((a, b) => b.getBBox().y - a.getBBox().y);
-        if (heads.length === ids.length) head = heads[ids.sort((a, b) => byPitch(a) - byPitch(b)).indexOf(focus.noteId!)];
-        if (head) {
-          glyph.classList.add('review-chord');
-          head.classList.add('review-pitch');
-        }
-      }
-    }
+    const head = focus.noteId ? glyph?.querySelector(chordHeadSelector(focus.noteId)) : undefined;
     const bounds = (head || glyph || marker).getBoundingClientRect();
     if (focus.review) {
       const margin = 30;
@@ -547,10 +586,8 @@ export default function ScoreView({
     }
     return () => {
       marker.remove();
-      glyph?.classList.remove('review-chord');
-      head?.classList.remove('review-pitch');
     };
-  }, [focus, renderVersion, abcResult, noteLookup]);
+  }, [focus, renderVersion, abcResult]);
 
   useEffect(() => {
     container.current?.querySelectorAll<SVGElement>('[data-note-id]').forEach((node) => {
@@ -582,7 +619,7 @@ export default function ScoreView({
     const voiceOwner: Array<{ partId: string; staffNumber: number; clef: Clef }> = [];
     for (const staff of abcResult.staffMap)
       for (const _ of staff.voiceIds) voiceOwner.push({ partId: staff.partId, staffNumber: staff.staffNumber, clef: staff.clef });
-    const systems = [...container.current.querySelectorAll<SVGSVGElement>('svg')];
+    const systems = [...container.current.querySelectorAll<SVGSVGElement>(':scope > div > svg')];
     let best: { distance: number; svg: SVGSVGElement; index: number; top: number; bottom: number; owner: (typeof voiceOwner)[number] } | undefined;
     systems.forEach((svg, index) => {
       for (const staff of svg.querySelectorAll<SVGGElement>('.abcjs-staff')) {
@@ -684,7 +721,7 @@ export default function ScoreView({
         return;
       }
     }
-    if (!onRubberBand || event.button !== 0 || (event.target as Element).closest('[data-note-id]')) return;
+    if (!onRubberBand || event.button !== 0 || (event.target as Element).closest('[data-note-id], [data-written-rest-id]')) return;
     const box = event.currentTarget.getBoundingClientRect();
     bandStart.current = { x: event.clientX - box.left, y: event.clientY - box.top, active: false };
   };
@@ -734,7 +771,7 @@ export default function ScoreView({
     let live = true;
     void document.fonts.ready.then(() => {
       if (!live || !container.current || playbackNotation.current !== playback) return;
-      const systems = [...container.current.querySelectorAll<SVGSVGElement>('svg')];
+      const systems = [...container.current.querySelectorAll<SVGSVGElement>(':scope > div > svg')];
       alignEngravingStaffNames(systems);
       alignEngravingArpeggios(systems, engravedTune, abcResult);
       engraveStaffSymbols(systems, engravedTune, abcResult, project, measureRange);

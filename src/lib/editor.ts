@@ -1,4 +1,4 @@
-import type { NoteEvent, ScorePart, ScoreProject } from './types';
+import type { NoteEvent, ScorePart, ScoreProject, WrittenRest } from './types';
 import { beatsPerBar, transposeChordSymbol, transposeKey } from './music';
 import { shiftLayout } from './layout';
 import { insertFormBars } from './arrangementForm';
@@ -7,8 +7,18 @@ import { copyNoteAssociations, copyPedalSpans, copyStaffSymbols, pruneNoteConnec
 export interface Selection {
   partId: string;
   noteId: string;
+  writtenRest?: WrittenRest;
 }
 export const editId = () => crypto.randomUUID();
+
+export function replaceNotePitch(note: NoteEvent, midi: number | null): void {
+  if (midi === null) {
+    if (note.midi !== null) note.restMidi = note.midi;
+  } else {
+    delete note.restMidi;
+  }
+  note.midi = midi;
+}
 
 const safeBeat = (value: number, minimum: number) =>
   Number.isFinite(value) ? Math.max(minimum, Math.round(value * 960) / 960) : minimum;
@@ -26,11 +36,12 @@ export function modifyNote(
   const part = next.parts.find((p) => p.id === selection.partId);
   const note = part?.notes.find((n) => n.id === selection.noteId);
   if (!note) return project;
-  Object.assign(note, patch, { origin: 'manual' });
+  const { midi, ...fields } = patch;
+  Object.assign(note, fields, { origin: 'manual' });
   if (patch.midi !== undefined || patch.start !== undefined || patch.duration !== undefined)
     delete note.confidence;
-  if (patch.midi !== undefined && note.midi !== null)
-    note.midi = Math.max(0, Math.min(127, Number.isFinite(note.midi) ? Math.round(note.midi) : 60));
+  if (midi !== undefined)
+    replaceNotePitch(note, midi === null ? null : Math.max(0, Math.min(127, Number.isFinite(midi) ? Math.round(midi) : 60)));
   if (patch.start !== undefined) note.start = safeBeat(note.start, 0);
   if (patch.duration !== undefined) note.duration = safeBeat(note.duration, 1 / 960);
   const total = next.measures * beatsPerBar(next);

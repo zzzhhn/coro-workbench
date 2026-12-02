@@ -7,7 +7,7 @@ import { musicXmlKind, parseChord } from './chordSymbols';
 import type { Midi as MidiType } from '@tonejs/midi';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { parseMidi, writeMidi } from 'midi-file';
-import type { AbcRenderResult, ChordEvent, NoteEvent, ScorePart, ScoreProject, SourceTuplet } from './types';
+import type { AbcRenderResult, ChordEvent, Clef, NoteEvent, ScorePart, ScoreProject, SourceTuplet } from './types';
 import { createEngravingPlan } from './engraving';
 import { layoutOf, planSystems, validateLayout } from './layout';
 import { noteGateRatio, notePlaybackLevel } from './dynamics';
@@ -305,6 +305,10 @@ export function validateProject(project: ScoreProject): string[] {
       ids.add(note.id);
       if (note.midi !== null && (!Number.isInteger(note.midi) || note.midi < 0 || note.midi > 127)) {
         problems.push(`${part.name}: 音高必须为 MIDI 0–127 或休止符。`);
+        break;
+      }
+      if (note.restMidi !== undefined && (!Number.isInteger(note.restMidi) || note.restMidi < 0 || note.restMidi > 127)) {
+        problems.push(`${part.name}: 休止符的原音高必须在 MIDI 0–127 之间。`);
         break;
       }
       if (
@@ -771,6 +775,8 @@ export interface AbcLayoutOptions {
   staffSep?: number;
   systemSep?: number;
   measureRange?: MeasureRange;
+  /** Keep the layout of the displayed score when engraving a subset of its systems. */
+  systemContext?: { starts: number[]; measureRange?: MeasureRange };
   /** Printed numbering only, for a score containing a leading alignment bar. */
   measureNumberOffset?: number;
 }
@@ -816,10 +822,12 @@ export function toAbc(
   const parts = project.parts.filter((part) => !partIds || partIds.includes(part.id));
   if (!parts.length) throw new Error('请至少选择一个声部。');
   const barLength = beatsPerBar(project);
-  const plan = createEngravingPlan(project, partIds, layout.measureRange
-    ? { start: (firstMeasure - 1) * barLength, end: lastMeasure * barLength }
+  const layoutRange = layout.systemContext ? layout.systemContext.measureRange : layout.measureRange;
+  const plan = createEngravingPlan(project, partIds, layoutRange
+    ? { start: (layoutRange.start - 1) * barLength, end: layoutRange.end * barLength }
     : undefined);
   const noteMap: AbcRenderResult['noteMap'] = {};
+  const writtenRests: NonNullable<AbcRenderResult['writtenRests']> = {};
   const noteSegments: NonNullable<AbcRenderResult['noteSegments']> = {};
   const displayedHarmony = harmonyChanges(project);
   const chordCounts = new Map<number, number>();
@@ -922,7 +930,8 @@ export function toAbc(
   const systemMeasures: number[] = [];
   // Forced system/page starts come from the project layout; between them, automatic
   // systems of barsPerSystem bars (one bar for extremely dense bars).
-  const systemPlan = planSystems(layoutOf(project), firstMeasure, lastMeasure, (bar) => {
+  const scoreLayout = layoutOf(project);
+  const systemPlan = planSystems(scoreLayout, firstMeasure, lastMeasure, (bar) => {
     const firstBar = bar - 1;
     for (const staff of voices) {
       for (const { lane } of staff.lanes) {
@@ -936,6 +945,11 @@ export function toAbc(
     }
     return barsPerSystem;
   });
+  if (layout.systemContext) {
+    const starts = layout.systemContext.starts;
+    systemPlan.starts = starts;
+    systemPlan.pageStarts = starts.flatMap((bar, index) => index === 0 || scoreLayout.pageBreaks.includes(bar) ? [index] : []);
+  }
   for (const [systemIndex, systemStart] of systemPlan.starts.entries()) {
     const firstBar = systemStart - 1;
     const firstSystem = firstBar === firstMeasure - 1;
@@ -943,7 +957,7 @@ export function toAbc(
     const systemEnd = Math.min((systemPlan.starts[systemIndex + 1] ?? lastMeasure + 1) - 1, lastMeasure);
     systemMeasures.push(firstBar + 1);
     voices.forEach(({ part, clef, lanes }, staffIndex) => {
-      lanes.forEach(({ lane, id }, laneIndex) => {
+      lanes.forEach(({ lane, id, sourceVoice }, laneIndex) => {
         if (firstSystem || hasPercussion) abc += `V:${id}\n`;
         if (firstSystem) abc += `%%MIDI program ${part.role === 'percussion' ? 128 : part.program}\n`;
         // ABC's active key leaks into following voices unless each staff is restored.
@@ -958,7 +972,7 @@ export function toAbc(
           const clefMark = signatureAt(part, staffNumber, start, 'clefs');
           const keyMark = signatureAt(part, staffNumber, start, 'key-signatures');
           const writtenKey = keyMark ? lookupSymbol(keyMark.tool)!.notation : project.key;
-          const writtenClef = clefMark ? lookupSymbol(clefMark.tool)!.notation : clef;
+          const writtenClef = clefMark ? lookupSymbol(clefMark.tool)!.notation as Clef | 'tab' : clef;
           if ((clefMark || keyMark) && (bar === firstBar || clefMark?.beat === start || keyMark?.beat === start)) {
             const abcClef = writtenClef === 'percussion' ? 'perc' : writtenClef === 'treble8' ? 'treble-8' : writtenClef === 'tab' ? 'perc' : writtenClef;
             abc += `[K:${writtenClef === 'percussion' || writtenClef === 'tab' ? 'none' : normalizeKey(writtenKey)} clef=${abcClef}] `;
@@ -1056,6 +1070,17 @@ export function toAbc(
                 noteMap[char] = { partId: part.id, noteId: first.id };
                 noteSegments[char] = segmentInfo;
               }
+            } else if (!invisibleSpacer) {
+              const insertion = firstGroupAtOrAfter(lane, segment.start);
+              const adjacent = (lane[insertion] ?? lane[insertion - 1])?.notes[0];
+              const staff = adjacent?.staff ?? (part.staves?.some(item => item.number === staffNumber) ? staffNumber : undefined);
+              const voice = sourceVoice ?? adjacent?.voice;
+              const target = {
+                partId: part.id,
+                noteId: `written-rest:${id}:${segment.start}`,
+                writtenRest: { start: segment.start, duration: segment.duration, clef: writtenClef, staff, voice },
+              };
+              for (let char = mappedBegin; char < abc.length; char++) writtenRests[char] = target;
             }
             if (pitches.length > 1) {
               let position = begin + prefix.length + 1;
@@ -1133,6 +1158,7 @@ export function toAbc(
     pageStarts: systemPlan.pageStarts,
     ...(project.layout ? { repeat: layoutOf(project).repeat } : {}),
     noteMap,
+    writtenRests,
     connections,
     harmonyVoiceId,
     noteSegments,
