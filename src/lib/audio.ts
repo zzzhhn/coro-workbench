@@ -2,6 +2,8 @@ import type { NoteEvent, ScorePart, ScoreProject } from './types';
 import { validateProject } from './music';
 import { noteGateRatio, notePlaybackLevel } from './dynamics';
 import { performanceNotes } from './performance';
+import { scheduleDrumHit } from './drumKitAudio';
+import { vocalStroke } from './vocalPercussionAudio';
 
 type Context = AudioContext | OfflineAudioContext;
 type Bank = Record<string, string>;
@@ -182,54 +184,6 @@ function noise(context: Context): AudioBuffer {
   return buffer;
 }
 
-function percussion(
-  context: Context,
-  destination: AudioNode,
-  midi: number,
-  time: number,
-  volume: number,
-): AudioScheduledSourceNode[] {
-  const gain = context.createGain();
-  gain.connect(destination);
-  const low = midi <= 36;
-  const snare = [37, 38, 39, 40].includes(midi);
-  const toms = [41, 43, 45, 47, 48, 50];
-  const tom = toms.indexOf(midi);
-  if (low || tom >= 0) {
-    const osc = context.createOscillator();
-    osc.type = 'sine';
-    const fundamental = tom < 0 ? 45 : 78 * 2 ** (tom / 6);
-    osc.frequency.setValueAtTime(tom < 0 ? 135 : fundamental * 1.55, time);
-    osc.frequency.exponentialRampToValueAtTime(fundamental, time + 0.16);
-    gain.gain.setValueAtTime(Math.max(0.001, volume * 0.9), time);
-    gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.22);
-    osc.connect(gain);
-    osc.onended = () => gain.disconnect();
-    osc.start(time);
-    osc.stop(time + 0.23);
-    return [osc];
-  }
-  const source = context.createBufferSource();
-  source.buffer = noise(context);
-  const filter = context.createBiquadFilter();
-  filter.type = snare ? 'bandpass' : 'highpass';
-  filter.frequency.value = snare ? 1700 : 7000;
-  filter.Q.value = snare ? 0.7 : 0.4;
-  source.connect(filter);
-  filter.connect(gain);
-  source.onended = () => {
-    gain.disconnect();
-    filter.disconnect();
-  };
-  const cymbal = [49, 51, 52, 53, 55, 57, 59].includes(midi);
-  const duration = snare ? 0.16 : cymbal ? 0.65 : midi === 46 ? 0.24 : 0.065;
-  gain.gain.setValueAtTime(Math.max(0.001, volume * (snare ? 0.5 : 0.24)), time);
-  gain.gain.exponentialRampToValueAtTime(0.0001, time + duration);
-  source.start(time);
-  source.stop(time + duration + 0.01);
-  return [source];
-}
-
 function scheduleNote(
   context: Context,
   destination: AudioNode,
@@ -242,7 +196,12 @@ function scheduleNote(
   if (note.midi === null || duration <= 0) return [];
   const volume = notePlaybackLevel(note);
   if (volume <= 0) return [];
-  if (part.role === 'percussion') return percussion(context, destination, note.midi, time, volume);
+  if (part.role === 'percussion') {
+    if (offsetSeconds > 0.03) return [];
+    return part.instrument === 'vocal_percussion'
+      ? vocalStroke(context, destination, note.midi, time, volume, duration, noise(context))
+      : scheduleDrumHit(context, destination, note.midi, time, volume);
+  }
   const bank = bankFor(part);
   const buffer = sampleBuffers.get(`${context.sampleRate}:${bank}:${note.midi}`);
   if (!buffer) return [];

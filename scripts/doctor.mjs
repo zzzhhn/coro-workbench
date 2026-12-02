@@ -51,6 +51,14 @@ if (pythonVersion?.status === 0) {
         engine.ready ? '安装文件就绪；未执行模型推理。' : '未就绪，请按 docs/SETUP.md 安装对应引擎。',
         full && ['basicPitch', 'demucs', 'ffmpeg'].includes(name),
       );
+    const omr = installed.engines.omr;
+    if (omr?.engines) {
+      const homr = omr.engines.homr;
+      check('PDF 自动识谱首选引擎', Boolean(homr?.ready),
+        homr?.ready ? `homr ${homr.version}` : omr.engines.audiveris?.ready
+          ? '当前只能使用 Audiveris。安装首选引擎请运行 bash scripts/setup-omr-homr.sh。'
+          : '运行 bash scripts/setup-omr-homr.sh 安装 homr。', false);
+    }
   } catch {
     check('模型安装检查', false, '无法读取环境状态，请检查 .venv 的依赖；本检查没有下载或运行模型。', full);
   }

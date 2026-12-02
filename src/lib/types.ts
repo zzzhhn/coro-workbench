@@ -3,6 +3,18 @@ export type PartRole = 'lead' | 'harmony' | 'bass' | 'percussion' | 'instrument'
 export type Clef = 'treble' | 'treble8' | 'bass' | 'alto' | 'percussion';
 export type NoteOrigin = 'transcribed' | 'arranged' | 'manual' | 'demo';
 
+/** Written rhythm of a MusicXML tuplet. The note's own time remains the playback clock. */
+export interface SourceTuplet {
+  group: string;
+  index: number;
+  count: number;
+  actual: number;
+  normal: number;
+  type: string;
+  dots: number;
+  bracket?: boolean;
+}
+
 export interface NoteEvent {
   id: string;
   midi: number | null;
@@ -14,12 +26,19 @@ export interface NoteEvent {
   origin?: NoteOrigin;
   articulation?: 'staccato' | 'accent' | 'tenuto';
   arpeggio?: boolean;
+  /** A printed arrow on the arpeggio. An unmarked direction plays upwards. */
+  arpeggioDirection?: 'up' | 'down';
+  /** MusicXML number joins or separates arpeggios on the same part and beat. */
+  arpeggioNumber?: number;
+  /** Duration of the printed attack in quarter-note beats, before any tied continuation. */
+  arpeggioAttackDuration?: number;
   /** Measured attack delay from the start of the roll, in quarter-note beats. */
   arpeggioOffset?: number;
   dynamic?: 'pp' | 'p' | 'mp' | 'mf' | 'f' | 'ff';
   dynamicScope?: 'staff' | 'voice';
   staff?: number;
   voice?: string;
+  sourceTuplet?: SourceTuplet;
   /** Stable reference to the recognized source note (OMR `<note id>`, e.g. "omr-0-12").
    * Kept through edits; inserted notes have none. Not written to MusicXML/MIDI export. */
   sourceRef?: string;
@@ -290,6 +309,7 @@ export interface AbcRenderResult {
       start: number;
       duration: number;
       midiPitches?: number[];
+      arpeggioDirection?: NoteEvent['arpeggioDirection'];
       /** The original playback span when this glyph uses an inferred rhythm. */
       measured?: { start: number; duration: number };
     }

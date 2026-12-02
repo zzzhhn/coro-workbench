@@ -501,11 +501,68 @@ def _homr_attempt(directory: Path, pages: list[Path], status: OmrStatus, text_so
     from .omr_review import label_page
 
     labelled = []
-    for index, path in enumerate(page_xml):
-        xml, _ = label_page(path.read_text(encoding="utf-8"), index)
-        target = path.with_suffix(".ids.musicxml")
-        target.write_text(xml, encoding="utf-8")
-        labelled.append(target)
+    marks = []
+    tie_pages = []
+    document = None
+    if text_source and text_source.suffix.lower() == ".pdf":
+        try:
+            import pypdfium2
+            document = pypdfium2.PdfDocument(text_source)
+        except (ImportError, OSError, RuntimeError):
+            notices.append("本机未能读取 PDF 矢量图层，本次保留引擎识别的连音、琶音和延音线。")
+    try:
+        for index, path in enumerate(page_xml):
+            xml, _ = label_page(path.read_text(encoding="utf-8"), index)
+            if document is not None:
+                from PIL import Image
+                from .omr_arpeggios import apply_pdf_arpeggios
+                from .omr_printed_pitch import apply_printed_pitch
+                from .omr_ties import read_engraving
+                from .omr_tuplets import apply_pdf_tuplets
+
+                page_match = re.search(r"(\d+)$", inputs[index].stem)
+                page_number = int(page_match.group(1)) if page_match else index + 1
+                geometry = None
+                try:
+                    with Image.open(inputs[index]) as page:
+                        size = page.size
+                    xml, tuplets = apply_pdf_tuplets(xml, document, page_number, size)
+                    xml, rolls = apply_pdf_arpeggios(xml, document, page_number, size)
+                    mark = {"page": page_number, "tuplets": tuplets, "arpeggios": rolls}
+                    marks.append(mark)
+                    geometry = read_engraving(document, page_number, size)
+                    xml, mark["pitchCorrections"] = apply_printed_pitch(xml, document, page_number, size, geometry)
+                except Exception:  # optional optical evidence must not discard the recognized score
+                    logging.exception("Could not register PDF music symbols on page %d", page_number)
+                    notices.append(f"第 {page_number} 页未能完整核对音高、连音、琶音及延音线，请对照原谱。")
+                tie_pages.append((page_number, xml, geometry))
+            target = path.with_suffix(".ids.musicxml")
+            target.write_text(xml, encoding="utf-8")
+            labelled.append(target)
+    finally:
+        if document is not None:
+            document.close()
+    if any(geometry and geometry.arcs for _, _, geometry in tie_pages):
+        from .omr_ties import apply_printed_ties
+
+        try:
+            resolved = apply_printed_ties(tie_pages)
+        except (ValueError, TypeError, ArithmeticError):
+            logging.exception("Could not reconcile printed ties with the page rhythm")
+            notices.append("未能核对 PDF 延音线，请对照原谱。")
+        else:
+            by_page = {mark["page"]: mark for mark in marks}
+            for path, (number, original, _), (xml, ties) in zip(labelled, tie_pages, resolved):
+                if xml != original:
+                    path.write_text(xml, encoding="utf-8")
+                if number in by_page:
+                    by_page[number]["tieCorrections"] = ties
+            stats["printedTieCorrections"] = sum(len(ties) for _, ties in resolved)
+    if marks:
+        atomic_json(directory / "symbol-evidence.json", {"pages": marks})
+        stats["printedTuplets"] = sum(len(m["tuplets"]) for m in marks)
+        stats["printedArpeggioDirections"] = sum(m["arpeggios"]["directionsAdded"] for m in marks)
+        stats["printedPitchCorrections"] = sum(len(m.get("pitchCorrections", [])) for m in marks)
     page_xml = labelled
     text_evidence = []
     if text_layer:
@@ -613,7 +670,7 @@ def _homr_text_layer(directory: Path, work: Path, inputs: list[Path], page_xml: 
     totals["sources"] = sorted(set(totals["sources"]))
     if totals["lyrics"] or totals["chords"]:
         origin = "PDF 自带文字" if totals["sources"] == ["pdf-text"] else "本机文字识别（RapidOCR）"
-        notices.append(f"已从{origin}按音符位置贴回 {totals['lyrics']} 个歌词音节、{totals['chords']} 个和弦符号。拍照/扫描的歌词可能读错字、错位或把演奏术语当成歌词，请逐句校对；原始 homr 音符没有被改动。")
+        notices.append(f"已从{origin}按音符位置贴回 {totals['lyrics']} 个歌词音节、{totals['chords']} 个和弦符号。请对照原谱校对歌词和演奏术语。")
     if totals["pagesSkipped"]:
         notices.append(f"第 {'、'.join(map(str, totals['pagesSkipped']))} 页未能贴回文字（版面无法对应到谱表），这些页只有音符。")
     return out_paths, totals, notices
@@ -645,7 +702,7 @@ def _audiveris_attempt(directory: Path, pages: list[Path], read_text: bool, stat
 
 
 def _printed_instrument_export(directory, request, mxl, status):
-    from .omr_instruments import route_book, same_written_events, add_printed_hats, normalize_audiveris_kit
+    from .omr_instruments import apply_printed_instrument_evidence, route_book
 
     archive = mxl.with_suffix(".omr")
     pdf = directory / request["input"]
@@ -663,13 +720,11 @@ def _printed_instrument_export(directory, request, mxl, status):
                        work, dict(os.environ, HOME=str(home)), work / "export.log", time.monotonic() + 180, status)
     if code or not routed.with_suffix(".mxl").is_file():
         return None
-    new_xml = read_musicxml(routed.with_suffix(".mxl"))
-    if not same_written_events(read_musicxml(mxl), new_xml):
+    result = apply_printed_instrument_evidence(read_musicxml(mxl), read_musicxml(routed.with_suffix(".mxl")), evidence)
+    if result is None:
         return None
-    new_xml, hits = add_printed_hats(normalize_audiveris_kit(new_xml), evidence.pop("hats"))
-    evidence["confirmedHatOnsets"] = hits
-    atomic_json(work / "evidence.json", evidence)
-    return new_xml, evidence
+    atomic_json(work / "evidence.json", result[1])
+    return result
 
 
 def recognize(directory: Path, request: dict) -> None:
@@ -684,6 +739,8 @@ def recognize(directory: Path, request: dict) -> None:
     if engine == "audiveris" and not audiveris_ready():
         raise ValueError("Audiveris 未安装，请运行 scripts/setup-omr.sh，或改选 homr。")
     pages, total_pages, notices = prepare_pages(directory, request, status)
+    if requested == "auto" and engine == "audiveris":
+        notices.append("本机 homr 未就绪，自动识谱使用了 Audiveris。安装 homr 后可重新导入原谱。")
     read_text = bool(request.get("read_text", False))
     status.update(15, "recognizing", f"正在本机识别 {len(pages)} 页五线谱：谱线、音符、节奏和声部。", pages=len(pages))
     resampling, logs, code, engine_stats = [], "", 0, {}
@@ -717,10 +774,20 @@ def recognize(directory: Path, request: dict) -> None:
             routed = None
         if routed:
             xml, identity = routed
-            notices.append(f"按 PDF 乐器名核对了 {identity['matched']}/{identity['physicalParts']} 行谱表。可辨的鼓组叉形踩镲起音补入 {identity['confirmedHatOnsets']} 个；未标明的鼓件和同名谱表仍需复核。")
+            drum = identity.get("printedDrums")
+            notice = f"按 PDF 乐器名核对了 {identity['matched']}/{identity['physicalParts']} 行谱表。"
+            if drum:
+                notice += (f"按 PDF 音头、符干和连梁重建 {len(drum['replacedMeasures'])} 个鼓谱小节、"
+                           f"{sum(drum['hitsByMidi'].values())} 次击打。")
+            elif identity["confirmedHatOnsets"]:
+                notice += f"补入 {identity['confirmedHatOnsets']} 个可辨的鼓组叉形踩镲起音。"
+            notices.append(notice)
     stats, recognition_notices = summarize_musicxml(xml, len(pages), logs, read_text, engine, engine == "homr" and bool(request.get("text_layer", False)))
     if engine == "homr" and engine_stats.get("partsPerPage"):
         stats["partsPerPage"] = "/".join(map(str, engine_stats["partsPerPage"]))
+    for key in ("printedTuplets", "printedArpeggioDirections"):
+        if key in engine_stats:
+            stats[key] = engine_stats[key]
     review = engine_stats.pop("review", None) if engine == "homr" else None
     if engine == "homr" and engine_stats.get("text"):
         stats["textLyrics"] = engine_stats["text"]["lyrics"]

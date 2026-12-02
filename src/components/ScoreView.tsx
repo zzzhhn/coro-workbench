@@ -273,7 +273,7 @@ export default function ScoreView({
       const systems = [...notation.querySelectorAll<SVGSVGElement>('svg')];
       // abcjs places multi-voice staff names above their staff; recentre on the staff itself.
       alignEngravingStaffNames(systems);
-      alignEngravingArpeggios(systems);
+      alignEngravingArpeggios(systems, tune.current, abcResult ?? undefined);
       const boxes = fitEngravingSystems(systems);
       setEngravedWidth(Math.ceil(Math.max(0, ...boxes.map((box) => box.width))));
       // Mark systems that start because of a forced line or page break.
@@ -577,7 +577,7 @@ export default function ScoreView({
       if (!live || !container.current) return;
       const systems = [...container.current.querySelectorAll<SVGSVGElement>('svg')];
       alignEngravingStaffNames(systems);
-      alignEngravingArpeggios(systems);
+      alignEngravingArpeggios(systems, tune.current, abcResult ?? undefined);
       const boxes = fitEngravingSystems(systems);
       setEngravedWidth(Math.ceil(Math.max(0, ...boxes.map((box) => box.width))));
       lastScrolledSystem.current = -1;

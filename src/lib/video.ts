@@ -70,7 +70,7 @@ export async function createVideoPackage(
         .map((part) => ({ ...part, name: part.name.split(' · ')[0] })),
     };
     const notation = toAbc(score, undefined, { barsPerSystem: 2, staffSep: 30, systemSep: 26 });
-    abcjs.renderAbc(holder, notation.abc, {
+    const [tune] = abcjs.renderAbc(holder, notation.abc, {
       add_classes: true,
       oneSvgPerLine: true,
       staffwidth: 1650,
@@ -89,7 +89,7 @@ export async function createVideoPackage(
     await document.fonts.ready;
     const systems = [...holder.querySelectorAll<SVGSVGElement>('svg')];
     alignEngravingStaffNames(systems);
-    alignEngravingArpeggios(systems);
+    alignEngravingArpeggios(systems, tune, notation);
     const boxes = fitEngravingSystems(systems);
     if (!systems.length || systems.length > 512) throw new Error('谱面系统过多或没有可导出的谱面。');
     const canvas = document.createElement('canvas');

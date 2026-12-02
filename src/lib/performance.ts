@@ -28,12 +28,13 @@ export function performanceNotes(part: ScorePart, tempo: number): NoteEvent[] {
   const notes = pedalSustained(notesWithActiveDynamics(part), part.pedalSustain ?? part.pedals);
   if (part.role === 'percussion') return notes;
 
-  const rolls = new Map<number, Array<{ note: NoteEvent; index: number }>>();
+  const rolls = new Map<string, Array<{ note: NoteEvent; index: number }>>();
   notes.forEach((note, index) => {
     if (!note.arpeggio || note.midi === null || note.velocity <= 0) return;
-    const chord = rolls.get(note.start);
+    const key = `${note.start}:${note.arpeggioNumber ?? 1}`;
+    const chord = rolls.get(key);
     if (chord) chord.push({ note, index });
-    else rolls.set(note.start, [{ note, index }]);
+    else rolls.set(key, [{ note, index }]);
   });
 
   for (const chord of rolls.values()) {
@@ -41,9 +42,19 @@ export function performanceNotes(part: ScorePart, tempo: number): NoteEvent[] {
     const measured = chord.every(({ note }) =>
       note.arpeggioOffset !== undefined && Number.isFinite(note.arpeggioOffset) && note.arpeggioOffset >= 0,
     );
-    if (!measured) chord.sort((a, b) => a.note.midi! - b.note.midi!);
-    const shortest = Math.min(...chord.map(({ note }) => note.duration));
-    const spacing = Math.min(.04 * tempo / 60, .18 * tempo / 60 / (chord.length - 1), shortest / 2 / (chord.length - 1));
+    if (!measured) {
+      const descending = chord.find(({ note }) => note.arpeggioDirection)?.note.arpeggioDirection === 'down';
+      chord.sort((a, b) => descending ? b.note.midi! - a.note.midi! : a.note.midi! - b.note.midi!);
+    }
+    // A printed roll follows its first written value, even when a tie or pedal
+    // keeps the keys sounding longer. Wider chords can use up to half that value.
+    const printed = chord.every(({ note }) => note.arpeggioAttackDuration !== undefined);
+    const shortest = Math.min(...chord.map(({ index }) => {
+      const { duration, arpeggioAttackDuration } = part.notes[index];
+      return printed ? Math.min(duration, arpeggioAttackDuration!) : duration;
+    }));
+    const spread = printed ? shortest / 2 : Math.min(.25, .24 * tempo / 60, shortest / 2);
+    const spacing = Math.min(.125, shortest / 8, spread / (chord.length - 1));
     const offsets = chord.map(({ note }, index) => measured ? note.arpeggioOffset! : index * spacing);
     // A later edit may shorten a note below its measured delay. Scale the
     // whole roll in that case so the measured attack order still fits.

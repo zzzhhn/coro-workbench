@@ -50,7 +50,10 @@ runButton.addEventListener('click', async () => {
       notes: [{ id: 'n2', midi: 67, start: 0, duration: 6, velocity: 0.7 }],
     });
     await engine.play(project, options);
-    await wait(550);
+    // Device startup can outlast the first wall-clock sample. Wait for the
+    // audio clock to pass the same half-beat before measuring the output.
+    const startupDeadline = performance.now() + 1500;
+    while (state.beat <= 0.5 && performance.now() < startupDeadline) await wait(25);
     check('real_sample_playback_nonzero', state.playing && state.peak > 0.003 && state.beat > 0.5, {
       ...state,
     });
