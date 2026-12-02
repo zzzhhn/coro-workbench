@@ -12,7 +12,7 @@ import {
   scoreMeasureOf,
   systemBox,
 } from '../lib/sourceMap';
-import { reviewKindLabels, type ReviewIssue, type ReviewKind } from '../lib/noteInput';
+import { reviewKindLabels, sameIssue, type ReviewIssue, type ReviewKind } from '../lib/noteInput';
 
 interface Props {
   project: ScoreProject;
@@ -61,14 +61,19 @@ export default function SourceRegionPanel({
     return value;
   }, [issues]);
   const shown = filter ? issues.filter((issue) => issue.kind === filter) : issues;
+  const [shownCount, setShownCount] = useState(100);
+  const pageIssue = currentIssue?.measure === undefined ? currentIssue : undefined;
 
   // Follow the score: a measure on another page turns the page and zooms in.
   useEffect(() => {
-    if (region) {
+    if (pageIssue?.page !== undefined) {
+      setPage(pageIssue.page);
+      setWhole(!pageIssue.box);
+    } else if (region) {
       setPage(region.page);
       setWhole(false);
     }
-  }, [region?.page, region?.measure, region?.partIndex]);
+  }, [region?.page, region?.measure, region?.partIndex, pageIssue]);
   useEffect(() => {
     let live = true;
     const selected = pages[page];
@@ -92,11 +97,12 @@ export default function SourceRegionPanel({
   }, []);
 
   const size = pageSize(project, page);
-  const zoomed = Boolean(size && region && !whole && region.page === page);
+  const issueBox = pageIssue?.page === page ? pageIssue?.box : undefined;
+  const zoomed = Boolean(size && !whole && (issueBox || (!pageIssue && region?.page === page)));
   // Known part: centre on its band with a neighbouring staff of context; otherwise the whole system column.
   const partFocus = zoomed && partIndex !== undefined && region!.partIndex === partIndex;
   const focusBox =
-    zoomed && review
+    zoomed && issueBox ? issueBox : zoomed && review
       ? partFocus
         ? region!.box
         : (systemBox(review, page, omrMeasure) ?? region!.box)
@@ -149,12 +155,12 @@ export default function SourceRegionPanel({
         <div>
           <strong>原谱对照</strong>
           <span>
-            第 {measure} 小节
-            {region
+            {pageIssue ? pageIssue.page === undefined ? '全谱提示' : `原谱第 ${pageIssue.page + 1} 页` : `第 ${measure} 小节`}
+            {!pageIssue && (region
               ? ` · 原谱第 ${region.page + 1} 页`
               : review
                 ? ' · 该小节无坐标，显示整页'
-                : ' · 无识谱坐标，显示整页'}
+                : ' · 无识谱坐标，显示整页')}
           </span>
         </div>
         <button className="icon-button" aria-label="关闭原谱对照" title="关闭 (O)" onClick={onClose}>
@@ -188,9 +194,10 @@ export default function SourceRegionPanel({
         <button
           className={`text-tool ${zoomed ? 'active-tool' : ''}`}
           aria-pressed={zoomed}
-          disabled={!region}
+          disabled={pageIssue ? !pageIssue.box : !region}
           onClick={() => {
-            if (region) setPage(region.page);
+            if (pageIssue?.page !== undefined) setPage(pageIssue.page);
+            else if (region) setPage(region.page);
             setWhole((value) => !value);
           }}
           title="在当前小节局部与整页之间切换"
@@ -220,7 +227,7 @@ export default function SourceRegionPanel({
           >
             <img
               src={url}
-              alt={`原谱第 ${page + 1} 页${zoomed ? `，第 ${measure} 小节附近` : ''}`}
+              alt={`原谱第 ${page + 1} 页${zoomed ? issueBox ? '，识谱标记区域' : `，第 ${measure} 小节附近` : ''}`}
               draggable={false}
               style={{
                 width: size.width * scale,
@@ -231,21 +238,22 @@ export default function SourceRegionPanel({
             {columns.map((item) => (
               <span
                 key={item.omr}
-                className={`source-box ${item.omr === omrMeasure ? 'current' : ''} ${flagged.has(`${item.measure}`) ? 'flagged' : ''}`}
+                className={`source-box ${!pageIssue && item.omr === omrMeasure ? 'current' : ''} ${flagged.has(`${item.measure}`) ? 'flagged' : ''}`}
                 data-measure={item.measure}
                 style={place(item.box)}
               >
                 <i>{item.measure}</i>
               </span>
             ))}
-            {region && region.page === page && (
+            {issueBox && <span className="source-box current" data-testid="source-issue-box" style={place(issueBox)} />}
+            {!pageIssue && region && region.page === page && (
               <span
                 className={`source-box part-band ${region.estimated ? 'estimated' : ''}`}
                 data-testid="source-part-band"
                 style={place(region.box)}
               />
             )}
-            {region?.point && region.page === page && (
+            {!pageIssue && region?.point && region.page === page && (
               <span
                 className="source-anchor"
                 data-testid="source-anchor"
@@ -285,22 +293,18 @@ export default function SourceRegionPanel({
             ))}
         </div>
         <ol>
-          {shown.slice(0, 300).map((issue, index) => (
+          {shown.slice(0, shownCount).map((issue, index) => (
             <li key={`${issue.kind}-${issue.measure}-${issue.partId ?? ''}-${issue.noteId ?? index}`}>
               <button
                 className={`${issue.severity} ${
-                  currentIssue &&
-                  currentIssue.kind === issue.kind &&
-                  currentIssue.measure === issue.measure &&
-                  currentIssue.noteId === issue.noteId &&
-                  currentIssue.message === issue.message
+                  currentIssue && sameIssue(currentIssue, issue)
                     ? 'current'
                     : ''
                 }`}
                 onClick={() => onIssue(issue)}
                 title={issue.evidence}
               >
-                <span>第 {issue.measure} 小节</span>
+                <span>{issue.measure !== undefined ? `第 ${issue.measure} 小节` : issue.page !== undefined ? `原谱第 ${issue.page + 1} 页` : '全谱提示'}</span>
                 <em>{reviewKindLabels[issue.kind]}</em>
                 <small>{describe(issue)}</small>
               </button>
@@ -308,7 +312,8 @@ export default function SourceRegionPanel({
           ))}
           {!shown.length && <li className="subtle-note">没有此类可疑项；仍需逐小节对照原谱。</li>}
         </ol>
-        <p className="subtle-note">[ ] 按当前筛选逐项跳转；“全部”跳过仅供参考的条目（如已贴附的文字）。</p>
+        {shownCount < shown.length && <button className="text-tool" onClick={() => setShownCount(n => n + 100)}>显示更多</button>}
+        <p className="subtle-note">[ ] 跳到谱面上的校对位置。点击带页码的条目可查看原图。</p>
       </section>
     </aside>
   );

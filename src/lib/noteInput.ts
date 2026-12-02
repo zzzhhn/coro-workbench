@@ -4,7 +4,7 @@
 // official shortcut page and hands-on use; see docs/CRESCENDO_INTERACTION_MAP.md).
 // Everything here is an independent Coro implementation over Coro's own
 // ScoreProject model; no Crescendo code, assets or file formats are used.
-import type { NoteEvent, ScoreProject } from './types';
+import type { NoteEvent, OmrBox, ScoreProject } from './types';
 import { beatsPerBar, normalizeKey } from './music';
 import { editId, type Selection } from './editor';
 import { omrReviewOf, sourceRefOf, type OmrIssueKind } from './omrReview';
@@ -351,13 +351,17 @@ export interface ReviewIssue {
   kind: ReviewKind;
   /** 'info' items are listed but skipped by [ ] unless explicitly filtered to. */
   severity: 'check' | 'info';
-  measure: number;
+  /** Absent for findings that only have a location on a PDF page. */
+  measure?: number;
+  beat?: number;
   /** Present when the issue is tied to a Coro note (overlap, low confidence, OMR note ref). */
   partId?: string;
   noteId?: string;
   message: string;
   /** OMR page/box for source-image view. */
   page?: number;
+  box?: OmrBox;
+  sourceIndex?: number;
   evidence?: string;
 }
 
@@ -419,14 +423,16 @@ export function reviewIssues(project: ScoreProject): ReviewIssue[] {
       order: -1,
     });
   const review = omrReviewOf(project);
-  for (const item of review?.issues ?? []) {
-    const part = item.partIndex === undefined ? undefined : project.parts[item.partIndex];
+  const anchors = new Map(review?.notes.map(anchor => [anchor.ref, anchor]));
+  for (const [sourceIndex, item] of (review?.issues ?? []).entries()) {
+    const anchor = item.noteRef ? anchors.get(item.noteRef) : undefined;
+    const partIndex = item.partIndex ?? anchor?.partIndex;
+    const part = partIndex === undefined ? undefined : project.parts[partIndex];
     const note = item.noteRef && part ? part.notes.find((candidate) => sourceRefOf(candidate) === item.noteRef) : undefined;
-    const measure = note
-      ? Math.floor(note.start / bar) + 1
-      : item.measure === undefined
-        ? 1
-        : scoreMeasureOf(project, item.partIndex ?? 0, item.measure);
+    const printed = item.measure ?? anchor?.measure;
+    const mapped = note ? Math.floor(note.start / bar) + 1
+      : printed === undefined ? undefined : scoreMeasureOf(project, partIndex ?? 0, printed);
+    const measure = mapped !== undefined && mapped >= 1 && mapped <= project.measures ? mapped : undefined;
     issues.push({
       kind: item.kind,
       severity: item.severity === 'info' ? 'info' : 'check',
@@ -434,28 +440,37 @@ export function reviewIssues(project: ScoreProject): ReviewIssue[] {
       partId: part?.id,
       noteId: note?.id,
       message: item.message,
-      page: item.page,
+      page: item.page ?? anchor?.page,
+      box: item.box,
+      sourceIndex,
       evidence: item.evidence,
-      start: note ? note.start : (measure - 1) * bar,
-      order: item.partIndex ?? -1,
+      start: note?.start ?? (measure === undefined ? Infinity : (measure - 1) * bar),
+      order: partIndex ?? -1,
     });
   }
   const rank = (kind: ReviewKind) => (kind === 'overlap' ? 0 : kind === 'low-confidence' ? 2 : 1);
   return issues
     .sort((a, b) => a.start - b.start || a.order - b.order || rank(a.kind) - rank(b.kind))
-    .map(({ start: _start, order: _order, ...issue }) => issue);
+    .map(({ start, order: _order, ...issue }) => ({ ...issue, beat: Number.isFinite(start) ? start : undefined }));
 }
 
 /**
  * Items [ ] walk through: the active filter, or by default every 'check' item
  * ('info' such as attached text is shown but not stepped through).
  */
-export function navigableIssues(issues: ReviewIssue[], filter?: ReviewKind): ReviewIssue[] {
-  return filter ? issues.filter((issue) => issue.kind === filter) : issues.filter((issue) => issue.severity === 'check');
+type LocatedIssue = ReviewIssue & { measure: number };
+
+function onScore(issue: ReviewIssue): issue is LocatedIssue {
+  return issue.measure !== undefined;
 }
 
-const sameIssue = (a: ReviewIssue, b: ReviewIssue) =>
-  a.kind === b.kind && a.measure === b.measure && a.partId === b.partId && a.noteId === b.noteId && a.message === b.message;
+export function navigableIssues(issues: ReviewIssue[], filter?: ReviewKind) {
+  return issues.filter(onScore).filter(issue => filter ? issue.kind === filter : issue.severity === 'check');
+}
+
+export const sameIssue = (a: ReviewIssue, b: ReviewIssue) =>
+  a.kind === b.kind && a.measure === b.measure && a.partId === b.partId && a.noteId === b.noteId &&
+  a.sourceIndex === b.sourceIndex && a.beat === b.beat && a.message === b.message;
 
 /**
  * Cycle to the next/previous issue. `current` is the issue last visited (so
@@ -464,15 +479,17 @@ const sameIssue = (a: ReviewIssue, b: ReviewIssue) =>
  */
 export function nextIssue(
   project: ScoreProject,
-  issues: ReviewIssue[],
+  candidates: ReviewIssue[],
   selection: Selection | undefined,
   beat: number,
   direction: 1 | -1,
   current?: ReviewIssue,
-): ReviewIssue | undefined {
+): LocatedIssue | undefined {
+  const issues = candidates.filter(onScore);
   if (!issues.length) return undefined;
   const bar = beatsPerBar(project);
-  const startOf = (issue: ReviewIssue): number => {
+  const startOf = (issue: LocatedIssue): number => {
+    if (issue.beat !== undefined) return issue.beat;
     const note = issue.noteId
       ? project.parts.find((p) => p.id === issue.partId)?.notes.find((n) => n.id === issue.noteId)
       : undefined;

@@ -2,7 +2,7 @@ import type { ArrangementSectionPlan } from './types';
 
 /** Stable project-format keys shared by import, the workbench and auditions. */
 export const arrangementMethods = {
-  v2: '默认编配',
+  v2: '合唱配和声',
   'source-chant': '源谱吟唱',
   'open-chant': '舒展吟唱',
   lyrical: '乐句渐进',

@@ -130,6 +130,30 @@ describe('one review queue with OMR reasons', () => {
   it('twinkle is clean: nothing to step through', () => {
     expect(navigableIssues(reviewIssues(load('twinkle')))).toEqual([]);
   });
+  it('keeps OCR page text on its own page and cycles only through locations on the score', () => {
+    const project = load('twinkle', review => {
+      review.issues.push(
+        { kind: 'text-discarded', severity: 'check', page: 0, box: [5, 5, 30, 20], message: 'Page footer' },
+        { kind: 'engine-warning', severity: 'check', message: 'Document notice' },
+        { kind: 'engine-warning', severity: 'check', page: 0, partIndex: 0, measure: 90, message: 'Beyond the score' },
+        ...[1, 2].map(x => ({
+          kind: 'text-discarded' as const, severity: 'check' as const, partIndex: 0,
+          measure: 3, page: 0, box: [x, 20, x + 20, 40] as [number, number, number, number], message: 'Repeated text',
+        })),
+      );
+    });
+    const issues = reviewIssues(project);
+    const footer = issues.find(item => item.message === 'Page footer');
+    expect(footer).toMatchObject({ page: 0, box: [5, 5, 30, 20], measure: undefined });
+    expect(issues.find(item => item.message === 'Beyond the score')).toMatchObject({ page: 0, measure: undefined });
+    const queue = navigableIssues(issues);
+    expect(queue.map(issue => issue.measure)).toEqual([3, 3]);
+    expect(navigableIssues(issues, 'text-discarded')).toEqual(queue);
+    const first = nextIssue(project, issues, undefined, 0, 1)!;
+    const second = nextIssue(project, issues, undefined, 0, 1, first)!;
+    expect(second.sourceIndex).not.toBe(first.sourceIndex);
+    expect(nextIssue(project, issues, undefined, 0, 1, second)).toBe(first);
+  });
   it('info items are listed but [ ] skips them unless filtered to; filter restricts stepping', () => {
     const project = load('airds-air', (review) => {
       review.issues.push({
@@ -160,14 +184,14 @@ describe('one review queue with OMR reasons', () => {
         kind: 'no-anchor',
         severity: 'check',
         page: 0,
-        partIndex: 0,
-        measure: target.measure,
         noteRef: target.ref,
         message: '这个音在原图上没有定位点',
       });
     });
-    const issue = reviewIssues(project).find((item) => item.kind === 'no-anchor')!;
+    const issue = navigableIssues(reviewIssues(project)).find((item) => item.kind === 'no-anchor')!;
     const note = project.parts[0].notes.find((item) => item.id === issue.noteId)!;
+    expect(issue.partId).toBe(project.parts[0].id);
+    expect(issue.measure).toBe(project.source.omrReview!.notes[5].measure);
     expect(note.sourceRef).toBe(project.source.omrReview!.notes[5].ref);
     expect(regionFor(project, issue.measure, 0, note.id)?.point).toBeUndefined();
   });

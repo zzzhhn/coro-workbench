@@ -1,16 +1,5 @@
-import { test, expect, type Page } from '@playwright/test';
-import { readFile } from 'node:fs/promises';
-
-async function exportedProject(page: Page) {
-  await page.getByRole('button', { name: '导出', exact: true }).click();
-  await page.getByRole('radio', { name: /^Coro 工程/ }).click();
-  const pending = page.waitForEvent('download');
-  await page.getByRole('button', { name: '导出文件', exact: true }).click();
-  const download = await pending;
-  if (await page.getByRole('button', { name: '导出文件', exact: true }).isVisible())
-    await page.keyboard.press('Escape');
-  return JSON.parse(await readFile((await download.path())!, 'utf8'));
-}
+import { test, expect } from '@playwright/test';
+import { exportedProject, openDemoWorkspace } from './workspace-helpers';
 type Chord = { start: number; duration: number; symbol: string };
 
 test('click a chord on the paper to edit in place; Tab walks chords; K adds one over a note', async ({
@@ -18,7 +7,7 @@ test('click a chord on the paper to edit in place; Tab walks chords; K adds one 
 }) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.goto('/');
+  await openDemoWorkspace(page);
   await expect(page.getByTestId('score-chord').first()).toBeVisible();
   const before = await exportedProject(page);
 

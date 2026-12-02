@@ -1,11 +1,123 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { UploadSimple } from '@phosphor-icons/react';
 import App from '../App';
-import { createBlankProject } from '../lib/demo';
-import { downloadFile, inspectWorkspace, replaceUnreadableWorkspace, type WorkspaceState } from '../lib/storage';
+import { createBlankProject, createDemoProject } from '../lib/demo';
+import { preserveImportCollision } from '../lib/library';
+import { downloadFile, inspectWorkspace, replaceUnreadableWorkspace, saveWorkspace, type WorkspaceState } from '../lib/storage';
+import type { ScoreProject } from '../lib/types';
+import ImportDialog, { PENDING_ANALYSIS_KEY } from './ImportDialog';
+import './workspace-entry.css';
 
 function downloadCache(raw: string) {
   const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-');
   downloadFile(raw, `Coro-原始缓存-${stamp}.txt`, 'text/plain;charset=utf-8');
+}
+
+function pendingAnalysis() {
+  try {
+    return /^(?:omr:)?[a-f0-9]{32}$/.test(localStorage.getItem(PENDING_ANALYSIS_KEY) ?? '');
+  } catch {
+    return false;
+  }
+}
+
+function EmptyWorkspace() {
+  const [workspace, setWorkspace] = useState<WorkspaceState>();
+  const [importing, setImporting] = useState(pendingAnalysis);
+  const [demoBusy, setDemoBusy] = useState(false);
+  const [failure, setFailure] = useState('');
+  const importButton = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (workspace) return;
+    document.title = 'Coro 合声';
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'o') return;
+      event.preventDefault();
+      if (importing || demoBusy) return;
+      importButton.current?.focus();
+      setFailure('');
+      setImporting(true);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [workspace, importing, demoBusy]);
+
+  const openWorkspace = async (next: WorkspaceState) => {
+    await preserveImportCollision(next);
+    // Preserve any workspace saved by another tab while the import was in progress.
+    if (inspectWorkspace().kind !== 'empty') throw new Error('本机工程已变化，请刷新页面后重试。');
+    saveWorkspace(next);
+    setWorkspace(next);
+    return true;
+  };
+  const openProject = (source: ScoreProject) => openWorkspace({
+    source,
+    active: 'source',
+    savedAt: new Date().toISOString(),
+  });
+  const openDemo = async () => {
+    setImporting(false);
+    setFailure('');
+    setDemoBusy(true);
+    try {
+      await openProject(createDemoProject());
+    } catch (cause) {
+      setFailure(cause instanceof Error ? cause.message : '未能打开示例，请重试。');
+    } finally {
+      setDemoBusy(false);
+    }
+  };
+
+  if (workspace) return <App initialWorkspace={workspace} resumePendingImport={false} />;
+
+  return (
+    <>
+      <main className="workspace-entry" aria-labelledby="workspace-entry-title">
+        <section className="workspace-entry-content">
+          <h1 id="workspace-entry-title">
+            <span className="brand-mark" aria-hidden="true">C</span>
+            <span className="brand-word">coro<span className="brand-chinese">合声</span></span>
+          </h1>
+          <div className="workspace-entry-actions">
+            <button
+              className="primary-button"
+              type="button"
+              ref={importButton}
+              disabled={demoBusy}
+              aria-keyshortcuts="Meta+O Control+O"
+              onClick={() => {
+                setFailure('');
+                setImporting(true);
+              }}
+            >
+              <UploadSimple size={19} aria-hidden="true" />
+              导入乐谱或音频
+            </button>
+            <button className="secondary-button" type="button" disabled={demoBusy} onClick={() => void openDemo()}>
+              {demoBusy ? '正在打开…' : '打开示例'}
+            </button>
+          </div>
+          <p>支持 MusicXML、MIDI、PDF、音频及 .coro 工程</p>
+          {pendingAnalysis() && (
+            <button className="text-button workspace-entry-resume" type="button" disabled={demoBusy}
+              onClick={() => setImporting(true)}>
+              查看导入进度
+            </button>
+          )}
+          {failure && <p className="error-message" role="alert">{failure}</p>}
+        </section>
+      </main>
+      {importing && (
+        <ImportDialog
+          onClose={() => setImporting(false)}
+          onImport={openProject}
+          onWorkspace={openWorkspace}
+          onDemo={() => void openDemo()}
+        />
+      )}
+    </>
+  );
 }
 
 export default function WorkspaceGate({ initialWorkspace }: { initialWorkspace?: WorkspaceState }) {
@@ -13,8 +125,10 @@ export default function WorkspaceGate({ initialWorkspace }: { initialWorkspace?:
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
 
-  if (result.kind === 'ready' || result.kind === 'empty')
-    return <App initialWorkspace={initialWorkspace ?? (result.kind === 'ready' ? result.workspace : undefined)} />;
+  if (result.kind === 'ready') return <App initialWorkspace={initialWorkspace ?? result.workspace} />;
+  if (result.kind === 'empty') return initialWorkspace
+    ? <App initialWorkspace={initialWorkspace} />
+    : <EmptyWorkspace />;
 
   const retry = () => {
     setFailure('');

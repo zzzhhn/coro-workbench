@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
-import { ArrowDown, ArrowSquareOut, CaretDown, FileText, Info } from '@phosphor-icons/react';
+import { ArrowDown, ArrowSquareOut, Headphones, Info } from '@phosphor-icons/react';
 import type { ScoreProject } from '../lib/types';
 import { downloadFile, parseProject } from '../lib/storage';
 import { resolveLocalAsset } from '../lib/projectBundle';
-import { Headphones } from '@phosphor-icons/react';
 import { pitchVerificationSummary } from '../lib/verificationSummary';
 import { VOCAL_INPUT_LABELS, type VocalInputChoice } from '../lib/vocalRebuild';
 import { pitchEvidenceJobId } from '../lib/pitchReview';
 import { pipelineStatus } from '../lib/provenance';
+import Modal from './Modal';
 
 type PipelineManifest = {
   timeline: Array<{ stage: string; label: string; layer: string; seconds: number | null }>;
@@ -27,6 +27,7 @@ const LAYER_LABELS: Record<string, string> = {
 
 export default function SourceEvidence({
   project,
+  onClose,
   onImportCopy,
   onMessage,
   onSeek,
@@ -36,6 +37,7 @@ export default function SourceEvidence({
   onReanalyze,
 }: {
   project: ScoreProject;
+  onClose: () => void;
   onImportCopy: (project: ScoreProject) => Promise<boolean>;
   onMessage: (message: string, error?: boolean) => void;
   onSeek?: (seconds: number) => void;
@@ -45,7 +47,6 @@ export default function SourceEvidence({
   /** Re-transcribe this song with the current pipeline (opens the import dialog). */
   onReanalyze?: () => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
   const [page, setPage] = useState(0);
   const [pageUrl, setPageUrl] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -121,7 +122,7 @@ export default function SourceEvidence({
   // Every hook runs before the early return; hook order must not depend on the project.
   const pipeline = pipelineState && pipelineState.job === evidenceJobId ? pipelineState.value : undefined;
   useEffect(() => {
-    if (!expanded || !evidenceJobId || pipelineState?.job === evidenceJobId) return;
+    if (!evidenceJobId || pipelineState?.job === evidenceJobId) return;
     let live = true;
     fetch(`/api/projects/${evidenceJobId}/pipeline`)
       .then((response) => (response.ok ? response.json() : null))
@@ -130,7 +131,7 @@ export default function SourceEvidence({
     return () => {
       live = false;
     };
-  }, [expanded, evidenceJobId, pipelineState?.job]);
+  }, [evidenceJobId, pipelineState?.job]);
   if (!analysis && !pages.length) return null;
   const getRaw = async (open: boolean) => {
     if (!rawUrl || !/^\/api\/projects\/[a-f0-9]{32}\/(?:raw|game-raw)$/.test(rawUrl)) return;
@@ -168,8 +169,8 @@ export default function SourceEvidence({
     }
   };
   const provenance = pipelineStatus(project);
-  return (
-    <section className={`source-evidence ${expanded ? 'expanded' : ''}`}>
+  const content = (
+    <section className="source-evidence expanded in-dialog">
       {provenance.kind === 'legacy' && (
         <div className="legacy-pipeline" role="status">
           <Info size={15} />
@@ -184,22 +185,9 @@ export default function SourceEvidence({
         </div>
       )}
       <div className="source-evidence-bar">
-        <button
-          className="evidence-toggle"
-          aria-expanded={expanded}
-          onClick={() => setExpanded((value) => !value)}
-        >
-          {pages.length ? <FileText size={16} /> : <Info size={16} />}
-          <span>{pages.length ? `原谱对照 · ${pages.length} 页` : project.arrangement ? '原曲转写修正提案' : '转写修正提案'}</span>
-          {analysis?.uncertaintyIntervals?.length ? (
-            <b className="uncertainty-count">{analysis.uncertaintyIntervals.length} 段待定</b>
-          ) : null}
-          <CaretDown size={13} />
-        </button>
         <span className="evidence-summary">
-          {analysis?.rhythm
-            ? `${analysis.rhythm.bpm.toFixed(1)} BPM · ${displayedTransforms.length} 项处理，${rawUrl ? '原始结果保留' : '提案来源记录'}`
-            : project.source.engine}
+          {[project.source.filename, project.source.engine, pages.length ? `${pages.length} 页` : undefined,
+            analysis?.rhythm ? `${analysis.rhythm.bpm.toFixed(1)} BPM` : undefined].filter(Boolean).join(' · ')}
         </span>
         {rawUrl && (
           <button className="text-button" disabled={busy} onClick={() => void getRaw(false)}>
@@ -219,7 +207,6 @@ export default function SourceEvidence({
           </button>
         )}
       </div>
-      {expanded && (
         <div className="source-evidence-body">
           {analysis?.quality?.decoderProfile === 'rosvot' && (
             <div className="pitch-verification">
@@ -368,7 +355,7 @@ export default function SourceEvidence({
             </>
           )}
         </div>
-      )}
     </section>
   );
+  return <Modal title={pages.length ? '原谱资料' : '识别资料'} onClose={onClose} wide>{content}</Modal>;
 }

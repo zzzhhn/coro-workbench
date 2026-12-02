@@ -1,27 +1,19 @@
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
-import type { Page } from '@playwright/test';
-
-async function exportedProject(page: Page) {
-  await page.getByRole('button', { name: '导出', exact: true }).click();
-  await page.getByRole('radio', { name: /^Coro 工程/ }).click();
-  const pending = page.waitForEvent('download');
-  await page.getByRole('button', { name: '导出文件', exact: true }).click();
-  const download = await pending;
-  return JSON.parse(await readFile((await download.path())!, 'utf8'));
-}
+import { createBlankProject } from '../../src/lib/demo';
+import { exportedProject, openDemoWorkspace } from './workspace-helpers';
 
 test('original -> vocal arrangement -> editable score -> MIDI export', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.goto('/');
+  await openDemoWorkspace(page);
   await expect(page.getByRole('heading', { name: 'Blue Hour', exact: true })).toBeVisible();
   await expect(page.getByTestId('score-note').first()).toBeVisible();
   const originalNotes = await page.getByTestId('score-note').count();
-  await page.getByRole('button', { name: /一键编成阿卡贝拉/ }).click();
+  await page.getByRole('button', { name: '生成阿卡贝拉', exact: true }).click();
   await page.getByRole('button', { name: '生成阿卡贝拉谱', exact: true }).click();
   await expect(page.getByRole('tab', { name: /阿卡贝拉/ })).toHaveAttribute('aria-selected', 'true');
-  await expect(page.locator('.source-badge')).toHaveText('阿卡贝拉编配稿');
+  await expect(page.getByRole('button', { name: '重新编配', exact: true })).toBeVisible();
   await expect(page.locator('.arrangement-version-heading')).toContainText('当前编配');
   // Click painted notation, not the potentially empty center of an SVG group.
   await page.getByTestId('score-note').first().locator('path').first().click();
@@ -34,20 +26,71 @@ test('original -> vocal arrangement -> editable score -> MIDI export', async ({ 
   await page.getByRole('button', { name: '撤销', exact: true }).click();
   await page.getByRole('button', { name: '撤销', exact: true }).click();
   await page.getByRole('tab', { name: '原曲总谱', exact: true }).click();
-  await expect(page.locator('.source-badge')).toHaveText('原创示例');
+  await expect(page.getByRole('tab', { name: '原曲总谱', exact: true })).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByTestId('score-note')).toHaveCount(originalNotes);
   await page.getByRole('tab', { name: /阿卡贝拉/ }).click();
   await page.getByRole('button', { name: '导出', exact: true }).click();
-  await page.getByRole('radio', { name: /^MIDI / }).click();
+  await page.getByRole('button', { name: '更多格式', exact: true }).click();
+  await page.getByRole('radio', { name: 'MIDI', exact: true }).check();
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: '导出文件', exact: true }).click();
   expect((await download).suggestedFilename()).toMatch(/\.mid$/);
   expect(errors).toEqual([]);
 });
 
+test('practice WAV exports the selected part independently of the playback mix', async ({ page }) => {
+  const score = createBlankProject();
+  score.title = '练习音频测试';
+  score.measures = 1;
+  const note = { id: 'piano-note', midi: 60, start: 2, duration: 1, velocity: .8 };
+  score.parts[0].solo = true;
+  score.parts[0].notes = [note];
+  score.parts.push({
+    ...score.parts[0],
+    id: 'flute',
+    name: '长笛练习声部',
+    shortName: 'Flute',
+    instrument: 'flute',
+    program: 73,
+    solo: false,
+    muted: true,
+    notes: [{ ...note, id: 'flute-note', midi: 72, start: 0 }],
+  });
+  await page.addInitScript((source) => {
+    localStorage.setItem('coro.session.v1', JSON.stringify({ source, active: 'source', savedAt: source.updatedAt }));
+  }, score);
+  await page.goto('/');
+  await page.getByRole('button', { name: '排练室', exact: true }).click();
+  await page.getByRole('combobox', { name: '谱面声部', exact: true }).selectOption('flute');
+  await page.getByRole('button', { name: '导出', exact: true }).click();
+
+  const dialog = page.getByRole('dialog', { name: '导出', exact: true });
+  const wav = dialog.getByRole('radio', { name: '练习音频 WAV', exact: true });
+  await wav.check();
+  await expect(wav).toBeChecked();
+  const scope = dialog.getByLabel('导出声部');
+  await expect(scope).toHaveValue('flute');
+  await scope.selectOption({ label: '完整总谱 · 2 个声部' });
+  await expect(scope).toHaveValue('');
+  await scope.selectOption('flute');
+  const downloading = page.waitForEvent('download');
+  await dialog.getByRole('button', { name: '导出文件', exact: true }).click();
+  const download = await downloading;
+  expect(download.suggestedFilename()).toBe('练习音频测试-Flute-rehearsal.wav');
+  const bytes = await readFile((await download.path())!);
+  expect(bytes.subarray(0, 4).toString()).toBe('RIFF');
+  expect(bytes.subarray(8, 12).toString()).toBe('WAVE');
+  const bytesPerSecond = bytes.readUInt32LE(28);
+  const samples = bytes.subarray(44);
+  // The muted flute plays before one second. The soloed piano enters after it.
+  expect(samples.subarray(0, bytesPerSecond).some((byte) => byte !== 0)).toBe(true);
+  expect(samples.subarray(bytesPerSecond).every((byte) => byte === 0)).toBe(true);
+  expect((await exportedProject(page)).parts).toEqual(score.parts);
+});
+
 test('mobile app fits viewport with independent score scrolling', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/');
+  await openDemoWorkspace(page);
   await expect(page.getByRole('button', { name: '显示声部面板', exact: true })).toBeVisible();
   const dimensions = await page.evaluate(() => ({
     viewport: window.innerWidth,
@@ -57,7 +100,8 @@ test('mobile app fits viewport with independent score scrolling', async ({ page 
   expect(dimensions.page).toBe(dimensions.viewport);
   expect(dimensions.score).toBeGreaterThan(dimensions.viewport);
   await page.getByRole('button', { name: '显示声部面板', exact: true }).click();
-  await expect(page.getByRole('button', { name: /导入音乐/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: '工程库', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '导入乐谱或音频', exact: true })).toHaveCount(1);
 });
 
 test('real audio transport checks in an isolated original fixture', async ({ page }) => {
@@ -69,7 +113,7 @@ test('real audio transport checks in an isolated original fixture', async ({ pag
 });
 
 test('rehearsal scope and quick loops do not change score content', async ({ page }) => {
-  await page.goto('/');
+  await openDemoWorkspace(page);
   await expect(page.getByTestId('score-note').first()).toBeVisible();
   const before = await exportedProject(page);
   await page.getByRole('button', { name: '排练室', exact: true }).click();
@@ -82,7 +126,7 @@ test('rehearsal scope and quick loops do not change score content', async ({ pag
     'aria-pressed',
     'true',
   );
-  await expect(page.getByRole('button', { name: '音符', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '音符输入', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: '关闭播放设置', exact: true }).click();
   await page.getByTestId('score-note').first().locator('path').first().click();
   await page.keyboard.press('ArrowUp');
@@ -90,13 +134,13 @@ test('rehearsal scope and quick loops do not change score content', async ({ pag
   const after = await exportedProject(page);
   expect(after.parts).toEqual(before.parts);
   expect(after.chords).toEqual(before.chords);
-  await page.getByRole('button', { name: '编配工作台', exact: true }).click();
-  await expect(page.getByRole('button', { name: '音符', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '返回编辑', exact: true }).click();
+  await expect(page.getByRole('button', { name: '音符输入', exact: true })).toBeVisible();
 });
 
 test('single-part phone rehearsal fits without horizontal score scrolling', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/');
+  await openDemoWorkspace(page);
   await page.getByRole('button', { name: '排练室', exact: true }).click();
   await page.getByRole('button', { name: '显示声部面板', exact: true }).click();
   await page.getByRole('button', { name: '练习 长笛 · 主旋律', exact: true }).click();
@@ -112,13 +156,13 @@ test('single-part phone rehearsal fits without horizontal score scrolling', asyn
   });
   expect(bounds.page).toBe(bounds.viewport);
   expect(bounds.score).toBeLessThanOrEqual(bounds.width + 1);
-  await page.getByRole('button', { name: '编配工作台', exact: true }).click();
+  await page.getByRole('button', { name: '返回编辑', exact: true }).click();
   await page.getByTestId('score-note').first().locator('path').first().click();
   await expect(page.getByLabel('音符歌词', { exact: true })).toBeVisible();
 });
 
 test('clicking Pause after editing a loop field commits the range without restarting playback', async ({ page }) => {
-  await page.goto('/');
+  await openDemoWorkspace(page);
   await page.getByRole('button', { name: '排练室', exact: true }).click();
   await page.getByRole('button', { name: '循环第 5 至 8 小节', exact: true }).click();
   await page.getByRole('button', { name: '播放', exact: true }).click();
@@ -132,7 +176,7 @@ test('clicking Pause after editing a loop field commits the range without restar
 });
 
 test('playback settings disclose controls and retain active state after Escape', async ({ page }) => {
-  await page.goto('/');
+  await openDemoWorkspace(page);
   const trigger = page.getByRole('button', { name: /^播放设置/ });
   const loop = page.getByRole('button', { name: '小节循环', exact: true });
   await expect(loop).not.toBeVisible();
@@ -157,7 +201,7 @@ test('playback settings disclose controls and retain active state after Escape',
 
 test('switching a mobile rehearsal part keeps the current measure in view', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/');
+  await openDemoWorkspace(page);
   await page.getByRole('button', { name: '排练室', exact: true }).click();
   await page.getByRole('spinbutton', { name: '跳转小节', exact: true }).fill('6');
   await page.getByRole('spinbutton', { name: '跳转小节', exact: true }).press('Enter');

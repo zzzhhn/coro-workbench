@@ -130,6 +130,8 @@ export interface OmrReview {
 }
 
 export interface SourceInfo {
+  /** Library tag. Older audio and OMR drafts start pending until the musician clears it. */
+  reviewPending?: boolean;
   /** Optional marked form of this written score, on its current measure clock. */
   arrangementSections?: ArrangementSectionPlan[];
   kind: 'demo' | 'audio' | 'midi' | 'musicxml' | 'manual' | 'omr';

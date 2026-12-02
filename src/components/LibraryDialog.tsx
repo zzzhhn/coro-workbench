@@ -20,6 +20,14 @@ const filters = [
   ['results', '转谱结果'],
 ] as const;
 
+function ReviewTag({ project, onChange }: { project: ScoreProject; onChange?: (pending: boolean) => void }) {
+  const pending = project.source.reviewPending ?? ['omr', 'audio'].includes(project.source.kind);
+  if (!onChange) return pending ? <em className="library-review-tag">待校对</em> : null;
+  return <button type="button" className={`library-review-tag${pending ? '' : ' cleared'}`}
+    aria-label="待校对" aria-pressed={pending} title={pending ? '移除待校对标签' : '添加待校对标签'}
+    onClick={() => onChange(!pending)}>{pending ? '待校对' : '标记待校对'}</button>;
+}
+
 export default function LibraryDialog({
   workspace,
   onClose,
@@ -29,6 +37,7 @@ export default function LibraryDialog({
   onDemo,
   onExport,
   onChooseImport,
+  onReviewChange,
 }: {
   workspace: WorkspaceState;
   onClose: () => void;
@@ -38,6 +47,7 @@ export default function LibraryDialog({
   onDemo: () => Promise<boolean>;
   onExport: () => void;
   onChooseImport: () => void;
+  onReviewChange?: (pending: boolean) => void;
 }) {
   const [entries, setEntries] = useState<LibraryEntry[]>([]);
   const [filter, setFilter] = useState<(typeof filters)[number][0]>('recent');
@@ -107,7 +117,7 @@ export default function LibraryDialog({
       <div className="library-item current-project">
         <MusicNotes size={24} />
         <div>
-          <strong>{workspace.source.title}</strong>
+          <strong>{workspace.source.title}<ReviewTag project={workspace.source} onChange={onReviewChange} /></strong>
           <span>当前工程 · {exportState}</span>
         </div>
         <button className="secondary-button" onClick={onExport} disabled={busy}>
@@ -189,7 +199,7 @@ export default function LibraryDialog({
               >
                 {entry.kind === 'version' ? <ClockCounterClockwise size={20} /> : <MusicNotes size={20} />}
                 <div>
-                  <strong>{entry.name ?? entry.workspace.source.title}</strong>
+                  <strong>{entry.name ?? entry.workspace.source.title}<ReviewTag project={entry.workspace.source} /></strong>
                   <span>
                     {entry.kind === 'version' ? `${entry.workspace.source.title} · 打开为副本 · ` : ''}
                     {new Date(entry.workspace.savedAt).toLocaleString('zh-CN')}

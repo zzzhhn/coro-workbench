@@ -1,23 +1,12 @@
-import { test, expect } from '@playwright/test';
-import { readFile } from 'node:fs/promises';
-import type { Page } from '@playwright/test';
-
-async function exportedProject(page: Page) {
-  await page.getByRole('button', { name: '导出', exact: true }).click();
-  await page.getByRole('radio', { name: /^Coro 工程/ }).click();
-  const pending = page.waitForEvent('download');
-  await page.getByRole('button', { name: '导出文件', exact: true }).click();
-  const download = await pending;
-  await page.keyboard.press('Escape');
-  return JSON.parse(await readFile((await download.path())!, 'utf8'));
-}
+import { test, expect, type Page } from '@playwright/test';
+import { exportedProject, openDemoWorkspace } from './workspace-helpers';
 
 const heading = (page: Page) => page.locator('.selected-pitch h3');
 
 test('keyboard proof-reading: pitch, duration, rest, lyric flow and undo', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.goto('/');
+  await openDemoWorkspace(page);
   await expect(page.getByTestId('score-note').first()).toBeVisible();
   const before = await exportedProject(page);
 
@@ -79,7 +68,7 @@ test('keyboard proof-reading: pitch, duration, rest, lyric flow and undo', async
 });
 
 test('review queue jumps between overlaps and low-confidence notes', async ({ page }) => {
-  await page.goto('/');
+  await openDemoWorkspace(page);
   await expect(page.getByTestId('score-note').first()).toBeVisible();
   await page.getByTestId('score-note').first().locator('path').first().click();
   // Lengthen the first note over its neighbours: neighbours stay, overlap is queued.

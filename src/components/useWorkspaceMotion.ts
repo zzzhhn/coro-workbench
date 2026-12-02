@@ -17,15 +17,12 @@ export function useWorkspaceMotion(mode: 'workbench' | 'practice', active: Works
     const target = modeChanged && mode === 'practice'
       ? shell.querySelector('.practice-banner > div:first-child')
       : shell.querySelector('.header-project > span');
-    const status = shell.querySelector('.score-status > div:first-child');
     const style = window.getComputedStyle(shell);
     const duration = Number.parseFloat(style.getPropertyValue('--motion-standard'));
     const easing = style.getPropertyValue('--motion-out').trim();
     if (!Number.isFinite(duration)) return;
-    const animations = [target, status].flatMap((element) => element?.animate
-      ? [element.animate([{ opacity: 0.65 }, { opacity: 1 }], { duration, easing })]
-      : []);
-    const cancel = () => animations.forEach((animation) => animation.cancel());
+    const animation = target?.animate?.([{ opacity: 0.65 }, { opacity: 1 }], { duration, easing });
+    const cancel = () => animation?.cancel();
     preference.addEventListener('change', cancel);
     return () => {
       preference.removeEventListener('change', cancel);

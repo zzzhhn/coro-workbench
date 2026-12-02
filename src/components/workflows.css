@@ -9,6 +9,21 @@
   min-width: 0;
 }
 
+.library-review-tag.cleared { color: var(--muted); background: transparent; }
+button.library-review-tag { min-height: 24px; }
+button.library-review-tag:hover { text-decoration: underline; }
+.library-review-tag {
+  display: inline-block;
+  margin-inline-start: 7px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  color: var(--warning);
+  background: var(--warning-bg);
+  font-size: 10px;
+  font-style: normal;
+  white-space: nowrap;
+}
+
 .workflow
   :is(.modal-description, .subtle-note, .engine-status, .privacy-line, .field-label, .export-progress) {
   margin: 0;

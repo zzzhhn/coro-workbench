@@ -1,16 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { readFile } from 'node:fs/promises';
-
-async function exportedProject(page: Page) {
-  await page.getByRole('button', { name: '导出', exact: true }).click();
-  await page.getByRole('radio', { name: /^Coro 工程/ }).click();
-  const pending = page.waitForEvent('download');
-  await page.getByRole('button', { name: '导出文件', exact: true }).click();
-  const download = await pending;
-  if (await page.getByRole('button', { name: '导出文件', exact: true }).isVisible())
-    await page.keyboard.press('Escape');
-  return JSON.parse(await readFile((await download.path())!, 'utf8'));
-}
+import { exportedProject, openDemoWorkspace } from './workspace-helpers';
 type Note = { id: string; midi: number | null; start: number; duration: number };
 
 /** Screen geometry of the n-th system's staff for a voice index, and its barlines. */
@@ -46,7 +35,7 @@ test('click-to-place: staff position -> pitch in key, x -> beat, chord merge, re
 }) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.goto('/');
+  await openDemoWorkspace(page);
   await expect(page.getByTestId('score-note').first()).toBeVisible();
   const before = await exportedProject(page);
 
@@ -92,7 +81,7 @@ test('click-to-place: staff position -> pitch in key, x -> beat, chord merge, re
 });
 
 test('click-to-place on an empty score writes the clicked pitches and beats', async ({ page }) => {
-  await page.goto('/');
+  await openDemoWorkspace(page);
   await expect(page.getByTestId('score-note').first()).toBeVisible();
   await page.getByRole('button', { name: '新建空白乐谱' }).click();
   await expect(page.getByTestId('score').locator('svg').first()).toHaveAttribute('aria-label', /^未命名乐谱，第 1 小节起/);
@@ -135,7 +124,7 @@ test('click-to-place on an empty score writes the clicked pitches and beats', as
 });
 
 test('click-to-place cannot edit the old score while a new score is being opened', async ({ page }) => {
-  await page.goto('/');
+  await openDemoWorkspace(page);
   await expect(page.getByTestId('score-note').first()).toBeVisible();
   await page.keyboard.press('p');
   const staff = await staffGeometry(page, 0, 0);

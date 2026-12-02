@@ -1,7 +1,8 @@
 import { expect, test } from '@playwright/test';
+import { openDemoWorkspace } from './workspace-helpers';
 
 test('dialog switching restores focus without retaining the previous dialog', async ({ page }) => {
-  await page.goto('/');
+  await openDemoWorkspace(page);
   const libraryTrigger = page.getByRole('button', { name: 'Coro 合声，打开工程库' });
   const library = page.getByRole('dialog', { name: '工程库' });
   const importDialog = page.getByRole('dialog', { name: '导入音频或乐谱' });
@@ -32,7 +33,7 @@ test('dialog switching restores focus without retaining the previous dialog', as
 
 test('reduced motion preserves range cancellation and playback settings focus', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.goto('/');
+  await openDemoWorkspace(page);
   const help = page.getByRole('button', { name: '帮助与快捷键' });
   await help.press('Enter');
   await expect(page.getByRole('dialog', { name: '使用与能力边界' })).toHaveCSS('animation-name', 'none');

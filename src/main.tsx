@@ -13,6 +13,7 @@ import './styles.css';
 import './workspace.css';
 import './components/TransportBar.css';
 import './score-desk.css';
+import './components/desk-palettes.css';
 import './motion.css';
 
 class ErrorBoundary extends React.Component<React.PropsWithChildren, { error?: Error }> {
