@@ -115,6 +115,11 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
     // Older backends report only Audiveris without a per-engine table.
     return engines ? Boolean(engines[name]?.ready) : name === 'audiveris' && Boolean(engine.ready);
   };
+  const homrReady = omrReady('homr');
+  const audiverisReady = omrReady('audiveris');
+  const activeOmrEngine = omrEngine === 'auto'
+    ? (homrReady ? 'homr' : audiverisReady ? 'audiveris' : undefined)
+    : omrEngine;
   const phonemeReady = ready('phonemeNotes') && ready('quality');
   const rosvotReady = ready('vocalNotes') && ready('quality');
   const gameReady = ready('game') && ready('demucs') && ready('quality');
@@ -313,9 +318,9 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
         ? await recognizeScore(file, {
             firstPage,
             lastPage: lastPage ? Number(lastPage) : undefined,
-            readText: omrEngine === 'audiveris' ? readText : false,
+            readText: activeOmrEngine === 'audiveris' && readText,
             engine: omrEngine,
-            textLayer: omrEngine !== 'audiveris' && textLayer,
+            textLayer: activeOmrEngine === 'homr' && textLayer,
           })
         : await analyzeAudio(file, {
             mode,
@@ -683,7 +688,11 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
                   onChange={(event) => setOmrEngine(event.target.value as OmrEngine)}
                   disabled={busy}
                 >
-                  <option value="auto">自动：homr 优先，失败时改用 Audiveris</option>
+                  <option value="auto">
+                    {homrReady && audiverisReady ? '自动 · 优先 homr，可回退到 Audiveris'
+                      : homrReady ? '自动 · homr'
+                      : audiverisReady ? '自动 · Audiveris（homr 未就绪）' : '自动选择可用引擎'}
+                  </option>
                   <option value="homr" disabled={!omrReady('homr')}>
                     {omrReady('homr')
                       ? 'homr：扫描 / 照片更稳，可读歌词与和弦'
@@ -697,7 +706,7 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
                 </select>
               </label>
             </div>
-            {omrEngine !== 'audiveris' && (
+            {activeOmrEngine === 'homr' && (
               <label className="check-option">
                 <input
                   type="checkbox"
@@ -708,7 +717,7 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
                 读取歌词、和弦与声部名（homr，默认开启；照片和扫描仍可能读错字或错位，请对照原图校对）
               </label>
             )}
-            {omrEngine === 'audiveris' && (
+            {activeOmrEngine === 'audiveris' && (
               <label className="check-option">
                 <input
                   type="checkbox"
@@ -723,7 +732,9 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
           <div className={`engine-status ${ready('omr') ? 'ready' : ''}`} role="status">
             <span className="status-dot" />
             {ready('omr')
-              ? `本地光学识谱已就绪 · ${[omrReady('homr') && 'homr', omrReady('audiveris') && 'Audiveris'].filter(Boolean).join(' + ')}`
+              ? omrEngine === 'auto' && !homrReady && audiverisReady
+                ? '自动识谱将使用 Audiveris · 本机 homr 未就绪'
+                : `本次识谱 · ${activeOmrEngine === 'homr' ? 'homr' : 'Audiveris'}`
               : healthError
                 ? '本地引擎未连接，请运行 npm start。'
                 : !health

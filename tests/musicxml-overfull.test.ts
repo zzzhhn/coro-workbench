@@ -16,6 +16,26 @@ const fingerprint = (notes: Array<{ midi: number | null; start: number; duration
   notes.filter((note) => note.midi !== null).map((note) => [note.midi, note.start, note.duration]);
 
 describe('MusicXML overfull measures preserve notes without timeline drift', () => {
+  it('ends a declared full-bar rest at the next barline without splitting the following silent bar', () => {
+    const rest = (ticks: number) => `<note><rest measure="yes"/><duration>${ticks}</duration><voice>1</voice></note>`;
+    const result = fromMusicXml(wrap(`<measure number="1">${header}${rest(9)}</measure><measure number="2">${rest(8)}</measure>`));
+    expect(result.parts[0].notes.map(n => [n.start, n.duration])).toEqual([[0, 4], [4, 4]]);
+    expect(toAbc(result).abc).not.toMatch(/\[V:P1V2\]/);
+    const pickup = fromMusicXml(wrap(`<measure number="0" implicit="yes">${header}${rest(2)}</measure><measure number="1">${pitched('D', 4)}</measure>`));
+    expect(pickup.parts[0].notes.map(n => [n.start, n.duration])).toEqual([[0, 1], [1, 4]]);
+  });
+
+  it('respects the local meter while rewinding by the original XML duration for a second voice', () => {
+    const xml = wrap(`<measure number="1">${header.replace('<beats>4', '<beats>3')}
+      <note><rest measure="yes"/><duration>7</duration><voice>1</voice></note>
+      <backup><duration>7</duration></backup>
+      <note><pitch><step>E</step><octave>4</octave></pitch><duration>6</duration><voice>2</voice></note>
+      </measure>`);
+    const result = fromMusicXml(xml);
+    expect(result.measures).toBe(1);
+    expect(result.parts[0].notes.map(n => [n.midi, n.start, n.duration])).toEqual([[64, 0, 3], [null, 0, 3]]);
+  });
+
   it('uses nominal next-bar onsets for every part while preserving an overhanging note', () => {
     const malformed = `<measure number="1">${header}${pitched('C', 5)}</measure><measure number="2">${pitched('D', 4)}</measure><measure number="3">${pitched('E', 4)}</measure>`;
     const normal = `<measure number="1">${header}${pitched('G', 4)}</measure><measure number="2">${pitched('A', 4)}</measure><measure number="3">${pitched('B', 4)}</measure>`;

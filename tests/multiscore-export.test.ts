@@ -28,7 +28,7 @@ it('preserves a written rolled chord in ABC and MusicXML without splitting it in
   expect(fromMusicXml(xml).parts[0].notes.filter(note=>note.midi!==null).every(note=>note.arpeggio)).toBe(true);
   const midi = new Midi(toMidi(project));
   const notes = [...midi.tracks[0].notes].sort((a, b) => a.midi - b.midi);
-  expect(notes.map(note => note.ticks)).toEqual([0, 32, 64]);
+  expect(notes.map(note => note.ticks / midi.header.ppq)).toEqual([0, 1 / 8, 1 / 4]);
   expect(notes.map(note => note.ticks + note.durationTicks)).toEqual(Array(3).fill(2 * midi.header.ppq));
 });
 

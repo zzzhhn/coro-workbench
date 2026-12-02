@@ -1,6 +1,7 @@
 import { unzipSync, strFromU8 } from 'fflate';
 import { XMLParser } from 'fast-xml-parser';
 import { fromMidi, fromMusicXml, validateOmrReview } from './music';
+import { playbackInstruments } from './instruments';
 import { parseProject } from './storage';
 import type { ScoreProject, OmrJob } from './types';
 
@@ -21,8 +22,21 @@ export function projectFromOmr(job: OmrJob, confirmedTempo?: number): ScoreProje
   }
   project.title = job.source?.filename.replace(/\.[^.]+$/, '') ?? project.title;
   const counts = new Map<string, number>();
+  const isHomr = /^homr\b/i.test(job.source?.engine ?? '');
   for (const part of project.parts) counts.set(part.name, (counts.get(part.name) ?? 0) + 1);
   for (const [index, part] of project.parts.entries()) {
+    // homr assigns Voice Oohs to every single staff. Use an identified printed
+    // instrument for playback while keeping an explicit patch or unknown label intact.
+    if (isHomr && part.instrument === 'Voice' && part.program === 53) {
+      const name = part.name.normalize('NFKC').trim().toLowerCase();
+      const sound = playbackInstruments.find(({ label, bank }) =>
+        label.toLowerCase() === name || bank.replaceAll('_', ' ') === name ||
+        (bank === 'string_ensemble_1' && (name === 'strings' || name === 'string ensemble')));
+      if (sound) {
+        part.program = sound.program;
+        part.instrument = sound.bank;
+      }
+    }
     if ((counts.get(part.name) ?? 0) > 1 || /^voice$/i.test(part.name)) {
       part.name = `识谱声部 ${index + 1}`;
       part.shortName = `P${index + 1}`;

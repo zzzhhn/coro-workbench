@@ -64,7 +64,7 @@ export async function renderScorePdf(project: ScoreProject, partIds?: string[]):
     { barsPerSystem: 4, staffSep: 42, systemSep: 37 },
   );
   try {
-    abcjs.renderAbc(holder, notationResult.abc, {
+    const [tune] = abcjs.renderAbc(holder, notationResult.abc, {
       afterParsing: (tune) => prepareEngravingTune(tune, notationResult),
       add_classes: true,
       oneSvgPerLine: true,
@@ -102,7 +102,7 @@ export async function renderScorePdf(project: ScoreProject, partIds?: string[]):
     const systems = [...holder.querySelectorAll<SVGSVGElement>('svg')];
     if (!systems.length) throw new Error('没有可导出的谱面。');
     alignEngravingStaffNames(systems);
-    alignEngravingArpeggios(systems);
+    alignEngravingArpeggios(systems, tune, notationResult);
     const boxes = fitEngravingSystems(systems);
     for (const [index, system] of systems.entries()) {
       const { width: originalWidth, height: originalHeight } = boxes[index];

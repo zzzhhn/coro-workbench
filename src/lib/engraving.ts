@@ -332,9 +332,17 @@ export function alignEngravingStaffNames(systems: SVGSVGElement[]): number {
 /** abcjs 6.7.2 moves every "ornament" above a beamed note clear of its beam.
  * The left-side arpeggio line is also classed as an ornament, so on an
  * up-stemmed beamed chord each wavy segment is pushed above the beam, away
- * from the chord. Re-stack each note's arpeggio segments to span that note's
- * own noteheads. Pure SVG geometry: notes, timing and audio are unchanged. */
-export function alignEngravingArpeggios(systems: SVGSVGElement[]): number {
+ * from the chord. Re-stack the segments around the noteheads and draw the
+ * arrow at the appropriate end for directional rolls. */
+export function alignEngravingArpeggios(
+  systems: SVGSVGElement[], tune?: TuneObject | null, result?: AbcRenderResult,
+): number {
+  const directions = new Map<SVGElement, NonNullable<NoteEvent['arpeggioDirection']>>();
+  if (result?.noteSegments) for (const { svgEl, absEl } of tune?.getSelectableArray() ?? []) {
+    const start = absEl?.abcelem?.startChar;
+    const direction = start === undefined ? undefined : result.noteSegments[start]?.arpeggioDirection;
+    if (direction) directions.set(svgEl, direction);
+  }
   let moved = 0;
   for (const svg of systems) {
     const segmentsByNote = new Map<SVGGElement, SVGPathElement[]>();
@@ -346,6 +354,7 @@ export function alignEngravingArpeggios(systems: SVGSVGElement[]): number {
       else segmentsByNote.set(note, [segment]);
     }
     const adjustments: Array<{ segment: SVGPathElement; delta?: number }> = [];
+    const arrows: Array<{ note: SVGGElement; pathData: string; direction: 'up' | 'down' }> = [];
     for (const [note, segments] of segmentsByNote) {
       const heads = [...note.querySelectorAll<SVGGraphicsElement>('.abcjs-notehead')];
       if (!heads.length) continue;
@@ -355,29 +364,47 @@ export function alignEngravingArpeggios(systems: SVGSVGElement[]): number {
       const boxes = segments.map(segment => ({ segment, box: segment.getBBox() }))
         .sort((a, b) => b.box.y - a.box.y);
       const height = boxes[0].box.height;
-      const currentTop = Math.min(...boxes.map(item => item.box.y));
-      const currentBottom = Math.max(...boxes.map(item => item.box.y + item.box.height));
-      // Already spanning its chord (unbeamed or stems-down): leave it alone.
-      if (currentTop <= top + height && currentBottom >= bottom - height
-          && currentTop >= top - height * 2 && currentBottom <= bottom + height * 2) continue;
-      // Same stacking abcjs uses when the line is not displaced: one segment
-      // per two staff steps (one notehead height), from half a notehead below
-      // the lowest head to the top head, bottom segment first.
-      const headHeight = headBoxes[0].height;
-      const needed = Math.max(1, Math.floor((bottom - top) / headHeight) + 1);
-      boxes.forEach(({ segment, box }, index) => {
-        if (index >= needed) {
-          adjustments.push({ segment });
-          return;
-        }
-        const targetY = bottom + headHeight / 2 - height - index * headHeight;
-        adjustments.push({ segment, delta: targetY - box.y });
-      });
-      moved++;
+      let lineTop = Math.min(...boxes.map(item => item.box.y));
+      let lineBottom = Math.max(...boxes.map(item => item.box.y + item.box.height));
+      const spansChord = lineTop <= top + height && lineBottom >= bottom - height
+        && lineTop >= top - height * 2 && lineBottom <= bottom + height * 2;
+      if (!spansChord) {
+        // One segment per notehead height, with the stack starting below the lowest head.
+        const headHeight = headBoxes[0].height;
+        const needed = Math.max(1, Math.floor((bottom - top) / headHeight) + 1);
+        lineBottom = bottom + headHeight / 2;
+        lineTop = lineBottom - height - (Math.min(needed, boxes.length) - 1) * headHeight;
+        boxes.forEach(({ segment, box }, index) => {
+          const targetY = lineBottom - height - index * headHeight;
+          adjustments.push({ segment, delta: index < needed ? targetY - box.y : undefined });
+        });
+        moved++;
+      }
+      const direction = directions.get(note);
+      if (direction) {
+        const box = boxes[0].box;
+        const x = box.x + box.width / 2;
+        const y = direction === 'up' ? lineTop + 0.5 : lineBottom - 0.5;
+        const halfWidth = box.width * 0.8;
+        const tip = y + (direction === 'up' ? -1 : 1) * height * 0.55;
+        arrows.push({ note, pathData: `M ${x} ${tip} L ${x - halfWidth} ${y} H ${x + halfWidth} Z`, direction });
+      }
     }
     for (const { segment, delta } of adjustments) {
       if (delta === undefined) segment.setAttribute('visibility', 'hidden');
       else segment.setAttribute('transform', `translate(0 ${delta})`);
+    }
+    for (const { note, pathData, direction } of arrows) {
+      const dataName = 'coro.arpeggio-direction';
+      let arrow = note.querySelector<SVGPathElement>(`path[data-name="${dataName}"]`);
+      if (!arrow) {
+        arrow = svg.ownerDocument.createElementNS('http://www.w3.org/2000/svg', 'path');
+        arrow.setAttribute('data-name', dataName);
+        arrow.setAttribute('pointer-events', 'none');
+        note.append(arrow);
+      }
+      arrow.setAttribute('d', pathData);
+      arrow.setAttribute('data-direction', direction);
     }
   }
   return moved;

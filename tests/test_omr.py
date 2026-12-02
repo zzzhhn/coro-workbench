@@ -314,6 +314,20 @@ def test_homr_result_keeps_engine_label_and_no_text_notice(tmp_path, monkeypatch
     assert state["statistics"]["partsPerPage"] == "1"
 
 
+def test_auto_explains_using_audiveris_when_homr_is_missing(tmp_path, monkeypatch):
+    request = make_job(tmp_path, image_bytes(), engine="auto", text_layer=True)
+    result = tmp_path / "audiveris.musicxml"
+    result.write_text(MINIMAL_XML)
+    monkeypatch.setattr(omr, "homr_manifest", lambda: None)
+    monkeypatch.setattr(omr, "omr_health", lambda: {"ready": True})
+    monkeypatch.setattr(omr, "audiveris_ready", lambda: True)
+    monkeypatch.setattr(omr, "_audiveris_attempt", lambda *args: (result, "", 0, []))
+    recognize(tmp_path, request)
+    state = OmrStatus(tmp_path).read()
+    assert state["source"]["engineId"] == "audiveris"
+    assert any("homr" in w and "Audiveris" in w and "未就绪" in w for w in state["warnings"])
+
+
 def test_auto_falls_back_to_audiveris_only_when_homr_produced_nothing(tmp_path, monkeypatch):
     request = make_job(tmp_path, image_bytes(), engine="auto")
     result = tmp_path / "audiveris.musicxml"

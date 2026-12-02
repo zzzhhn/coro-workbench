@@ -9,6 +9,7 @@ from statistics import mean
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
+from .omr_drum_notation import decode_drum_system, has_legacy_layout, read_vector_drums, repair_printed_drums
 from .omr_text_extract import pdf_boxes
 
 # Zero-based GM programs. A generic synth label identifies a family only.
@@ -71,21 +72,25 @@ def route_book(archive, pdf, first_page, destination):
     Unmatched labels keep their existing slots. Concurrent identical labels use
     visible staff order within each system; this is a section, not a player identity.
     """
-    with ZipFile(archive) as src:
+    import pypdfium2 as pdfium
+
+    with ZipFile(archive) as src, pdfium.PdfDocument(str(pdf)) as document:
         book = ET.fromstring(src.read("book.xml"))
         scores = book.findall("score")
         if len(scores) != 1:
             return None
         score = scores[0]
         originals = {p.get("id"): p for p in score.findall("logical-part")}
-        records, repeated, hats = [], set(), []
+        records, repeated, hats, drum_systems, drum_layout = [], set(), [], [], Counter()
         for index, stub in enumerate(book.findall("sheet")):
             number = int(stub.get("number", index + 1))
             sheet = ET.fromstring(src.read(f"sheet#{number}/sheet#{number}.xml"))
             picture = sheet.find("picture")
             size = (int(picture.get("width")), int(picture.get("height")))
-            boxes = pdf_boxes(str(pdf), first_page + index, size)
-            crosses = drum_crosses(pdf, first_page + index, size)
+            page = first_page + index
+            boxes = pdf_boxes(str(pdf), page, size)
+            crosses = drum_crosses(pdf, page, size)
+            vector = None
             refs = stub.findall("page/system")
             systems = sheet.findall("page/system")
             if len(refs) != len(systems):
@@ -96,6 +101,7 @@ def route_book(archive, pdf, first_page, destination):
                     return None
                 found, hits = Counter(), []
                 stacks = system.findall("stack")
+                bars = [None] * len(stacks)
                 for part, assignment, family in zip(parts, assignments, system_labels(parts, boxes)):
                     old = assignment.get("logical-id")
                     if old not in originals:
@@ -104,6 +110,13 @@ def route_book(archive, pdf, first_page, destination):
                     records.append((assignment, old, family, len(part.findall("staff")), found[family]))
                     if family and family[0] == "Drumset" and len(part.findall("staff")) == 1:
                         hits.extend(hat_slots(part.find("staff"), stacks, crosses))
+                        if vector is None:
+                            vector = read_vector_drums(document, page, size)
+                        bars, signature = decode_drum_system(part.find("staff"), stacks, vector)
+                        drum_layout.update(signature)
+                if sum(n for f, n in found.items() if f and f[0] == "Drumset") > 1:
+                    bars = [None] * len(stacks)
+                drum_systems.append((page, system.get("id"), bars))
                 hats.append((len(stacks), hits))
                 repeated.update(f for f, n in found.items() if n > 1)
         matches = sum(family is not None for _, _, family, _, _ in records)
@@ -143,7 +156,8 @@ def route_book(archive, pdf, first_page, destination):
             for entry in src.infolist():
                 data = ET.tostring(book, encoding="utf-8", xml_declaration=True) if entry.filename == "book.xml" else src.read(entry)
                 out.writestr(entry, data)
-        return {"matched": matches, "physicalParts": len(records), "names": names, "hats": hats}
+        return {"matched": matches, "physicalParts": len(records), "names": names, "hats": hats,
+                "drumSystems": drum_systems if has_legacy_layout(drum_layout) else []}
 
 
 def measure_events(measure, initial_divisions):
@@ -302,3 +316,20 @@ def normalize_audiveris_kit(xml):
                     node.text = str(int(node.text) + 1)
             changed = True
     return ET.tostring(root, encoding="unicode") if changed else xml
+
+
+def apply_printed_instrument_evidence(original_xml, routed_xml, evidence):
+    """Check the export before changing any verified drum measures."""
+    if not same_written_events(original_xml, routed_xml):
+        return None
+    xml = normalize_audiveris_kit(routed_xml)
+    hats = evidence.pop("hats")
+    drum_systems = evidence.pop("drumSystems")
+    if drum_systems:
+        xml, drums = repair_printed_drums(xml, drum_systems)
+        if drums:
+            evidence["printedDrums"] = drums
+        evidence["confirmedHatOnsets"] = 0
+    else:
+        xml, evidence["confirmedHatOnsets"] = add_printed_hats(xml, hats)
+    return xml, evidence
