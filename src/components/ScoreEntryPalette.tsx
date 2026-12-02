@@ -4,6 +4,8 @@ import {
   CaretDown,
   Cursor,
   Hand,
+  LineVertical,
+  MagnifyingGlass,
   NotePencil,
 } from '@phosphor-icons/react';
 import type { Ref } from 'react';
@@ -25,42 +27,35 @@ interface Props {
   onVoice: (voice: Voice) => void;
 }
 
+type DurationSymbol = readonly [glyph: string, size: number, x: number, baseline: number];
+
+// Bravura anchors these glyphs to the staff. Offset them to center the ink in each key.
 const durations = [
-  { value: 4, name: '全', note: '\ue1d2', rest: '\ue4e3' },
-  { value: 2, name: '二分', note: '\ue1d3', rest: '\ue4e4' },
-  { value: 1, name: '四分', note: '\ue1d5', rest: '\ue4e5' },
-  { value: 0.5, name: '八分', note: '\ue1d7', rest: '\ue4e6' },
-  { value: 0.25, name: '十六分', note: '\ue1d9', rest: '\ue4e7' },
-  { value: 0.125, name: '三十二分', note: '\ue1db', rest: '\ue4e8' },
-  { value: 0.0625, name: '六十四分', note: '\ue1dd', rest: '\ue4e9' },
-];
+  { value: 4, label: '1', name: '全', note: ['\ue1d2', 28, 5.6, 12], rest: ['\ue4e3', 28, 8, 10.2] },
+  { value: 2, label: '1/2', name: '二分', note: ['\ue1d3', 18, 8.9, 18.6], rest: ['\ue4e4', 28, 8, 13.9] },
+  { value: 1, label: '1/4', name: '四分', note: ['\ue1d5', 18, 9, 18.6], rest: ['\ue4e5', 24, 8.7, 12] },
+  { value: 0.5, label: '1/8', name: '八分', note: ['\ue1d7', 18, 6.9, 18.6], rest: ['\ue4e6', 30, 8.3, 10.8] },
+  { value: 0.25, label: '1/16', name: '十六分', note: ['\ue1d9', 18, 6.8, 18.6], rest: ['\ue4e7', 26, 7.8, 7.8] },
+  { value: 0.125, label: '1/32', name: '三十二分', note: ['\ue1db', 17, 7.2, 19.5], rest: ['\ue4e8', 21, 8.2, 11.2] },
+  { value: 0.0625, label: '1/64', name: '六十四分', note: ['\ue1dd', 15, 7.8, 20.1], rest: ['\ue4e9', 17, 8.4, 9.3] },
+] as const;
+
+const paperTools = [
+  { id: 'select', label: '选择', hint: '选择音符或框选小节（Esc 退出当前工具）', Icon: Cursor },
+  { id: 'barline', label: '小节线', hint: '小节线（B）：点击已显示的小节边界，在该处插入空小节', Icon: LineVertical },
+  { id: 'pan', label: '抓手平移', hint: '拖动谱面', Icon: Hand },
+  { id: 'zoom', label: '放大镜', hint: '点击谱面放大，按住 Shift 点击缩小', Icon: MagnifyingGlass },
+] as const;
 
 const spanNames = { triplet: '三连音', slur: '圆滑线', tie: '延音线' };
 
-function SelectGlyph() {
-  return <svg className="entry-gesture-glyph" viewBox="0 0 40 40" aria-hidden="true">
-    <path d="M8 4v29l7.6-6 7.8 11.1 5.2-3.6-7.4-11 11.2-2.8z"
-      fill="currentColor" stroke="var(--entry-cursor-edge)" strokeWidth=".9" strokeLinejoin="round" />
-  </svg>;
-}
-
-function ZoomGlyph() {
-  return <svg className="entry-gesture-glyph" viewBox="0 0 40 40" aria-hidden="true">
-    <circle cx="16" cy="15" r="10" fill="none" stroke="currentColor" strokeWidth="2.6" />
-    <path d="m23.5 22.5 10.7 11" stroke="currentColor" strokeWidth="4.5" strokeLinecap="round" />
-    <path className="entry-zoom-plus" d="M11.5 15h9M16 10.5v9" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
-  </svg>;
-}
-
-function LongDurationGlyph({ glyph, rest, half = false }: { glyph: string; rest?: boolean; half?: boolean }) {
-  const baseline = half ? 19.5 : 15.25;
-  return <svg className="entry-long-glyph" viewBox="0 0 36 36" aria-hidden="true">
-    {rest ? <>
-      <g transform={`translate(0 ${baseline}) scale(1 ${half ? 0.53 : 0.73})`}>
-        <text x="7" y="0" fontSize="78" className="entry-long-note">{glyph}</text>
-      </g>
-      <path d={`M2.6 ${baseline}h30.8`} stroke="currentColor" strokeWidth="1.9" />
-    </> : <text x="2.4" y="18" fontSize="66" className="entry-long-note">{glyph}</text>}
+function DurationGlyph({ symbol: [glyph, size, x, baseline], staffLine = false }: {
+  symbol: DurationSymbol;
+  staffLine?: boolean;
+}) {
+  return <svg className="entry-duration-glyph" viewBox="0 0 24 24" aria-hidden="true">
+    <text x={x} y={baseline} fontSize={size}>{glyph}</text>
+    {staffLine && <path d={`M4 ${baseline}h16`} stroke="currentColor" />}
   </svg>;
 }
 
@@ -90,69 +85,69 @@ export default function ScoreEntryPalette({
 }: Props) {
   const placing = mode === 'placing';
   const step = mode === 'step';
+  const selecting = !placing && !step && !symbolActive;
   return (
-    <aside className="note-palette editing-toolbar crescendo-entry" aria-label="音符工具箱">
-      <div className="entry-grid" role="group" aria-label="谱面操作">
-        <button type="button" className="entry-key" aria-label="选择"
-          title="选择音符或框选小节（Esc 退出当前工具）"
-          aria-pressed={tool === 'select' && !placing && !step && !symbolActive} onClick={() => onTool('select')}>
-          <SelectGlyph />
-        </button>
-        <button type="button" className="entry-key" aria-label="小节线"
-          title="小节线（B）：点击已显示的小节边界，在该处插入空小节"
-          aria-keyshortcuts="B"
-          aria-pressed={tool === 'barline'} onClick={() => onTool('barline')}>
-          <span className="entry-barline" aria-hidden="true" />
-        </button>
-        <button type="button" className="entry-key" aria-label="抓手平移" title="拖动谱面"
-          aria-pressed={tool === 'pan'} onClick={() => onTool('pan')}>
-          <Hand size={35} weight="duotone" aria-hidden="true" />
-        </button>
-        <button type="button" className="entry-key" aria-label="放大镜" title="点击谱面放大，按住 Shift 点击缩小"
-          aria-pressed={tool === 'zoom'} onClick={() => onTool('zoom')}>
-          <ZoomGlyph />
-        </button>
+    <aside className="note-palette editing-toolbar score-entry-palette" aria-label="音符工具箱">
+      <h2 className="desk-palette-heading"><NotePencil size={16} aria-hidden="true" />写谱</h2>
+      <div className="entry-actions" role="group" aria-label="谱面操作">
+        {paperTools.map(({ id, label, hint, Icon }) => (
+          <button type="button" key={id} className="entry-key" aria-label={label} title={hint}
+            aria-keyshortcuts={id === 'barline' ? 'B' : undefined}
+            aria-pressed={tool === id && (id !== 'select' || selecting)} onClick={() => onTool(id)}>
+            <Icon size={17} aria-hidden="true" />
+          </button>
+        ))}
       </div>
-      <div className="entry-grid" role="group" aria-label="音符输入工具">
-        {durations.map((value, index) => (
-          <div className="entry-duration-pair" key={value.value}>
-            <button type="button" className="entry-key duration-button" aria-label={`输入${value.name}音符`}
-              aria-pressed={(placing || step) && !rest && duration === value.value}
-              title={`${value.name}音符（${index + 1}）`}
-              onClick={() => onDuration(value.value, false)}>
-              {index === 0 ? <LongDurationGlyph glyph={value.note} /> :
-                <span className={`entry-glyph entry-glyph--note-${index + 1}`} aria-hidden="true">{value.note}</span>}
+      <div className="entry-grid entry-section" role="group" aria-label="音符输入工具">
+        <div className="entry-duration-row entry-label" aria-hidden="true">
+          <span>音符</span><span>时值</span><span>休止</span>
+        </div>
+        {durations.map(({ value, label, name, note, rest: restSymbol }, index) => (
+          <div className="entry-duration-row" key={value}>
+            <button type="button" className="entry-key duration-button" aria-label={`输入${name}音符`}
+              aria-pressed={(placing || step) && !rest && duration === value}
+              aria-keyshortcuts={String(index + 1)}
+              title={`${name}音符（${index + 1}）`}
+              onClick={() => onDuration(value, false)}>
+              <DurationGlyph symbol={note} />
             </button>
-            <button type="button" className="entry-key rest-button" aria-label={`输入${value.name}休止符`}
-              aria-pressed={placing && rest && duration === value.value}
-              title={`${value.name}休止符（⇧${index + 1}）`}
-              onClick={() => onDuration(value.value, true)}>
-              {index < 2 ? <LongDurationGlyph glyph={value.rest} rest half={index === 1} /> :
-                <span className={`entry-glyph entry-glyph--rest-${index + 1}`} aria-hidden="true">{value.rest}</span>}
+            <span className="entry-duration-value" aria-hidden="true">{label}</span>
+            <button type="button" className="entry-key rest-button" aria-label={`输入${name}休止符`}
+              aria-pressed={placing && rest && duration === value}
+              aria-keyshortcuts={`Shift+${index + 1}`}
+              title={`${name}休止符（⇧${index + 1}）`}
+              onClick={() => onDuration(value, true)}>
+              <DurationGlyph symbol={restSymbol} staffLine={index < 2} />
             </button>
           </div>
         ))}
       </div>
-      <div className="entry-grid" role="group" aria-label="连音">
-        {(['triplet', 'slur', 'tie'] as const).map(kind => (
-          <button type="button" key={kind} className={`entry-key entry-key--${kind}`} aria-label={spanNames[kind]}
-            title={kind === 'tie' ? '在所选音符旁边添加延音线'
-              : `${spanNames[kind]}${kind === 'slur' ? '（S）' : ''}：点选同一谱表、同一声部的首音和末音`}
-            aria-keyshortcuts={kind === 'slur' ? 'S' : undefined}
-            aria-pressed={tool === kind} onClick={() => onTool(kind)}>
-            <SpanGlyph kind={kind} />
-          </button>
-        ))}
+      <div className="entry-section" role="group" aria-label="连音">
+        <h3 className="entry-label">连音</h3>
+        <div className="entry-spans">
+          {(['triplet', 'slur', 'tie'] as const).map(kind => (
+            <button type="button" key={kind} className="entry-key" aria-label={spanNames[kind]}
+              title={kind === 'tie' ? '在所选音符旁边添加延音线'
+                : `${spanNames[kind]}${kind === 'slur' ? '（S）' : ''}：点选同一谱表、同一声部的首音和末音`}
+              aria-keyshortcuts={kind === 'slur' ? 'S' : undefined}
+              aria-pressed={tool === kind} onClick={() => onTool(kind)}>
+              <SpanGlyph kind={kind} />
+            </button>
+          ))}
+        </div>
       </div>
-      <div className="entry-voices" role="group" aria-label="记谱声部">
-        {([1, 2, 3, 4] as const).map((number) => (
-          <button type="button" key={number} className="entry-key"
-            aria-pressed={voice === number} aria-label={`声部 ${number}`} aria-keyshortcuts={`Alt+${number}`}
-            title={`声部 ${number}（⌥${number}），用于选中的音符或后续输入`}
-            onClick={() => onVoice(number)}>
-            {number}
-          </button>
-        ))}
+      <div className="entry-section" role="group" aria-label="记谱声部">
+        <h3 className="entry-label">声部</h3>
+        <div className="entry-voices">
+          {([1, 2, 3, 4] as const).map((number) => (
+            <button type="button" key={number} className="entry-key"
+              aria-pressed={voice === number} aria-label={`声部 ${number}`} aria-keyshortcuts={`Alt+${number}`}
+              title={`声部 ${number}（⌥${number}），用于选中的音符或后续输入`}
+              onClick={() => onVoice(number)}>
+              {number}
+            </button>
+          ))}
+        </div>
       </div>
     </aside>
   );

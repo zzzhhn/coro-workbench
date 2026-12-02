@@ -1,3 +1,4 @@
+import { MusicNotes, TextT } from '@phosphor-icons/react';
 import type { FretboardShape, SymbolTool, SymbolToolIcon as Icon } from '../lib/symbolTools';
 
 // Bravura's SMuFL code points and ink bounds in staff spaces. The bounds keep
@@ -245,26 +246,8 @@ function LineIcon({ variant, notation }: { variant: string; notation: string }) 
   return <path className="symbol-toolbox-ink" d={lines[variant]} strokeWidth={1.2} />;
 }
 
-function Preview({ icon, notation }: { icon: Icon; notation: string }) {
+function Preview({ icon, notation }: { icon: Exclude<Icon, { kind: 'text' }>; notation: string }) {
   switch (icon.kind) {
-    case 'text':
-      return icon.variant === 'plain' ? (
-        <>
-          <text className="symbol-toolbox-text-preview" x={27} y={27} textAnchor="middle">
-            Abc
-          </text>
-          <path className="symbol-toolbox-ink" d="M48 12h6m-3 0v17m-3 0h6" strokeWidth={1.3} />
-        </>
-      ) : (
-        <>
-          <path className="symbol-toolbox-ink" d="M19 22V10l26-2v11M19 12l26-2" strokeWidth={1.6} />
-          <ellipse cx={17} cy={22} rx={3} ry={1.8} transform="rotate(-20 17 22)" />
-          <ellipse cx={43} cy={19} rx={3} ry={1.8} transform="rotate(-20 43 19)" />
-          <text className="symbol-toolbox-lyric-preview" x={32} y={33} textAnchor="middle">
-            Ly–ric
-          </text>
-        </>
-      );
     case 'glyph': {
       const name = icon.glyph as keyof typeof dynamicPreviews;
       const [scale, verticalScale, y] = dynamicPreviews[name];
@@ -299,6 +282,10 @@ function Preview({ icon, notation }: { icon: Icon; notation: string }) {
 }
 
 export function SymbolToolIcon({ tool }: { tool: SymbolTool }) {
+  if (tool.icon.kind === 'text') {
+    const Icon = tool.icon.variant === 'plain' ? TextT : MusicNotes;
+    return <Icon className="symbol-toolbox-text-icon" size={17} aria-hidden="true" />;
+  }
   return (
     <svg className="symbol-toolbox-icon" viewBox="0 0 64 42" aria-hidden="true" focusable="false">
       <Preview icon={tool.icon} notation={tool.notation} />

@@ -11,22 +11,28 @@ async function openBlank(page: Page) {
   await expect(page.getByTestId('score').locator('svg').first()).toHaveAttribute('aria-label', /^未命名乐谱/);
 }
 
-test('note and rest values stay in paired rows, with four voices below the full-width tie', async ({ page }) => {
+test('the writing palette labels paired note and rest values and groups spans and voices', async ({ page }) => {
   await openDemoWorkspace(page);
   const left = palette(page);
+  await expect(left.getByRole('heading', { name: '写谱', exact: true })).toBeVisible();
   await expect(left.getByRole('button')).toHaveCount(25);
   await expect(tool(page, '选择')).toHaveAttribute('aria-pressed', 'true');
-  const noteButtons = left.locator('.duration-button');
-  const restButtons = left.locator('.rest-button');
-  const tie = (await tool(page, '延音线').boundingBox())!;
-  expect(tie.width).toBeGreaterThan((await noteButtons.first().boundingBox())!.width * 1.9);
-  expect((await tool(page, '声部 4').boundingBox())!.y).toBeGreaterThanOrEqual(tie.y + tie.height);
-  for (let i = 0; i < 7; i++) {
-    const note = (await noteButtons.nth(i).boundingBox())!;
-    const rest = (await restButtons.nth(i).boundingBox())!;
+  const input = left.getByRole('group', { name: '音符输入工具' });
+  await expect(input.locator('.entry-label > span')).toHaveText(['音符', '时值', '休止']);
+  const values = input.locator('.entry-duration-value');
+  await expect(values).toHaveText(['1', '1/2', '1/4', '1/8', '1/16', '1/32', '1/64']);
+  const rows = input.locator('.entry-duration-row').filter({ has: page.getByRole('button') });
+  await expect(rows).toHaveCount(7);
+  for (const row of await rows.all()) {
+    const note = (await row.locator('.duration-button').boundingBox())!;
+    const value = (await row.locator('.entry-duration-value').boundingBox())!;
+    const rest = (await row.locator('.rest-button').boundingBox())!;
     expect(note.y).toBe(rest.y);
-    expect(note.x + note.width).toBeLessThan(rest.x);
+    expect(note.x + note.width).toBeLessThan(value.x);
+    expect(value.x + value.width).toBeLessThan(rest.x);
   }
+  await expect(left.getByRole('group', { name: '连音' }).getByRole('button')).toHaveCount(3);
+  await expect(left.getByRole('group', { name: '记谱声部' }).getByRole('button')).toHaveCount(4);
 });
 
 test('left palette sets note and rest duration directly and preserves the step-entry voice', async ({ page }) => {

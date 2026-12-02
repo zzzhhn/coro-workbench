@@ -240,6 +240,7 @@ export default function App({
   const clipboard = useRef<Clip | undefined>(undefined);
   const [entryVoice, setEntryVoice] = useState<1 | 2 | 3 | 4>(1);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [palettePanel, setPalettePanel] = useState<'entry' | 'symbols'>('entry');
   const [activeSymbolTool, setActiveSymbolTool] = useState<SymbolTool>();
   const [symbolAnchor, setSymbolAnchor] = useState<SymbolTarget>();
   const [inspectedSymbol, setInspectedSymbol] = useState<{tool: SymbolTool; at: SymbolTarget; text?: string}>();
@@ -1418,7 +1419,7 @@ export default function App({
   };
   useEffect(() => {
     if (!paletteOpen) return;
-    palette.current?.querySelector<HTMLButtonElement>('.crescendo-entry button')?.focus({ preventScroll: true });
+    palette.current?.querySelector<HTMLButtonElement>('.desk-palette-switch [aria-pressed="true"]')?.focus({ preventScroll: true });
     const dismiss = (event: PointerEvent) => {
       const target = event.target;
       if (target instanceof Element && !target.closest('.entry-modes') &&
@@ -1429,6 +1430,12 @@ export default function App({
     document.addEventListener('pointerdown', dismiss);
     return () => document.removeEventListener('pointerdown', dismiss);
   }, [paletteOpen]);
+  const dismissPalette = useCallback(() => {
+    if (palette.current?.contains(document.activeElement) && paletteButton.current?.getClientRects().length) {
+      paletteButton.current.focus({ preventScroll: true });
+    }
+    setPaletteOpen(false);
+  }, []);
   const closeNoteEntry = useCallback((returnFocus = false) => {
     setEntryMode('closed');
     setPaperTool('select');
@@ -1441,8 +1448,8 @@ export default function App({
     closeNoteEntry();
     setSymbolAnchor(undefined);
     setActiveSymbolTool(current => current?.id === tool.id ? undefined : tool);
-    setPaletteOpen(false);
-  }, [closeNoteEntry]);
+    dismissPalette();
+  }, [closeNoteEntry, dismissPalette]);
   const placeDeskSymbol = (target: SymbolTarget) => {
     const tool = activeSymbolTool;
     if (!tool) return;
@@ -1482,7 +1489,7 @@ export default function App({
     }
   };
   const choosePaperTool = (tool: PaperTool) => {
-    setPaletteOpen(false);
+    dismissPalette();
     cancelSymbolTool();
     closeNoteEntry();
     if (tool === 'tie' && paperTool === 'select' && !placing && !stepEntry && selectedNote && !range) {
@@ -1504,7 +1511,7 @@ export default function App({
     }
   };
   const chooseDuration = (duration: number, rest: boolean) => {
-    setPaletteOpen(false);
+    dismissPalette();
     setEntryDuration(duration);
     if (stepEntry) {
       if (rest) addNote(null, duration);
@@ -2531,7 +2538,23 @@ export default function App({
           <button onClick={cancelSymbolTool}>退出 <kbd>Esc</kbd></button>
         </div>}
           {tab === 'workbench' && (
-            <div id="desk-palettes" className={`desk-palettes${paletteOpen ? ' is-open' : ''}`} ref={palette}>
+            <div id="desk-palettes" className={`desk-palettes${paletteOpen ? ' is-open' : ''}`}
+              data-panel={palettePanel} ref={palette}
+              onKeyDown={event => {
+                if (event.key === 'Escape' && paletteOpen && paletteButton.current?.getClientRects().length) {
+                  event.stopPropagation();
+                  dismissPalette();
+                }
+              }}>
+              <div className="desk-palette-switch">
+                <div role="group" aria-label="选择谱面工具栏">
+                  <button type="button" aria-pressed={palettePanel === 'entry'} onClick={() => setPalettePanel('entry')}>写谱</button>
+                  <button type="button" aria-pressed={palettePanel === 'symbols'} onClick={() => setPalettePanel('symbols')}>谱面标记</button>
+                </div>
+                <button type="button" className="icon-button" aria-label="收起谱面工具箱" onClick={dismissPalette}>
+                  <X size={15} aria-hidden="true" />
+                </button>
+              </div>
               <ScoreEntryPalette
                 tool={paperTool}
                 mode={entryMode}
@@ -2543,9 +2566,9 @@ export default function App({
                 onDuration={chooseDuration}
                 onVoice={applyVoice}
               />
-              <aside className="reading-palette" aria-label="符号工具箱">
+              <div className="reading-palette">
                 <SymbolToolbox activeToolId={activeSymbolTool?.id ?? null} onChoose={chooseSymbolTool}/>
-              </aside>
+              </div>
             </div>
           )}
           <div className={`score-split ${sourceRegionOpen && hasSourcePages && tab === 'workbench' ? 'with-source' : ''}`}>
