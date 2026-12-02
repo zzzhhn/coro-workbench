@@ -8,6 +8,7 @@ import type { ChordEvent, NoteEvent, ScorePart, ScoreProject } from './types';
 import { beatsPerBar } from './music';
 import { editId, type Selection } from './editor';
 import { shiftLayout } from './layout';
+import { insertFormBars } from './arrangementForm';
 
 const EPS = 1e-6;
 const round = (beat: number) => Math.round(beat * 960) / 960;
@@ -234,6 +235,10 @@ export function pasteClip(
         ];
       return [chord];
     });
+    insertFormBars(next, bar, clip.bars);
+    // A mixed-meter paste may move downstream music off its former barlines.
+    if (Math.abs(barLength - clip.barLength) > EPS && next.arrangement?.measureMap)
+      next.arrangement.measureMap = next.arrangement.measureMap.slice(0, bar - 1);
     next.measures += clip.bars;
     if (next.originalAudio) warnings.push('插入小节后，乐谱时间线与原音频不再逐拍对应；原音频保持不变。');
   } else {

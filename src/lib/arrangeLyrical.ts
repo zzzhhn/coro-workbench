@@ -2,6 +2,7 @@ import { frozenFormPlan } from './auditionPlan';
 import { validWrittenSections } from './arrangementEngines';
 import { inspectArrangement } from './arrange';
 import { arrangeV2, defaultArrangementPlan } from './arrangeV2';
+import { breathLength, leadClearings, leadShelter, leaveSpace } from './balladPhraseWindows';
 import { projectArrangementNotation } from './midiNotation';
 import { beatsPerBar, newId, validateProject } from './music';
 import type {
@@ -42,6 +43,7 @@ function voicing(
   solo: NoteEvent[],
   previous: number[] | undefined,
   sourceBass: number | undefined,
+  sourceTop?: number,
 ): number[] {
   const scale = new Set(chord.pitches.map(pc));
   const chordRoot = pitchClass(chord.symbol.match(/^[A-G][#b]?/)?.[0]) ?? pc(chord.pitches[0]);
@@ -71,6 +73,7 @@ function voicing(
           }, 0);
     return (
       Math.abs(pitch - center) * 0.26 +
+      (i === 0 && sourceTop !== undefined && pc(pitch) !== sourceTop ? 1.5 : 0) +
       distance * 0.28 +
       Math.max(0, distance - (i === 3 ? 7 : 4)) * 0.85 +
       lowerTenor +
@@ -150,6 +153,51 @@ function windowsForVoice(
   return [{ start: enterAfter(Math.max(from, phrases[0].start) + 0.5), end: to }];
 }
 
+function sourceLyricalWindows(
+  section: ArrangementSectionPlan, from: number, to: number, bar: number, sectionPhrases: Window[],
+  clearing: Window[], shelter: Window[], breaths: Window[], handoff: boolean, breath: number,
+) {
+  const firstEntry = sectionPhrases.find(phrase => phrase.start >= from - EPS)?.start;
+  const roleWindow = (start: number, end = to) => [{ start: enterAfter(start), end: leaveBefore(end) }];
+  const whole = roleWindow(from);
+  const exposed = (section.kind === 'intro' ? whole : clearing).map(window => ({
+    start: Math.max(window.start, from), end: Math.min(window.end, window.start + bar * 2, to),
+  }));
+  let upper: Window[] = [];
+  let alto: Window[] = whole;
+  let tenor: Window[] = whole;
+  let bass: Window[] = whole;
+  if (section.kind === 'intro' || section.kind === 'interlude') {
+    upper = exposed.map(window => ({ ...window, start: Math.max(window.start, from + bar / 2) }));
+    alto = roleWindow(from + bar / 4);
+    tenor = roleWindow(from + bar / 8);
+  } else if (section.kind === 'outro') {
+    upper = roleWindow(from + bar / 2, to - Math.min(bar * 2, (to - from) * 0.25));
+    alto = roleWindow(from, to - Math.min(bar, (to - from) * 0.125));
+    tenor = roleWindow(from, to - breath * 2);
+    bass = roleWindow(from, to - breath);
+  } else if (section.kind === 'bridge') {
+    upper = exposed;
+    alto = roleWindow(Math.max(from, firstEntry ?? from) + bar / 2);
+  } else if (section.texture === 'answer') {
+    upper = [...shelter, ...exposed].sort((a, b) => a.start - b.start);
+    alto = roleWindow(Math.max(from, firstEntry ?? from) + bar / 4);
+  } else if (section.kind === 'chorus') {
+    const delay = section.energy >= 5 ? bar / 4 : bar / 2;
+    upper = roleWindow(Math.max(from, firstEntry ?? from) + delay);
+    alto = roleWindow(Math.max(from, firstEntry ?? from) + bar / 4);
+  } else if (section.kind === 'verse') {
+    alto = section.texture === 'sparse' ? shelter : roleWindow(Math.max(from, firstEntry ?? from) + bar / 2);
+  }
+  const release = handoff ? [{ start: leaveBefore(to - breath), end: to }] : [];
+  return [
+    leaveSpace(upper, [...breaths, ...release]),
+    leaveSpace(alto, [...breaths, ...release]),
+    leaveSpace(tenor, release),
+    leaveSpace(bass, release),
+  ];
+}
+
 function sustainCommonTone(notes: NoteEvent[], next: NoteEvent) {
   const previous = notes.at(-1);
   if (
@@ -185,11 +233,21 @@ export function arrangeLyrical(source: ScoreProject, options: ArrangementOptions
     source.parts.find((p) => p.role === 'bass' && p.id !== project.arrangement!.options.leadPartId)?.notes ??
     [];
   const phrases = vocalPhrases(solo, project.tempo);
+  const sourcePhrasing = options.balladPhrasing === 'source-phrases';
+  const piano = sourcePhrasing ? source.parts.find(p => p.role === 'instrument' && p.id !== project.arrangement!.options.leadPartId && p.program <= 7)?.notes ?? [] : [];
+  const phraseBreath = breathLength(project.tempo);
+  const clearings = sourcePhrasing ? leadClearings(solo, project.tempo, project.measures * bar) : [];
+  const shelter = sourcePhrasing ? leadShelter(solo, Math.max(0.75, bar * 0.5), bar * 0.25) : [];
+  const sharedBreaths = sourcePhrasing ? phrases.slice(0, -1).flatMap((phrase, i) => {
+    const start = enterAfter(phrase.end);
+    const next = leaveBefore(phrases[i + 1].start);
+    return next - start >= phraseBreath - EPS ? [{ start, end: start + phraseBreath }] : [];
+  }) : [];
   const parts: NoteEvent[][] = VOICES.map(() => []);
   const chords = project.chords.filter((chord) => chord.pitches.length > 0).sort((a, b) => a.start - b.start);
   const breathing = new Map<string, ReturnType<typeof planVocalBreaths>>();
   let previous: number[] | undefined;
-  for (const section of form) {
+  for (const [sectionIndex, section] of form.entries()) {
     const from = (section.startBar - 1) * bar;
     const to = from + section.bars * bar;
     const sectionPhrases = phrases.filter((p) => p.start < to && p.end > from);
@@ -199,7 +257,11 @@ export function arrangeLyrical(source: ScoreProject, options: ArrangementOptions
       to,
       bar,
     );
-    const windows = VOICES.map((_, index) =>
+    const target = form[sectionIndex + 1];
+    const handoff = target && (target.kind === 'verse' || (target.kind === 'chorus' && section.kind !== 'chorus'))
+      && phrases.some(phrase => phrase.start >= to - EPS && phrase.start <= to + bar / 4 + EPS);
+    const windows = sourcePhrasing ? sourceLyricalWindows(section, from, to, bar, sectionPhrases, clearings, shelter, sharedBreaths, !!handoff, phraseBreath)
+      : VOICES.map((_, index) =>
       windowsForVoice(index, section, from, to, sectionPhrases, replies, bar),
     );
     const first = VOICES.map(() => true);
@@ -212,12 +274,16 @@ export function arrangeLyrical(source: ScoreProject, options: ArrangementOptions
       const bassAnchor = bass.find(
         (n) => n.midi !== null && n.start <= start + 0.125 && endOf(n) > start + EPS,
       );
+      const top = sourcePhrasing && !solo.some(n => n.midi !== null && overlaps(n, start, end))
+        ? Math.max(-Infinity, ...piano.filter(n => n.midi !== null && n.start <= start + 0.125 && endOf(n) > start + EPS)
+          .map(n => n.midi! + options.transpose)) : -Infinity;
       const pitches = voicing(
         { ...chord, start, duration: end - start },
         section,
         solo,
         previous,
         bassAnchor?.midi == null ? undefined : pc(bassAnchor.midi + options.transpose),
+        Number.isFinite(top) && chord.pitches.some(pitch => pc(pitch) === pc(top)) ? pc(top) : undefined,
       );
       if (!pitches.length) continue;
       previous = pitches;
@@ -227,9 +293,10 @@ export function arrangeLyrical(source: ScoreProject, options: ArrangementOptions
         for (const window of voiceWindows) {
           const left = Math.max(start, window.start, previousEnd);
           const right = Math.min(end, window.end);
-          if (right - left < 0.375 - EPS) continue;
+          if (right - left < (sourcePhrasing ? 0.5 : 0.375) - EPS) continue;
           previousEnd = right;
-          const accentBass = voice === 3 && section.bass !== 'sustain' && right - left >= 1 - EPS;
+          const accentBass = voice === 3 && section.bass !== 'sustain' && right - left >= 1 - EPS
+            && (!sourcePhrasing || (bassAnchor?.start === left && right === end));
           const gap = accentBass ? 0.25 : 0;
           const velocity = 0.37 + section.energy * 0.073 - (voice === 1 ? 0.045 : 0);
           sustainCommonTone(parts[voice], {
@@ -268,7 +335,8 @@ export function arrangeLyrical(source: ScoreProject, options: ArrangementOptions
     ...report,
     changes: [
       '独唱保持源谱，和声沿用源谱和弦及可确认的低音。',
-      '低声先立，女高随乐句进入。相邻和弦的共同音延留，背景声部独立安排换气。',
+      sourcePhrasing ? '钢琴低音先行，内声延续共同音；上声部在词尾或留白回应，转段时四部留同一气口再进入。'
+        : '低声先立，女高随乐句进入。相邻和弦的共同音延留，背景声部独立安排换气。',
       ...form.map((s) => `${s.label}（${s.startBar}–${s.startBar + s.bars - 1} 小节）`),
     ],
     breathing: report.breathing?.map((item) => {

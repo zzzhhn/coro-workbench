@@ -141,7 +141,7 @@ export function arrangeSourceChant(source: ScoreProject, options: ArrangementOpt
       variant: options.variant,
     });
   } catch (error) {
-    throw new Error(`源谱吟唱无法为这份谱生成可唱的四声部：${error instanceof Error ? error.message : String(error)}。可换伴奏声部或改用默认编配。`);
+    throw new Error(`源谱吟唱无法为这份谱生成可唱的四声部：${error instanceof Error ? error.message : String(error)}。可换伴奏声部或改用合唱配和声。`);
   }
   const project = chant.project;
   if (options.engine === 'open-chant') shapeInstrumentalReturns(project);
@@ -150,11 +150,10 @@ export function arrangeSourceChant(source: ScoreProject, options: ArrangementOpt
   const name = (id: string) => labels.find((option) => option.id === id)?.label ?? id;
   const omitted = chant.slices.filter((slice) => slice.omitted.length).length;
   const changes = [
-    `实验编配·源谱吟唱：S/A/T/B 来自原谱伴奏的和声落点（${accompanimentIds.map(name).join('、')}；低音取「${name(bassPartId)}」），以长音吟唱呈现。Solo 与默认编配完全相同。`,
+    `源谱吟唱从原谱伴奏（${accompanimentIds.map(name).join('、')}）提取和声，以「${name(bassPartId)}」为低音依据。Solo 保留主旋律的音高、节奏和歌词。`,
     `识别出 ${chant.anchors.length} 个和声落点，其中 ${chant.anchors.filter((anchor) => anchor.reason === 'instrumental-arpeggio').length} 个来自分解和弦；安排 ${chant.breaths.length} 处换气。`,
     ...(options.engine === 'open-chant' ? ['相同旋律与和声落点优先复用配音，提高女高和男高的舒适重心；间奏让上声部交替接句。'] : []),
     ...(omitted ? [`${omitted} 处原谱和弦超过四个音级，已保留低音和最高的源谱音，其余音级省略。`] : []),
-    '此实验只在个人电脑上《空耳》的部分片段（13–20、21–28、45–52 小节）获得过试听认可；其他段落和其他歌曲都还未经听感验收。',
   ];
   const silentBars = Array.from({ length: project.measures }, (_, index) => index).filter(
     (index) => !project.parts.slice(1).some((part) => part.notes.some(

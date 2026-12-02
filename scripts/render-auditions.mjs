@@ -18,11 +18,14 @@ if (rendererURL.protocol !== 'http:' || !['127.0.0.1', 'localhost', '::1', '[::1
   throw new Error('AUDITION_ORIGIN must be a loopback HTTP origin (127.0.0.1, localhost, or ::1), without credentials or a path');
 const origin = rendererURL.origin;
 const sampleRate = 44100;
-const auditionNames = ['mix', 'solo', 's', 'a', 't', 'b'];
+const sourceKit = process.argv.includes('--source-kit');
+const scoreFile = sourceKit ? 'score.json' : 'arrangement.json';
+const auditionNames = project => sourceKit ? ['mix','drums'] : ['mix', 'solo', 's', 'a', 't', 'b',
+  ...['s2','a2','t2','b2','vp'].filter(label => partFor(project, label))];
 const target = { integratedLUFS: -23, limiterTruePeakDBTP: -2, acceptedTruePeakDBTP: -1.5, loudnessToleranceLU: .25 };
 const samplerSourceSHA256 = createHash('sha256').update(await readFile(join(root, 'src/lib/audio.ts'))).digest('hex');
 const choirBankSHA256 = createHash('sha256').update(await readFile(join(root, 'public/soundfonts/choir_aahs.json'))).digest('hex');
-const rendererSignature = createHash('sha256').update(await Promise.all(['audio.ts', 'dynamics.ts', 'performance.ts'].map(f => readFile(join(root, 'src/lib', f)))).then(parts => Buffer.concat(parts))).digest('hex');
+const rendererSignature = createHash('sha256').update(await Promise.all(['audio.ts', 'vocalPercussionAudio.ts', 'drumKitAudio.ts', 'dynamics.ts', 'performance.ts'].map(f => readFile(join(root, 'src/lib', f)))).then(parts => Buffer.concat(parts))).digest('hex');
 const renderCache = new Map();
 const args = process.argv.slice(2);
 const watch = args.includes('--watch');
@@ -32,9 +35,14 @@ const cacheRoots = args.filter(a => a.startsWith('--cache-root=')).map(a => reso
 const directories = args.filter(p => !p.startsWith('--')).map(p => resolve(p));
 if (!directories.length) throw new Error('Usage: node scripts/render-auditions.mjs [--watch] [--exclude=DIR_NAME] [--cache-root=DIR] OUTPUT_DIR [OUTPUT_DIR...]');
 
-function assertChoirProject(project) {
+function checkParts(project) {
   if (!Array.isArray(project.parts) || !project.parts.length) throw new Error('The audition requires choir parts');
+  if (sourceKit) {
+    if (!project.parts.some(p => p.role === 'percussion')) throw new Error('The source score has no drum part');
+    return;
+  }
   for (const part of project.parts) {
+    if (part.role === 'percussion' && part.id === 'voice-vp' && part.instrument === 'vocal_percussion') continue;
     const vocalName = part.role !== 'instrument' && part.role !== 'percussion' && /voice|choir/i.test(part.instrument);
     if (part.role === 'percussion' || !(vocalName || part.program >= 52 && part.program <= 54))
       throw new Error(`Only choir_aahs auditions are supported; ${part.id} requests another soundbank. Its bank is not fingerprinted.`);
@@ -42,13 +50,16 @@ function assertChoirProject(project) {
 }
 
 async function alreadyRendered(directory) {
+  if (sourceKit) return false;
   try {
     const previous = JSON.parse(await readFile(join(directory, 'audio.json'), 'utf8'));
     const projectJSON = await readFile(join(directory, 'arrangement.json'), 'utf8');
-    assertChoirProject(JSON.parse(projectJSON));
+    const project = JSON.parse(projectJSON);
+    checkParts(project);
+    const names = auditionNames(project);
     const hash = createHash('sha256').update(projectJSON).digest('hex');
-    if (previous.arrangementSHA256 !== hash || previous.files.length !== 6 || previous.renderingCodeSignature !== rendererSignature || previous.choirBankSHA256 !== choirBankSHA256) return false;
-    if (!auditionNames.every(name => previous.files.some(file => file.name === name && file.file === `${name}.m4a`))) return false;
+    if (previous.arrangementSHA256 !== hash || previous.files.length !== names.length || previous.renderingCodeSignature !== rendererSignature || previous.choirBankSHA256 !== choirBankSHA256) return false;
+    if (!names.every(name => previous.files.some(file => file.name === name && file.file === `${name}.m4a`))) return false;
     if (previous.sampleRate !== sampleRate || !Object.entries(target).every(([key, value]) => previous.target?.[key] === value)) return false;
     await Promise.all(previous.files.map(async f => {
       const digest = createHash('sha256').update(await readFile(join(directory, f.file))).digest('hex');
@@ -123,8 +134,31 @@ async function normalize(raw, output, input) {
     filter = `loudnorm=I=-23:TP=-2:LRA=50:measured_I=${measurement.input_i}:measured_TP=${measurement.input_tp}:measured_LRA=${measurement.input_lra}:measured_thresh=${measurement.input_thresh}:offset=${measurement.target_offset}:linear=true:print_format=json`;
     normalization = 'two-pass loudnorm peak-limited fallback; AAC 192 kb/s';
   }
-  await ffmpeg(['-y', '-i', raw, '-af', filter, '-c:a', 'aac', '-b:a', '192k', '-ar', `${sampleRate}`, '-movflags', '+faststart', output]);
-  const final = await measure(output);
+  const encode = chain => ffmpeg(['-y', '-i', raw, '-af', chain, '-c:a', 'aac', '-b:a', '192k', '-ar', `${sampleRate}`, '-movflags', '+faststart', output]);
+  await encode(filter);
+  let final = await measure(output);
+  let drive = gain;
+  let ceiling = target.limiterTruePeakDBTP;
+  // Sharp drum transients can overshoot again during AAC encoding. Measure
+  // the delivered stream and go back to the lossless mix for each correction.
+  for (let pass = 0; pass < 4; pass++) {
+    const gainError = target.integratedLUFS - Number(final.input_i);
+    const overshoot = Number(final.input_tp) - target.acceptedTruePeakDBTP;
+    if (Math.abs(gainError) <= target.loudnessToleranceLU && overshoot <= 0) break;
+    if (overshoot + gainError < -0.35) {
+      // There is enough measured headroom to reach target with post-gain.
+      // Lowering the ceiling again would compress the same transients twice.
+      filter += `,volume=${gainError.toFixed(3)}dB`;
+    } else {
+      drive += gainError;
+      ceiling -= Math.max(0, overshoot) + 0.45;
+      const peak = Math.pow(10, ceiling / 20).toFixed(6);
+      filter = `volume=${drive.toFixed(3)}dB,aresample=${sampleRate * 4},alimiter=limit=${peak}:level=0:latency=1,aresample=${sampleRate}`;
+    }
+    await encode(filter);
+    final = await measure(output);
+    normalization = 'linear gain and oversampled peak limiter, adjusted against decoded AAC; AAC 192 kb/s';
+  }
   const probe = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration,size:stream=codec_name,sample_rate,channels', '-of', 'json', output], { encoding: 'utf8' }));
   const metrics = { file: output.split('/').at(-1), integratedLUFS: Number(final.input_i), truePeakDBTP: Number(final.input_tp), loudnessRangeLU: Number(final.input_lra), durationSeconds: Number(probe.format.duration), bytes: Number(probe.format.size), stream: probe.streams[0], rawIntegratedLUFS: Number(input.input_i), rawTruePeakDBTP: Number(input.input_tp), normalization, linearGainDB: gain };
   metrics.SHA256 = createHash('sha256').update(await readFile(output)).digest('hex');
@@ -138,7 +172,7 @@ function partFor(project, label) {
 }
 
 function renderingSignature(project, ids) {
-  const relevantNotes = ['midi', 'start', 'duration', 'velocity', 'articulation', 'dynamic', 'dynamicScope', 'arpeggio', 'arpeggioOffset', 'staff', 'voice'];
+  const relevantNotes = ['midi', 'start', 'duration', 'velocity', 'articulation', 'dynamic', 'dynamicScope', 'arpeggio', 'arpeggioDirection', 'arpeggioNumber', 'arpeggioOffset', 'staff', 'voice'];
   const signature = { rendererSignature, choirBankSHA256, tempo: project.tempo, timeSignature: project.timeSignature, measures: project.measures,
     parts: project.parts.filter(p => !ids || ids.includes(p.id)).map(p => ({ instrument: p.instrument, program: p.program, role: p.role, volume: p.volume, pan: p.pan ?? 0, pedals: p.pedals, pedalSustain: p.pedalSustain,
       notes: p.notes.map(n => Object.fromEntries(relevantNotes.filter(k => n[k] !== undefined).map(k => [k, n[k]]))) })) };
@@ -153,7 +187,7 @@ async function collectCache(directory, depth = 0) {
       const audio = JSON.parse(await readFile(join(directory, 'audio.json'), 'utf8'));
       const projectJSON = await readFile(join(directory, 'arrangement.json'), 'utf8');
       const project = JSON.parse(projectJSON);
-      assertChoirProject(project);
+      checkParts(project);
       if (createHash('sha256').update(projectJSON).digest('hex') !== audio.arrangementSHA256) throw new Error('Prior audio belongs to another arrangement');
       if (audio.sampleRate !== sampleRate || !Object.entries(target).every(([key, value]) => audio.target?.[key] === value)) throw new Error('Prior audio used different audition settings');
       if (audio.choirBankSHA256 !== choirBankSHA256 && !(audio.choirBankSHA256 === undefined && compatibleRendererHashes.has(audio.rendererSHA256))) throw new Error('Prior soundbank fingerprint is missing or changed');
@@ -177,9 +211,10 @@ async function collectCache(directory, depth = 0) {
   }
   for (const entry of entries) if (entry.isDirectory() && !entry.name.startsWith('.')) await collectCache(join(directory, entry.name), depth + 1);
 }
-for (const cacheRoot of cacheRoots.length ? cacheRoots : directories) await collectCache(cacheRoot).catch(() => {});
+if (sourceKit && watch) throw new Error('Use explicit source score directories with --source-kit');
+if (!sourceKit) for (const cacheRoot of cacheRoots.length ? cacheRoots : directories) await collectCache(cacheRoot).catch(() => {});
 if (!watch) for (const directory of directories) {
-  if (!excludes.has(directory.split('/').at(-1))) assertChoirProject(JSON.parse(await readFile(join(directory, 'arrangement.json'), 'utf8')));
+  if (!excludes.has(directory.split('/').at(-1))) checkParts(JSON.parse(await readFile(join(directory, scoreFile), 'utf8')));
 }
 
 // This is a task-owned offscreen functional test context, never a user profile/tab.
@@ -253,26 +288,30 @@ try {
     if (verification.maximumSampleDifference > .00001) throw new Error('Buffer API comparison exceeds -100 dBFS sample tolerance');
   }
   for await (const directory of readyDirectories()) {
-    const arrangementPath = join(directory, 'arrangement.json');
+    const arrangementPath = join(directory, scoreFile);
     const json = await readFile(arrangementPath, 'utf8');
     const project = JSON.parse(json);
-    assertChoirProject(project);
-    const banks = await page.evaluate(project => project.parts.map(part => window.auditionModule.sampleBankFor(part)), project);
-    if (banks.some(bank => bank !== 'choir_aahs')) throw new Error('Official sampler selected a non-choir soundbank; refusing an incomplete bank fingerprint');
+    checkParts(project);
+    const banks = await page.evaluate(project => project.parts.filter(p => p.role !== 'percussion').map(part => window.auditionModule.sampleBankFor(part)), project);
+    if (!sourceKit && banks.some(bank => bank !== 'choir_aahs')) throw new Error('Official sampler selected a non-choir soundbank; refusing an incomplete bank fingerprint');
+    const soundbanks = Object.fromEntries(await Promise.all([...new Set(banks)].map(async bank => [
+      bank, createHash('sha256').update(await readFile(join(root,'public','soundfonts',bank + '.json'))).digest('hex'),
+    ])));
     const expectedDuration = project.measures * project.timeSignature[0] * 4 / project.timeSignature[1] * 60 / project.tempo + .75;
     const results = [];
-    for (const name of auditionNames) {
-      const part = name === 'mix' ? undefined : partFor(project, name);
-      if (name !== 'mix' && !part) throw new Error(`Missing ${name} part in ${directory}`);
-      const selectedIds = part ? [part.id] : undefined;
+    for (const name of auditionNames(project)) {
+      const selectedIds = name === 'mix' ? undefined : name === 'drums'
+        ? project.parts.filter(p => p.role === 'percussion').map(p => p.id)
+        : [partFor(project, name)?.id].filter(Boolean);
+      if (selectedIds?.length === 0) throw new Error(`Missing ${name} part in ${directory}`);
       const signature = renderingSignature(project, selectedIds);
       const raw = join(directory, `.${name}.raw.flac`);
       const output = join(directory, `${name}.m4a`);
-      const cached = renderCache.get(signature);
+      const cached = !sourceKit && renderCache.get(signature);
       if (cached && cached.path !== output) {
         await rm(output, { force: true });
         try { await link(cached.path, output); } catch { await copyFile(cached.path, output); }
-        const metrics = { ...cached.metrics, name, file: `${name}.m4a`, partIds: part ? [part.id] : project.parts.map(p => p.id), reusedFrom: cached.path, renderingSignature: signature };
+        const metrics = { ...cached.metrics, name, file: `${name}.m4a`, partIds: selectedIds ?? project.parts.map(p => p.id), reusedFrom: cached.path, renderingSignature: signature };
         results.push(metrics);
         console.log(JSON.stringify({ event: 'reused', directory, name, from: cached.path }));
         continue;
@@ -300,7 +339,7 @@ try {
           if (!response.ok) throw new Error(`PCM transfer rejected (${response.status})`);
         }
         return { durationSeconds: buffer.duration, frames: buffer.length, peak, rms: Math.sqrt(sum / (buffer.length * 2)) };
-      }, { project, ids: part ? [part.id] : undefined, uploadURL });
+      }, { project, ids: selectedIds, uploadURL });
       encoder.stdin.end();
       const [code] = await completed;
       encoder = undefined;
@@ -313,7 +352,7 @@ try {
       const metrics = await normalize(raw, output, rawMeasurement);
       if (Math.abs(metrics.durationSeconds - expectedDuration) > .1) throw new Error(`Truncated encoded file: ${output}`);
       await rm(raw);
-      const entry = { name, partIds: part ? [part.id] : project.parts.map(p => p.id), ...metrics, sourceRender: rendered, renderingSignature: signature };
+      const entry = { name, partIds: selectedIds ?? project.parts.map(p => p.id), ...metrics, sourceRender: rendered, renderingSignature: signature };
       results.push(entry);
       renderCache.set(signature, { path: output, metrics: entry });
       console.log(JSON.stringify({ event: 'complete', directory, name, LUFS: metrics.integratedLUFS, truePeak: metrics.truePeakDBTP, duration: metrics.durationSeconds }));
@@ -321,7 +360,7 @@ try {
     const manifest = {
       version: 1, generatedAt: new Date().toISOString(), arrangementSHA256: createHash('sha256').update(json).digest('hex'),
       renderer: 'Official src/lib/audio.ts renderProjectAudioBuffer via task-owned offscreen Chromium; direct buffer API, unchanged complete-score scheduling',
-      rendererSHA256: samplerSourceSHA256, renderingCodeSignature: rendererSignature, choirBankSHA256, runtime,
+      rendererSHA256: samplerSourceSHA256, renderingCodeSignature: rendererSignature, choirBankSHA256, soundbanks, runtime,
       measurementMethod: 'FFmpeg ebur128=peak=true integrated EBU R128 and oversampled true peak', sampleRate, channels: 2, target,
       expectedDurationSeconds: expectedDuration, heldNoteContinuity: 'Full-score single render per file; no window cropping, re-attacks, or concatenation',
       memoryPolicy: 'One complete-score AudioBuffer at a time; 4-second binary loopback PCM transfers with encoder backpressure; transient lossless FLAC with concurrent EBU R128 measurement, removed after AAC validation; decoded sample banks reused',

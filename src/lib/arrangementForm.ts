@@ -9,6 +9,8 @@ export interface FormOptions {
   protectedSpans?: FormCut[];
   minimumSilentBars?: number;
   retainedBars?: number;
+  /** An additional musical cost for removing this span. Infinity excludes the cut. */
+  cutCost?: (cut: FormCut, span: FormCut) => number;
 }
 export interface InterludeProposal {
   start: number; end: number; cut: FormCut;
@@ -56,7 +58,9 @@ export function proposeInterludeCuts(project: ScoreProject, options: FormOptions
         else motion+=12; // Missing boundary evidence is not a smooth splice.
       }
       const imbalance=Math.abs((cut.start-start)-(end-cut.end))/bar;
-      choices.push({start,end,cut,crossingNotes,seamCost:crossingNotes*12+motion+imbalance});
+      const musicalCost = options.cutCost?.(cut, { start, end }) ?? 0;
+      if (!Number.isFinite(musicalCost)) continue;
+      choices.push({start,end,cut,crossingNotes,seamCost:crossingNotes*12+motion+imbalance+musicalCost});
     }
     choices.sort((a,b)=>a.seamCost-b.seamCost||a.cut.start-b.cut.start);
     if(choices[0])proposals.push(choices[0]);
@@ -111,15 +115,7 @@ export function applyFormCuts(input: ScoreProject, cuts: FormCut[], options: Pic
     }
   }
   if (project.source.arrangementSections) {
-    let first = 1;
-    project.source.arrangementSections = project.source.arrangementSections.flatMap(section => {
-      const start = (section.startBar - 1) * bar;
-      const end = start + section.bars * bar;
-      const kept = segments.reduce((sum, s) => sum + Math.max(0, Math.min(s.sourceEnd, end) - Math.max(s.sourceStart, start)), 0) / bar;
-      const startBar = first;
-      first += kept;
-      return kept ? [{ ...section, startBar, bars: kept }] : [];
-    });
+    project.source.arrangementSections = remapFormSections(project.source.arrangementSections, segments, bar);
   }
   project.parts.forEach(p=>{
     p.notes=remap(p.notes);
@@ -132,4 +128,86 @@ export function applyFormCuts(input: ScoreProject, cuts: FormCut[], options: Pic
   delete project.source.analysis;delete project.source.omrReview;
   project.source.warnings=[...project.source.warnings,'曲式压缩候选：原谱小节映射见对照记录；原音频同步已解除，尚待试听验收。'];
   return {project,segments,cuts:sorted};
+}
+
+type FormSegment = { sourceStart: number; sourceEnd: number; targetStart: number };
+
+export function remapFormSections<T extends { startBar: number; bars: number }>(
+  sections: T[], segments: FormSegment[], bar: number,
+): T[] {
+  return sections.flatMap(section => {
+    const start = (section.startBar - 1) * bar;
+    const end = start + section.bars * bar;
+    const kept = segments.flatMap(segment => {
+      const from = Math.max(start, segment.sourceStart);
+      const to = Math.min(end, segment.sourceEnd);
+      return to > from ? [{ start: from - segment.sourceStart + segment.targetStart, beats: to - from }] : [];
+    });
+    return kept.length ? [{
+      ...section,
+      startBar: 1 + kept[0].start / bar,
+      bars: kept.reduce((sum, portion) => sum + portion.beats, 0) / bar,
+    }] : [];
+  });
+}
+
+function insertSectionBars<T extends { startBar: number; bars: number }>(
+  sections: T[], at: number, count: number, ownerBar = at,
+): T[] {
+  const owner = [...sections].reverse().find(section => section.startBar <= ownerBar);
+  return sections.map(section => ({
+    ...section,
+    startBar: section.startBar > at || (section.startBar === at && section !== owner)
+      ? section.startBar + count : section.startBar,
+    bars: section.bars + (section === owner ? count : 0),
+  }));
+}
+
+export function sourceMeasureNumbers(project: ScoreProject): Array<number | null> {
+  const map = project.arrangement?.measureMap;
+  return Array.from({ length: project.measures }, (_, i) => map ? map[i] ?? null : i + 1);
+}
+
+/** Keep source coordinates and form labels aligned during a whole-bar insertion. */
+export function insertFormBars(project: ScoreProject, at: number, count: number, ownerBar = at) {
+  const meta = project.arrangement;
+  if (meta) {
+    if (meta.measureMap) {
+      const map = sourceMeasureNumbers(project);
+      map.splice(at - 1, 0, ...Array<null>(count).fill(null));
+      meta.measureMap = map;
+    }
+    meta.locks = meta.locks?.flatMap(({ first, last }) => {
+      if (at <= first) return [{ first: first + count, last: last + count }];
+      if (at > last) return [{ first, last }];
+      return [{ first, last: at - 1 }, { first: at + count, last: last + count }];
+    });
+    if (meta.plan) meta.plan.sections = insertSectionBars(meta.plan.sections, at, count, ownerBar);
+  }
+  if (project.source.arrangementSections)
+    project.source.arrangementSections = insertSectionBars(project.source.arrangementSections, at, count, ownerBar);
+}
+
+/** Position in another version of the same source, snapping a removed bar to the next retained bar. */
+export function mapArrangementBeat(from: ScoreProject, to: ScoreProject, beat: number): number {
+  const sourceBarLength = beatsPerBar(from), targetBarLength = beatsPerBar(to);
+  // A manually re-barred score can still be compared by elapsed quarter beats.
+  if (sourceBarLength !== targetBarLength || from.arrangement?.measureMap?.length === 0 || to.arrangement?.measureMap?.length === 0)
+    return Math.max(0, Math.min(beat, to.measures * targetBarLength));
+  const position = Math.max(0, beat) / sourceBarLength;
+  const fromIndex = Math.floor(position);
+  if (fromIndex >= from.measures) return to.measures * targetBarLength;
+  const sourceMap = from.arrangement?.measureMap;
+  const targetMap = to.arrangement?.measureMap;
+  if (from === to || (sourceMap && targetMap && from.measures === to.measures && sourceMap.length === targetMap.length
+    && sourceMap.every((value, i) => value === targetMap[i]))) return position * targetBarLength;
+  const sourceMeasure = sourceMap ? sourceMap[fromIndex] ?? null : fromIndex + 1;
+  const stableMeasure = sourceMeasure ?? sourceMap?.slice(fromIndex + 1).find(measure => measure !== null)
+    ?? sourceMap?.slice(0, fromIndex).reverse().find(measure => measure !== null);
+  if (stableMeasure === undefined) return 0;
+  const phase = sourceMeasure === null ? 0 : position - fromIndex;
+  if (!targetMap) return Math.min(to.measures, stableMeasure - 1 + phase) * targetBarLength;
+  const toIndex = targetMap.findIndex(measure => measure !== null && measure >= stableMeasure);
+  if (toIndex < 0) return to.measures * targetBarLength;
+  return (toIndex + (targetMap[toIndex] === stableMeasure ? phase : 0)) * targetBarLength;
 }

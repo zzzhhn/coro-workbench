@@ -8,6 +8,7 @@ import type { ChordEvent, NoteEvent, ScoreProject } from './types';
 import { beatsPerBar } from './music';
 import { editId } from './editor';
 import { shiftLayout } from './layout';
+import { insertFormBars, sourceMeasureNumbers } from './arrangementForm';
 
 const EPS = 1e-6;
 const round = (beat: number) => Math.round(beat * 960) / 960;
@@ -19,6 +20,35 @@ export interface MeasureChange {
 
 function audioWarning(project: ScoreProject, warnings: string[]) {
   if (project.originalAudio) warnings.push('增删小节后，乐谱时间线与原音频不再逐拍对应；原音频保持不变。');
+}
+
+/** Re-barring keeps absolute beats. A lock protects every new bar touched by its notes. */
+export function changeMeter(project: ScoreProject, timeSignature: ScoreProject['timeSignature']): ScoreProject {
+  const oldBar = beatsPerBar(project);
+  const newBar = beatsPerBar({ timeSignature });
+  if (oldBar === newBar) return { ...project, timeSignature };
+  const measures = Math.max(1, Math.ceil(project.measures * oldBar / newBar));
+  if (measures > 2048) throw new Error('改用这个拍号后，工程将超过 2048 小节。');
+  const next = { ...project, timeSignature, measures,
+    layout: project.layout && { ...project.layout, systemBreaks: [], pageBreaks: [] } };
+  if (project.arrangement) {
+    const meta = { ...project.arrangement };
+    // The old printed bar numbers no longer identify whole bars on this grid.
+    if (meta.measureMap) meta.measureMap = [];
+    if (meta.locks) {
+      const locks: typeof meta.locks = [];
+      for (const lock of meta.locks) {
+        const first = Math.floor((lock.first - 1) * oldBar / newBar) + 1;
+        const last = Math.ceil(lock.last * oldBar / newBar);
+        const prior = locks.at(-1);
+        if (prior && first <= prior.last) prior.last = Math.max(prior.last, last);
+        else locks.push({ first, last });
+      }
+      meta.locks = locks;
+    }
+    next.arrangement = meta;
+  }
+  return next;
 }
 
 /** Insert `count` empty bars before `bar` (1-based; bar = measures + 1 appends). */
@@ -68,20 +98,7 @@ export function insertMeasures(project: ScoreProject, bar: number, count = 1): M
       ];
     return [chord];
   });
-  if (next.arrangement?.locks) {
-    next.arrangement.locks = next.arrangement.locks.flatMap(({ first, last }) => {
-      if (bar <= first) return [{ first: first + count, last: last + count }];
-      if (bar > last) return [{ first, last }];
-      // The inserted bars have no accepted material, so leave them unlocked.
-      return [{ first, last: bar - 1 }, { first: bar + count, last: last + count }];
-    });
-  }
-  if (next.source.arrangementSections) {
-    const sections = next.source.arrangementSections;
-    const owner = [...sections].reverse().find(s => s.startBar <= bar);
-    if (owner) owner.bars += count;
-    for (const section of sections) if (section.startBar > bar) section.startBar += count;
-  }
+  insertFormBars(next, bar, count);
   next.measures += count;
   next.updatedAt = new Date().toISOString();
   const shifted = shiftLayout(next, { at: bar, inserted: count });
@@ -169,13 +186,19 @@ export function deleteMeasures(project: ScoreProject, startBar: number, endBar =
       return first <= last ? [{ first, last }] : [];
     });
   }
-  if (next.source.arrangementSections) {
-    next.source.arrangementSections = next.source.arrangementSections.flatMap(section => {
+  if (next.arrangement?.measureMap) {
+    const map = sourceMeasureNumbers(next);
+    map.splice(startBar - 1, count);
+    next.arrangement.measureMap = map;
+  }
+  const shiftSections = <T extends { startBar: number; bars: number }>(sections: T[]) =>
+    sections.flatMap(section => {
       const first = mapped(section.startBar);
       const bars = mapped(section.startBar + section.bars) - first;
       return bars ? [{ ...section, startBar: first, bars }] : [];
     });
-  }
+  if (next.source.arrangementSections) next.source.arrangementSections = shiftSections(next.source.arrangementSections);
+  if (next.arrangement?.plan) next.arrangement.plan.sections = shiftSections(next.arrangement.plan.sections);
   next.measures -= count;
   next.updatedAt = new Date().toISOString();
   const shifted = shiftLayout(next, { from: startBar, to: endBar });

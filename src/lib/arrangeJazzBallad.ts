@@ -1,5 +1,6 @@
 import { inferChords, inspectArrangement, recommendLeadPart } from './arrange';
 import { validWrittenSections } from './arrangementEngines';
+import { breathLength, leadClearings, leadShelter, type BeatWindow } from './balladPhraseWindows';
 import { beatsPerBar, newId, transposeChordSymbol, transposeKey, validateProject } from './music';
 import type { ArrangementOptions, ArrangementSectionPlan, ChordEvent, NoteEvent, ScorePart, ScoreProject } from './types';
 import { planVocalBreaths, vocalPhrases } from './vocalBreathing';
@@ -70,7 +71,7 @@ interface Slot extends ChordEvent {
   root: number;
 }
 
-function voicingOptions(slot: Slot, localLead: NoteEvent[]) {
+function voicingOptions(slot: Slot, localLead: NoteEvent[], sourcePhrasing: boolean) {
   const classes = new Set(slot.pitches.map(pc));
   const possible = (voice: Voice) => {
     const [lo, hi] = voices[voice].range;
@@ -103,7 +104,10 @@ function voicingOptions(slot: Slot, localLead: NoteEvent[]) {
       + (color !== undefined && !written.has(color) ? 1.55 : 0)
       + (Math.min(classes.size, 4) - written.size) * 1.3;
     const spacing = (s - a === 1 ? 2.5 : 0) + (a - t === 1 ? 2.5 : 0);
-    const cost = tessitura + coverage + spacing + localCost(s) + localCost(a) + localCost(t) * 0.75 + localCost(b) * 0.13;
+    const guideTone = color ?? seventh;
+    const tenorColor = sourcePhrasing && guideTone !== undefined && pc(t) !== guideTone
+      ? (pc(a) === guideTone ? 0.5 : 1.6) : 0;
+    const cost = tessitura + coverage + spacing + tenorColor + localCost(s) + localCost(a) + localCost(t) * 0.75 + localCost(b) * 0.13;
     out.push({ pitches, cost });
   }
   // A fifthless or single-pitch cue can require an SATB note to share a pitch.
@@ -119,8 +123,8 @@ function voicingOptions(slot: Slot, localLead: NoteEvent[]) {
   return out.sort((a, b) => a.cost - b.cost).slice(0, 30);
 }
 
-function voiceHarmony(slots: Slot[], lead: NoteEvent[]) {
-  const rows = slots.map(slot => voicingOptions(slot, lead.filter(n => n.start < slot.end && endOf(n) > slot.start)));
+function voiceHarmony(slots: Slot[], lead: NoteEvent[], sourcePhrasing: boolean) {
+  const rows = slots.map(slot => voicingOptions(slot, lead.filter(n => n.start < slot.end && endOf(n) > slot.start), sourcePhrasing));
   const paths: Array<Array<{ cost: number; previous: number }>> = [];
   for (const [i, row] of rows.entries()) {
     if (!row.length) throw new Error(`和弦 ${slots[i].symbol} 无法安排在当前的 SATB 音域内。`);
@@ -148,6 +152,97 @@ function voiceHarmony(slots: Slot[], lead: NoteEvent[]) {
 }
 
 interface Cue { voice: Voice; at: number; length: number; word: string; gain?: number; accent?: boolean; triplet?: boolean }
+
+function guitarAttacks(source: ScoreProject, leadPartId: string, transpose: number, grid: number) {
+  const guitar = source.parts.find(part => part.id !== leadPartId && part.role === 'instrument'
+    && part.program >= 24 && part.program <= 31);
+  const attacks = new Map<number, number[]>();
+  for (const note of guitar?.notes ?? []) {
+    if (note.midi === null || note.velocity <= 0) continue;
+    const at = Math.round(note.start / grid) * grid;
+    if (Math.abs(at - note.start) > grid * 0.35) continue;
+    const group = attacks.get(at) ?? [];
+    group.push(note.midi + transpose);
+    attacks.set(at, group);
+  }
+  return [...attacks].sort(([a], [b]) => a - b);
+}
+
+/** Translate a few source attacks into vocal gestures, leaving the singer's pickup clear. */
+function sourceJazzCues(slot: Slot, nextSlot: Slot | undefined, from: number, to: number, bar: number, grid: number,
+  guitar: ReturnType<typeof guitarAttacks>, clearings: BeatWindow[], shelter: BeatWindow[], lead: NoteEvent[], breath: number,
+  closing: boolean): Cue[] {
+  const pulse = bar / 4;
+  const section = slot.section;
+  const cues: Cue[] = [];
+  const add = (voice: Voice, start: number, end: number, word: string, gain: number, accent = false) => {
+    if (end - start < grid * (voice === 'B' ? 1 : 2) - epsilon) return;
+    cues.push({ voice, at: (start - from) / pulse, length: (end - start) / pulse, word, gain, accent });
+  };
+  const start = Math.max(from, slot.start);
+  const end = Math.min(to, slot.end);
+  const gapAfter = !nextSlot || nextSlot.start - slot.end >= breath - epsilon;
+  const sectionExit = nextSlot?.section.id !== section.id;
+  const clip = closing || (sectionExit && nextSlot?.section.kind === 'verse' && !gapAfter) ? end - breath : end;
+  const carrying = section.kind === 'chorus' || section.kind === 'intro' || section.kind === 'interlude';
+  const lifted = section.kind === 'chorus' && section.energy >= 4;
+  const source = guitar.filter(([beat]) => beat >= start - epsilon && beat < clip - epsilon);
+  const upper = source.filter(([, pitches]) => pitches.some(pitch => pc(pitch) !== slot.root));
+  const leadInWindow = lead.some(note => note.start < clip - epsilon && endOf(note) > start + epsilon);
+  const release = Math.min(clip, start + bar * (carrying ? 0.5 : 0.4375));
+  add('B', start, gapAfter || end - start < bar / 2 || section.kind === 'outro' ? clip : release, 'dm', 0.93);
+  const follow = source.find(([beat, notes]) => beat >= release + grid - epsilon && clip - beat >= grid * 2 - epsilon
+    && notes.some(pitch => pc(pitch) === slot.bassPc));
+  if (!gapAfter && follow && section.bass !== 'sustain')
+    add('B', follow[0], Math.min(clip, follow[0] + bar / 4), 'dm', 0.82);
+
+  const initial = upper.find(([beat]) => beat >= start + grid - epsilon)?.[0] ?? start + grid;
+  if (gapAfter || closing) {
+    add('T', initial, clip, 'oo', 0.86);
+    const answer = upper.find(([beat]) => beat >= initial + grid - epsilon)?.[0] ?? initial + grid;
+    add('A', answer, clip, 'oo', 0.82);
+    if (closing) add('S', answer + grid, clip, 'oo', 0.72);
+    return cues;
+  }
+  add('T', initial, Math.min(clip, initial + bar * (carrying ? 0.4375 : 0.5)), carrying ? 'doo' : 'oo', 0.89);
+  const room = (windows: BeatWindow[], earliest: number, late: boolean) => {
+    const available = windows.map(w => ({ start: Math.max(w.start, earliest), end: Math.min(w.end, clip) }))
+      .filter(w => w.end - w.start >= grid * 2 - epsilon);
+    const window = late ? available.at(-1) : available[0];
+    if (!window) return undefined;
+    const attack = upper.find(([beat]) => beat >= window.start - epsilon && beat + grid * 2 <= window.end + epsilon)?.[0];
+    return { start: attack ?? window.start, end: window.end };
+  };
+  const reply = room(clearings, initial + grid * 2, false);
+  const lateShelter = room(shelter, Math.max(initial + grid, start + bar * 0.25), !lifted);
+  const alto = reply ?? lateShelter;
+  if (alto) {
+    add('A', alto.start, Math.min(alto.end, alto.start + bar * 0.5), 'oo', 0.86);
+  } else if (carrying || !leadInWindow) {
+    const attack = upper.find(([beat]) => beat >= start + bar * 0.4375 - epsilon)?.[0] ?? start + bar * 0.5;
+    add('A', attack, Math.min(clip, attack + bar * 0.375), 'doo', 0.78, carrying);
+  }
+  const soprano = lifted ? room(shelter, start + grid * 2, false) ?? reply
+    : reply ?? (carrying ? room(shelter, start + bar * 0.5625, true) : undefined);
+  if (soprano && (carrying || !leadInWindow)) {
+    const release = lifted ? Math.min(clip, soprano.end + grid) : soprano.end;
+    add('S', soprano.start, Math.min(release, soprano.start + bar * (lifted ? 0.625 : 0.3125)), 'oo', lifted ? 0.86 : 0.71);
+  }
+  else if (!leadInWindow && (section.kind === 'intro' || section.kind === 'interlude') && clip - start >= bar * 0.75)
+    add('S', start + bar * 0.5, clip, 'oo', 0.74);
+  return cues;
+}
+
+function chooseSopranoPitch(slot: Slot, voicing: Voicing, lead: NoteEvent[], start: number, end: number) {
+  const active = lead.filter(note => note.start < end - epsilon && endOf(note) > start + epsilon);
+  const clear = (pitch: number) => active.every(note => Math.abs(note.midi! - pitch) !== 1);
+  if (clear(voicing[0])) return voicing[0];
+  const [low, high] = voices.S.range;
+  const classes = new Set(slot.pitches.map(pc));
+  return Array.from({ length: high - low + 1 }, (_, index) => low + index)
+    .filter(pitch => pitch > voicing[1] && pitch - voicing[1] <= 12 && classes.has(pc(pitch)) && clear(pitch))
+    .sort((a, b) => Math.abs(a - voicing[0]) - Math.abs(b - voicing[0]))[0];
+}
 
 function jazzCues(section: ArrangementSectionPlan, index: number, indexInSection: number, busy: boolean,
   closing: boolean, hasPhraseEnd: boolean, canUseTriplet: boolean): Cue[] {
@@ -222,13 +317,18 @@ export function arrangeJazzBallad(source: ScoreProject, options: ArrangementOpti
     return [{ ...chord, root, end: chord.start + chord.duration, section: sectionAt(chord.start), bassPc: bass ? pitchClass(bass) : root }];
   });
   if (!slots.length) throw new Error('需要有音高的可用和弦。');
-  const harmony = voiceHarmony(slots, lead);
+  const sourcePhrasing = options.balladPhrasing === 'source-phrases';
+  const harmony = voiceHarmony(slots, lead, sourcePhrasing);
   const leadPhrases = vocalPhrases(lead, source.tempo);
   const available: Record<Voice, NoteEvent[]> = { S: [], A: [], T: [], B: [] };
   const pulseUnit = barLength / 4;
   const grid = Math.min(0.25, pulseUnit / 4);
   const quantize = (beat: number) => Math.round(beat / grid) * grid;
   const minGate = 0.25 * source.tempo / 60;
+  const guitar = sourcePhrasing ? guitarAttacks(source, original.id, options.transpose, grid) : [];
+  const clearings = sourcePhrasing ? leadClearings(lead, source.tempo, source.measures * barLength) : [];
+  const shelter = sourcePhrasing ? leadShelter(lead, Math.max(0.75, barLength * 0.225), barLength * 0.125) : [];
+  const breath = breathLength(source.tempo, grid);
   for (let measure = 0; measure < source.measures; measure++) {
     const start = measure * barLength;
     const end = start + barLength;
@@ -238,13 +338,15 @@ export function arrangeJazzBallad(source: ScoreProject, options: ArrangementOpti
     const sectionIndex = measure - section.startBar + 1;
     const hasPhraseEnd = leadPhrases.some(p => p.end > start && p.end < end - epsilon);
     const canUseTriplet = barLength === 4 && source.tempo <= 80 && !attacking.length;
-    const cues = jazzCues(section, measure, sectionIndex, dense, measure === source.measures - 1, hasPhraseEnd, canUseTriplet);
+    const cues = sourcePhrasing ? [] : jazzCues(section, measure, sectionIndex, dense, measure === source.measures - 1, hasPhraseEnd, canUseTriplet);
     for (const [si, slot] of slots.entries()) {
       if (slot.end <= start + epsilon || slot.start >= end - epsilon) continue;
-      const picture = [...cues];
+      const picture = sourcePhrasing
+        ? sourceJazzCues(slot, slots[si + 1], start, end, barLength, grid, guitar, clearings, shelter, lead, breath, measure === source.measures - 1)
+        : [...cues];
       // Every real harmonic change gets a bass arrival. A chord in the source
       // can be shorter than the pulse; it still gets exactly its own space.
-      if (slot.start >= start - epsilon && !picture.some(c => c.voice === 'B' && Math.abs(start + quantize(c.at * pulseUnit) - slot.start) < epsilon)) {
+      if (!sourcePhrasing && slot.start >= start - epsilon && !picture.some(c => c.voice === 'B' && Math.abs(start + quantize(c.at * pulseUnit) - slot.start) < epsilon)) {
         picture.push({ voice: 'B', at: (slot.start - start) / pulseUnit, length: Math.min(1.25, (slot.end - slot.start) / pulseUnit), word: 'dm', gain: 0.85 });
       }
       for (const cue of picture) {
@@ -255,7 +357,9 @@ export function arrangeJazzBallad(source: ScoreProject, options: ArrangementOpti
         const b = Math.min(release, slot.end);
         const minimum = Math.min(Math.max(grid, minGate), slot.duration * 0.65);
         if (b - a < minimum - epsilon) continue;
-        const octave = harmony[si][voiceKeys.indexOf(cue.voice)];
+        const octave = sourcePhrasing && cue.voice === 'S' ? chooseSopranoPitch(slot, harmony[si], lead, a, b)
+          : harmony[si][voiceKeys.indexOf(cue.voice)];
+        if (octave === undefined) continue;
         const velocity = Math.min(0.84, (0.37 + 0.075 * section.energy) * (cue.gain ?? 1));
         available[cue.voice].push({ id: `jazz-${cue.voice}-${measure + 1}-${available[cue.voice].length + 1}`,
           start: a, duration: b - a, midi: octave, velocity, lyric: cue.word, origin: 'arranged',
@@ -313,7 +417,8 @@ export function arrangeJazzBallad(source: ScoreProject, options: ArrangementOpti
   dry.parts = [solo, ...backing];
   const changes = [
     `保留 Solo 的 ${lead.length} 个音头、时值和已有字位。`,
-    '低声独立踩拍和处理和声到达，内声错开切分，在较密的主唱下留长元音。',
+    sourcePhrasing ? '低音保留和声换点，内声选取伴奏中的错拍；和声短收时一起让开弱起，副歌上声部随独唱长音打开。'
+      : '低声独立踩拍和处理和声到达，内声错开切分，在较密的主唱下留长元音。',
     '联合安排 SATB 音区、共同音和换气，保留源谱提供的段落与和声边界。',
   ];
   const plan = { version: 2 as const, planner: hasWrittenSections ? 'manual' as const : 'rule' as const,
