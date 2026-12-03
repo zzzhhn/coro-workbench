@@ -9,6 +9,7 @@ import { beatsPerBar } from './music';
 import { editId } from './editor';
 import { shiftLayout } from './layout';
 import { insertFormBars, sourceMeasureNumbers } from './arrangementForm';
+import { pruneNoteConnections } from './editAssociations';
 
 const EPS = 1e-6;
 const round = (beat: number) => Math.round(beat * 960) / 960;
@@ -24,6 +25,7 @@ function audioWarning(project: ScoreProject, warnings: string[]) {
 
 /** Re-barring keeps absolute beats. A lock protects every new bar touched by its notes. */
 export function changeMeter(project: ScoreProject, timeSignature: ScoreProject['timeSignature']): ScoreProject {
+  project = { ...project, meterDisplay: undefined };
   const oldBar = beatsPerBar(project);
   const newBar = beatsPerBar({ timeSignature });
   if (oldBar === newBar) return { ...project, timeSignature };
@@ -78,10 +80,16 @@ export function insertMeasures(project: ScoreProject, bar: number, count = 1): M
           duration: end - at,
         };
         delete tail.lyric;
+        delete tail.slurTo;
+        delete tail.sourceTuplet;
         notes.push(tail);
       } else notes.push(note);
     }
     part.notes = notes;
+    pruneNoteConnections(part.notes);
+    if (part.symbols) part.symbols = part.symbols.map(m => ({ ...m,
+      beat: m.beat >= at ? m.beat + length : m.beat,
+      ...(m.endBeat !== undefined ? {endBeat: m.endBeat > at ? m.endBeat + length : m.endBeat} : {}) }));
     for (const key of ['pedals', 'pedalSustain'] as const)
       part[key] = part[key]?.map((span) => ({
         start: span.start >= at - EPS ? round(span.start + length) : span.start,
@@ -158,6 +166,14 @@ export function deleteMeasures(project: ScoreProject, startBar: number, endBar =
       } else notes.push(note);
     }
     part.notes = notes;
+    pruneNoteConnections(part.notes);
+    if (part.symbols) part.symbols = part.symbols.flatMap(m => {
+      const clip = (beat: number) => beat < from ? beat : beat >= to ? beat - length : from;
+      const beat = clip(m.beat);
+      if (m.endBeat === undefined) return m.beat >= from && m.beat < to ? [] : [{ ...m, beat }];
+      const endBeat = clip(m.endBeat);
+      return endBeat > beat ? [{ ...m, beat, endBeat }] : [];
+    });
     for (const key of ['pedals', 'pedalSustain'] as const)
       part[key] = part[key]?.flatMap((span) => {
         const clip = (beat: number) => (beat <= from ? beat : beat >= to ? beat - length : from);

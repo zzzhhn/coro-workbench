@@ -67,8 +67,9 @@
 .score-playhead-line { stroke:var(--score-selection); stroke-width:2.5px; vector-effect:non-scaling-stroke; pointer-events:none; }
 .score-review-region { fill:var(--warning); fill-opacity:.09; stroke:var(--warning); stroke-width:1.5px; vector-effect:non-scaling-stroke; pointer-events:none; }
 @media screen {
-  .notation .review-chord.selected-note path { fill:var(--score-ink) !important; }
-  .notation .review-chord.selected-note .review-pitch { fill:var(--score-selection) !important; stroke:var(--score-selection); stroke-width:1px; }
+  .notation .selected-chord.selected-note:not(.sounding-note) path:not(.selected-chord-tone),
+  .notation .selected-chord.selected-note:not(.sounding-note) .coro-tab-digits text:not(.selected-chord-tone) { fill:var(--score-ink) !important; }
+  .notation .selected-chord.selected-note .selected-chord-tone { fill:var(--score-selection) !important; stroke:var(--score-selection); stroke-width:1px; }
 }
 .measure-tools { margin-left:auto; position:relative; z-index: 3; }
 .measure-tools summary { list-style:none; width:32px; height:27px; display:grid; place-items:center; cursor:pointer; border-radius:4px; color:var(--muted); }

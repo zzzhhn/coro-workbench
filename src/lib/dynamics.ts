@@ -2,9 +2,17 @@ import type { NoteEvent, ScorePart } from './types';
 
 const LEVELS = { pp: .4, p: .52, mp: .67, mf: .8, f: .93, ff: 1 };
 
-/** MIDI and sampled playback use the same sounding length for printed staccato. */
+/** MIDI and sampled playback use the same sounding length for shortened articulations. */
 export function noteGateRatio(note: NoteEvent): number {
-  return note.articulation === 'staccato' ? .45 : 1;
+  if (note.articulation === 'staccato') return .45;
+  if (note.articulation === 'marcato') return .74;
+  return 1;
+}
+
+export function noteAttackAccent(note: NoteEvent): number {
+  if (note.articulation === 'accent') return 1.15;
+  if (note.articulation === 'marcato') return 1.3;
+  return 1;
 }
 
 export function notePlaybackLevel(note: NoteEvent): number {

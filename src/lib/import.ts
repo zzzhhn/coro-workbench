@@ -37,7 +37,9 @@ export function projectFromOmr(job: OmrJob, confirmedTempo?: number): ScoreProje
         part.instrument = sound.bank;
       }
     }
-    if ((counts.get(part.name) ?? 0) > 1 || /^voice$/i.test(part.name)) {
+    // A printed name identifies the instrument; only a generic engine label
+    // that repeats is meaningless. "Voice" is a printed part name here.
+    if (/^voice$/i.test(part.name) && !isHomr) {
       part.name = `识谱声部 ${index + 1}`;
       part.shortName = `P${index + 1}`;
     }

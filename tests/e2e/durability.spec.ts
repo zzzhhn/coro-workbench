@@ -320,6 +320,9 @@ test('failed workspace save keeps completed transcription ready to open again', 
 
 test('library backup opens whole-workspace export and downloads a portable bundle', async ({ page }) => {
   await openDemoWorkspace(page);
+  // The demo adds its rendered recording asynchronously. Export the finished version
+  // so the receipt comparison below is between the same two workspaces.
+  await expect(page.getByRole('button', { name: '原声对照', exact: true })).toBeVisible({ timeout: 30_000 });
   await page.getByRole('button', { name: '工程库', exact: true }).click();
   await page.getByRole('button', { name: '导出备份', exact: true }).click();
   await expect(page.getByRole('radio', { name: '便携工程 .coro', exact: true })).toBeChecked();

@@ -138,7 +138,7 @@ test('rehearsal scope and quick loops do not change score content', async ({ pag
   await expect(page.getByRole('button', { name: '音符输入', exact: true })).toBeVisible();
 });
 
-test('single-part phone rehearsal fits without horizontal score scrolling', async ({ page }) => {
+test('phone rehearsal fits its part and editing keeps both the note wheel and properties accessible', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openDemoWorkspace(page);
   await page.getByRole('button', { name: '排练室', exact: true }).click();
@@ -157,8 +157,24 @@ test('single-part phone rehearsal fits without horizontal score scrolling', asyn
   expect(bounds.page).toBe(bounds.viewport);
   expect(bounds.score).toBeLessThanOrEqual(bounds.width + 1);
   await page.getByRole('button', { name: '返回编辑', exact: true }).click();
-  await page.getByTestId('score-note').first().locator('path').first().click();
-  await expect(page.getByLabel('音符歌词', { exact: true })).toBeVisible();
+  const note = page.getByTestId('score-note').first().locator('path').first();
+  const wheel = page.getByRole('group', { name: '音符快捷轮盘', exact: true });
+  const lyrics = page.getByLabel('音符歌词', { exact: true });
+  await note.click();
+  await expect(wheel).toBeVisible();
+  await expect(lyrics).toBeHidden();
+
+  await page.getByRole('button', { name: '显示编辑面板', exact: true }).click();
+  await expect(wheel).toBeHidden();
+  await expect(page.locator('.selected-pitch h3')).toHaveText('A4');
+  await expect(lyrics).toBeVisible();
+  await lyrics.fill('la');
+  await lyrics.press('Enter');
+  await expect(lyrics).toHaveValue('la');
+
+  await page.getByRole('button', { name: '关闭编辑面板', exact: true }).click();
+  await note.click();
+  await expect(wheel).toBeVisible();
 });
 
 test('clicking Pause after editing a loop field commits the range without restarting playback', async ({ page }) => {

@@ -1,0 +1,138 @@
+"""Merge per-system homr results into one page, keyed by printed part name.
+
+A page of an engraved conductor's score holds several systems with different
+instrumentations (page 1: 2 staves, then 5, then 7). homr groups staves per
+page and, on such a page, collapses everything into one part of 315 measures.
+Running it per system keeps the grouping right; this module joins those runs.
+"""
+from server.omr_system_merge import merge_systems
+
+
+def part(pid, name, measures):
+    body = "".join(f'<measure number="{index + 1}">{measure}</measure>'
+                   for index, measure in enumerate(measures))
+    return f'<score-part id="{pid}"><part-name>{name}</part-name></score-part>', f'<part id="{pid}">{body}</part>'
+
+
+def score(*parts, divisions=4):
+    headers = "".join(p[0] for p in parts)
+    bodies = "".join(p[1] for p in parts)
+    return (f'<score-partwise version="4.0"><part-list>{headers}</part-list>{bodies}</score-partwise>')
+
+
+def measure(*notes, divisions=4):
+    attrs = f"<attributes><divisions>{divisions}</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>"
+    body = "".join(notes)
+    return attrs + body
+
+
+def note(x, y):
+    return (f'<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration>'
+            f'<voice>1</voice><staff>1</staff><!-- imgpos: {x}, {y} --></note>')
+
+
+def test_missing_part_in_a_system_gets_rest_measures_with_that_meter():
+    first = score(part("P1", "Flute", [measure(note(10, 20))]),
+                  part("P2", "Drumset", [measure(note(30, 20))]))
+    second = score(part("P1", "Flute", [measure(note(10, 520))]))
+    merged = merge_systems([(first, 0), (second, 400)], meters={0: (4, 4), 1: (3, 4)}, page=0, page_offsets=[(0, 0), (0, 400)])
+    root = __import__("xml.etree.ElementTree", fromlist=["ElementTree"]).fromstring(merged)
+    names = [node.findtext("part-name") for node in root.findall("part-list/score-part")]
+    assert names == ["Flute", "Drumset"]
+    parts = {node.findtext("part-name") if False else node.get("id"): node for node in root.findall("part")}
+    drum = root.findall("part")[1]
+    assert len(drum.findall("measure")) == 2
+    rest = drum.findall("measure")[1]
+    assert rest.find("attributes/time/beats").text == "3"
+    assert rest.find("note/rest") is not None
+
+
+def test_staves_without_a_printed_name_take_the_instrument_of_their_system_ordinal():
+    first = score(part("P1", "Flute", [measure(note(10, 20))]),
+                  part("P2", "Electric Bass", [measure(note(30, 20))]))
+    second = score(part("P1", "Fl.", [measure(note(10, 120))]),
+                   part("P2", "El. B.", [measure(note(30, 120))]))
+    merged = merge_systems([(first, 0), (second, 500)], meters={0: (4, 4), 1: (4, 4)}, page=0,
+                           page_offsets=[(0, 0), (0, 500)])
+    assert merged.count('<part-name>Flute</part-name>') == 1
+    assert 'imgpos: 10, 620' in merged
+
+
+def test_grand_staff_pair_keeps_one_instrument_name_on_both_staves():
+    first = score(part("P1", "Piano", [measure(note(10, 20))]),
+                  part("P2", "Piano", [measure(note(10, 120))]))
+    merged = merge_systems([(first, 0)], meters={0: (4, 4)}, page=0,
+                           page_offsets=[(0, 0)], names=[["Electric Piano", "Electric Piano"]])
+    # One instrument, two physical staves: one part, two staves, and the second
+    # staff's notes are tagged staff 2 (the arranger reads parts, not staves).
+    root = __import__("xml.etree.ElementTree", fromlist=["ElementTree"]).fromstring(merged)
+    parts = root.findall("part")
+    assert len(parts) == 1
+    assert root.findtext("part-list/score-part/part-name") == "Electric Piano"
+    assert [note.findtext("staff") for note in parts[0].iter("note")] == ["1", "2"]
+    assert parts[0].findtext("measure/attributes/staves") == "2"
+
+
+def test_unlabelled_system_takes_the_matching_name_from_a_labelled_system():
+    labelled = score(part("P1", "Flute", [measure(note(10, 20))]),
+                     part("P2", "Drumset", [measure(note(30, 20))]))
+    blank = score(part("P1", "Voice", [measure(note(10, 220))]),
+                  part("P2", "Voice", [measure(note(30, 220))]))
+    merged = merge_systems([(labelled, 0), (blank, 1)], meters={0: (4, 4), 1: (4, 4)}, page=0,
+                           page_offsets=[(0, 0), (0, 0)], names=[["Flute", "Drumset"], ["", ""]])
+    root = __import__("xml.etree.ElementTree", fromlist=["ElementTree"]).fromstring(merged)
+    names = [node.findtext("part-name") for node in root.findall("part-list/score-part")]
+    assert names == ["Flute", "Drumset"]
+
+
+def test_unnamed_braced_pair_takes_the_name_of_the_piano_in_a_neighbouring_system():
+    labelled = score(part("P1", "Flute", [measure(note(10, 20))]),
+                     part("P2", "Electric Piano", [measure(note(30, 20))]),
+                     part("P3", "Electric Piano", [measure(note(30, 120))]))
+    blank = score(part("P1", "Flute", [measure(note(10, 220))]),
+                  part("P2", "Voice", [measure(note(30, 220))]),
+                  part("P3", "Voice", [measure(note(30, 320))]))
+    merged = merge_systems([(labelled, 0), (blank, 1)], meters={0: (4, 4), 1: (4, 4)}, page=0,
+                           page_offsets=[(0, 0), (0, 0)],
+                           names=[["Flute", "Electric Piano", "Electric Piano"], ["Flute", "", ""]])
+    root = __import__("xml.etree.ElementTree", fromlist=["ElementTree"]).fromstring(merged)
+    names = [node.findtext("part-name") for node in root.findall("part-list/score-part")]
+    assert names == ["Flute", "Electric Piano"]
+
+
+def test_a_page_missing_an_instrument_still_gets_its_bars_as_rests():
+    partial = score(part("P1", "Flute", [measure(note(10, 20))]))
+    merged = merge_systems([(partial, 0)], meters={0: (4, 4)}, page=1,
+                           page_offsets=[(0, 0)], names=[["Flute"]],
+                           order=["Flute", "Drumset"])
+    root = __import__("xml.etree.ElementTree", fromlist=["ElementTree"]).fromstring(merged)
+    names = [node.findtext("part-name") for node in root.findall("part-list/score-part")]
+    assert names == ["Flute", "Drumset"]
+    drum = root.findall("part")[1]
+    assert len(drum.findall("measure")) == 1
+    assert drum.find("measure/note/rest") is not None
+
+
+def test_a_monophonic_instrument_is_not_left_with_an_empty_second_staff():
+    from server.omr_system_merge import demote_single_staff_instruments
+
+    def two_staff(name):
+        header = f'<score-part id="P1"><part-name>{name}</part-name></score-part>'
+        body = ('<part id="P1"><measure number="1"><attributes><divisions>1</divisions><staves>2</staves>'
+                '<clef number="1"><sign>G</sign><line>2</line></clef>'
+                '<clef number="2"><sign>F</sign><line>4</line></clef></attributes>'
+                '<note><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration><staff>1</staff></note>'
+                '<note><pitch><step>E</step><octave>3</octave></pitch><duration>1</duration><staff>2</staff></note>'
+                '</measure></part>')
+        return f'<score-partwise version="4.0"><part-list>{header}</part-list>{body}</score-partwise>'
+
+    synth, changed = demote_single_staff_instruments(two_staff('Crystal Synthesizer'), [])
+    assert changed == ['Crystal Synthesizer']
+    root = __import__('xml.etree.ElementTree', fromlist=['ElementTree']).fromstring(synth)
+    assert {note.findtext('staff') for note in root.iter('note')} == {'1'}
+    assert root.find('part/measure/attributes/staves') is None
+    assert len(root.findall('part/measure/attributes/clef')) == 1
+
+    piano, kept = demote_single_staff_instruments(two_staff('Electric Piano'), [])
+    assert kept == []
+    assert piano.find('.//staves') is not None
