@@ -140,7 +140,12 @@ def _rest_measure(number: int, meter, divisions: int) -> ET.Element:
 
 
 def merge_systems(runs, meters, page: int, page_offsets, divisions: int = 4, names=None, order=None) -> str:
-    order_arg = list(order or [])
+    flat = []
+    for item in (order or []):
+        for key in (item if isinstance(item, (list, tuple)) else [item]):
+            if key and key not in flat:
+                flat.append(key)
+    order_arg = flat
     """Merge system runs into one score-partwise string.
 
     `runs` is [(musicxml, measure_number_offset)]; `meters` maps a run index to
@@ -225,7 +230,7 @@ def merge_systems(runs, meters, page: int, page_offsets, divisions: int = 4, nam
     for name in (order_arg or []):
         if name and name not in headers:
             headers[name] = ET.Element('score-part', id='P%d' % (len(order) + 1))
-            ET.SubElement(headers[name], 'part-name').text = name
+            ET.SubElement(headers[name], 'part-name').text = display_name(name)
             ET.SubElement(headers[name], 'part-instrument')
             order.append(name)
             bodies[name] = []
