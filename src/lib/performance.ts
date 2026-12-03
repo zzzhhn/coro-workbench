@@ -1,7 +1,9 @@
 import { symbolPerformance, symbolPedalSpans } from './symbolPerformance';
-import { notesWithActiveDynamics } from './dynamics';
+import { noteGateRatio, notesWithActiveDynamics } from './dynamics';
 import { tiedPerformanceNotes } from './noteConnections';
 import type { NoteEvent, ScorePart } from './types';
+import { lookupSymbol, signatureAt } from './symbolTools';
+import { ornamentNeighbour } from './music';
 
 /** Damper pedal: a released key keeps sounding while the pedal is down, until
  * the pedal lifts or the same key is struck again. Written values stay the
@@ -46,7 +48,46 @@ export function pedalSustained(notes: NoteEvent[], pedals: ScorePart['pedals']):
   });
 }
 
-export function performanceNotes(part: ScorePart, tempo: number, scoreEnd?: number): NoteEvent[] {
+function realizeOrnament(note: NoteEvent, original: NoteEvent, part: ScorePart, tempo: number, key: string): NoteEvent[] {
+  if (!note.ornament || note.midi === null || original.midi === null || note.velocity <= 0) return [note];
+  const principal = note.midi;
+  const staff = original.staff ?? part.staves?.[0]?.number ?? 1;
+  const keyMark = signatureAt(part, staff, original.start, 'key-signatures');
+  const writtenKey = (keyMark && lookupSymbol(keyMark.tool)?.notation) ?? key;
+  const neighbour = (direction: 1 | -1) => {
+    const written = ornamentNeighbour(original, writtenKey, direction);
+    const pitch = written === undefined ? undefined : written + principal - original.midi!;
+    return pitch !== undefined && pitch >= 0 && pitch <= 127 ? pitch : undefined;
+  };
+  const upper = neighbour(1);
+  const lower = neighbour(-1);
+  const attack = Math.min(note.duration, original.start + original.duration - note.start);
+  if (attack < 1 / 60) return [note];
+
+  let pitches: Array<number | undefined>;
+  switch (note.ornament) {
+    case 'trill': {
+      const pairs = Math.min(32, Math.max(2, Math.round(attack * 60 / tempo * 6)));
+      pitches = Array.from({ length: pairs * 2 }, (_, index) => index % 2 === 0 ? upper : principal);
+      break;
+    }
+    case 'upper-mordent': pitches = [principal, upper, principal]; break;
+    case 'lower-mordent': pitches = [principal, lower, principal]; break;
+    case 'turn': pitches = [upper, principal, lower, principal]; break;
+    case 'inverted-turn': pitches = [lower, principal, upper, principal]; break;
+  }
+  if (pitches.some(pitch => pitch === undefined)) return [note];
+  const pulse = note.ornament === 'trill' ? attack / pitches.length : Math.min(attack / pitches.length, .065 * tempo / 60);
+  return pitches.map((midi, index) => ({
+    ...note,
+    midi: midi!,
+    start: note.start + index * pulse,
+    // The final principal note sustains any remaining tie or pedal tail.
+    duration: index === pitches.length - 1 ? note.duration - index * pulse : pulse,
+  }));
+}
+
+export function performanceNotes(part: ScorePart, tempo: number, scoreEnd?: number, key = 'C'): NoteEvent[] {
   // Resolve printed dynamics at the written beat before moving any attacks.
   const written = tiedPerformanceNotes(symbolPerformance(part, notesWithActiveDynamics(part)));
   const notes = pedalSustained(written, symbolPedalSpans(part, scoreEnd));
@@ -89,5 +130,45 @@ export function performanceNotes(part: ScorePart, tempo: number, scoreEnd?: numb
       if (delay > 0) notes[index] = { ...note, start: note.start + delay, duration: note.duration - delay };
     });
   }
-  return notes;
+  if (!notes.some(note => note.ornament)) return notes;
+  const originals = new Map(part.notes.map(note => [note.id, note]));
+  return notes.flatMap(note => note.ornament ? realizeOrnament(note, originals.get(note.id)!, part, tempo, key) : [note]);
+}
+
+/** A GM channel cannot keep two overlapping voices of the same pitch
+ * independent. Keep the unornamented chord tone sounding through the overlap. */
+export function midiPerformanceNotes(part: ScorePart, tempo: number, scoreEnd: number, key: string): NoteEvent[] {
+  const notes = performanceNotes(part, tempo, scoreEnd, key);
+  if (part.role === 'percussion' || !notes.some(note => note.ornament)) return notes;
+  const held = new Map<number, Array<{ start: number; end: number }>>();
+  for (const note of notes) {
+    if (note.midi === null || note.ornament || note.velocity <= 0) continue;
+    const span = { start: note.start, end: note.start + note.duration * noteGateRatio(note) };
+    const spans = held.get(note.midi);
+    if (spans) spans.push(span);
+    else held.set(note.midi, [span]);
+  }
+  // Merge spans solely for the collision lookup. The exported notes retain
+  // their original attacks, gates, velocities and independent voice timing.
+  for (const [midi, spans] of held) {
+    const merged: typeof spans = [];
+    for (const span of spans.sort((a, b) => a.start - b.start)) {
+      const previous = merged.at(-1);
+      if (previous && span.start < previous.end) previous.end = Math.max(previous.end, span.end);
+      else merged.push(span);
+    }
+    held.set(midi, merged);
+  }
+  return notes.filter(note => {
+    if (!note.ornament || note.midi === null) return true;
+    const spans = held.get(note.midi);
+    if (!spans) return true;
+    let first = 0, last = spans.length;
+    while (first < last) {
+      const middle = (first + last) >>> 1;
+      if (spans[middle].end <= note.start + 1e-6) first = middle + 1;
+      else last = middle;
+    }
+    return first === spans.length || spans[first].start >= note.start + note.duration * noteGateRatio(note) - 1e-6;
+  });
 }

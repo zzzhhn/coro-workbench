@@ -1,7 +1,7 @@
 import abcjs, { type AbcVisualParams } from 'abcjs';
 import type { Selection } from '../lib/editor';
 import { engraveStaffSymbols } from '../lib/engraveStaffSymbols';
-import { alignEngravingArpeggios, alignEngravingStaffNames, prepareEngravingTune } from '../lib/engraving';
+import { alignEngravingArpeggios, alignEngravingNoteMarks, alignEngravingStaffNames, prepareEngravingTune } from '../lib/engraving';
 import { beatsPerBar, toAbc, type AbcLayoutOptions } from '../lib/music';
 import { setNoteEntryValue } from '../lib/noteInput';
 import type { ScoreSystem } from '../lib/scorePlayhead';
@@ -74,6 +74,7 @@ export function showEntryPreview(preview: EntryPreview, context: PreviewContext)
     const rendered = new Map(result.systemMeasures?.map((firstBar, index) => [firstBar, music[index]]));
     alignEngravingStaffNames(svgs);
     alignEngravingArpeggios(svgs, tune, result);
+    alignEngravingNoteMarks(svgs, tune, result);
     engraveStaffSymbols(svgs, tune, result, edited, measureRange);
     for (const item of tune?.getSelectableArray() ?? []) {
       const character = item.absEl?.abcelem?.startChar;

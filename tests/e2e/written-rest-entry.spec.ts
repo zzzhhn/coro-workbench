@@ -66,6 +66,7 @@ test('visible automatic rests preview and materialize only after confirmation', 
 
   await ordinary.locator('path[data-name="rests.quarter"]').click();
   const wheel = page.getByRole('group', { name: '休止符快捷轮盘' });
+  await wheel.getByRole('button', { name: '时值', exact: true }).click();
   await wheel.getByRole('button', { name: '改为八分休止符' }).click();
   await expect(wheel.getByRole('button', { name: '改为八分休止符' })).toHaveAttribute('aria-pressed', 'true');
   const restedScore = await exportedProject(page);

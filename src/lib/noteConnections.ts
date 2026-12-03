@@ -30,7 +30,9 @@ export function noteConnections(notes: readonly NoteEvent[], kind: 'slurTo' | 't
 
 /** Collapse valid same-pitch chains only for sound; notation retains every event. */
 export function tiedPerformanceNotes(notes: NoteEvent[]): NoteEvent[] {
-  const connections = noteConnections(notes, 'tieTo');
+  // An explicit ornament on a continuation creates fresh attacks at that
+  // point. The written tie remains attached to its original endpoints.
+  const connections = noteConnections(notes, 'tieTo').filter(({ to }) => !to.ornament);
   if (!connections.length) return notes;
   const next = new Map(connections.map(({ from, to }) => [from.id, to]));
   const continuations = new Set(connections.map(({ to }) => to.id));

@@ -4,14 +4,15 @@
 // official shortcut page and hands-on use; see docs/CRESCENDO_INTERACTION_MAP.md).
 // Everything here is an independent Coro implementation over Coro's own
 // ScoreProject model; no Crescendo code, assets or file formats are used.
-import type { NoteEvent, OmrBox, ScoreProject } from './types';
-import { beatsPerBar, normalizeKey } from './music';
+import type { NoteEvent, OmrBox, ScorePart, ScoreProject } from './types';
+import { beatsPerBar, keyPitchAlter, normalizeKey, notePitchSpelling, writtenPitchMidi } from './music';
 import { editId, replaceNotePitch, type Selection } from './editor';
 import { pruneNoteConnections } from './editAssociations';
 import { omrReviewOf, sourceRefOf, type OmrIssueKind } from './omrReview';
 import { scoreMeasureOf } from './sourceMap';
 import { unreadableChords } from './chordSymbols';
 import { lookupSymbol, signatureAt } from './staffSymbols';
+import { dotMultiplier, roundWrittenBeat, writtenDurationBases, writtenDurationValue, type DotCount } from './writtenDuration';
 
 /** Crescendo's number-key ladder: 1 whole ... 7 sixty-fourth (in quarter beats). */
 export const DURATION_KEYS: Record<string, number> = {
@@ -96,13 +97,14 @@ export function diatonicStep(midi: number, key: string, direction: 1 | -1): numb
 }
 
 export type Accidental = 'sharp' | 'flat' | 'natural' | 'double-sharp' | 'double-flat';
-const ALTER: Record<Accidental, number> = {
+const ALTER = {
   sharp: 1,
   flat: -1,
   natural: 0,
   'double-sharp': 2,
   'double-flat': -2,
-};
+} as const satisfies Record<Accidental, number>;
+const accidentalAtAlter = (alter: number) => (Object.keys(ALTER) as Accidental[]).find(value => ALTER[value] === alter) ?? 'key';
 
 /**
  * Re-apply an accidental to the written letter of a pitch. The letter is the
@@ -117,6 +119,49 @@ export function applyAccidental(midi: number, key: string, accidental: Accidenta
   if (!naturals.includes(pc)) letterPc = flatKey ? pc + 1 : pc - 1;
   const base = midi - pc + letterPc;
   return Math.max(0, Math.min(127, base + ALTER[accidental]));
+}
+
+export function noteAccidental(note?: NoteEvent): Accidental | 'key' {
+  const pitch = note?.writtenPitch;
+  if (!pitch?.explicit || writtenPitchMidi(pitch) !== note?.midi) return 'key';
+  return accidentalAtAlter(pitch.alter);
+}
+
+const effectiveNoteKey = (project: ScoreProject, part: ScorePart, note: NoteEvent): string => {
+  const signature = signatureAt(part, note.staff ?? part.staves?.[0]?.number ?? 1, note.start, 'key-signatures');
+  return (signature && lookupSymbol(signature.tool)?.notation) ?? project.key;
+};
+
+/** Current wheel value. Existing scores may imply an accidental without having saved an explicit mark. */
+export function selectedNoteAccidental(project: ScoreProject, selection?: Selection): Accidental | 'key' {
+  if (!selection) return 'key';
+  const part = project.parts.find(item => item.id === selection.partId);
+  const note = part?.notes.find(item => item.id === selection.noteId);
+  if (!part || !note || note.midi === null || part.role === 'percussion') return 'key';
+  const key = effectiveNoteKey(project, part, note);
+  const pitch = notePitchSpelling(note, key)!;
+  return pitch.explicit || pitch.alter !== keyPitchAlter(key, pitch.step)
+    ? accidentalAtAlter(pitch.alter)
+    : 'key';
+}
+
+/** Change the accidental on the selected written letter and octave. */
+export function setNoteAccidental(project: ScoreProject, selection: Selection, value: Accidental | 'key'): ScoreProject {
+  const part = project.parts.find(item => item.id === selection.partId);
+  const note = part?.notes.find(item => item.id === selection.noteId);
+  if (!part || !note || note.midi === null || part.role === 'percussion') return project;
+  const key = effectiveNoteKey(project, part, note);
+  const spelling = notePitchSpelling(note, key)!;
+  const alter = value === 'key' ? keyPitchAlter(key, spelling.step) : ALTER[value];
+  const writtenPitch = { step: spelling.step, octave: spelling.octave, alter, ...(value === 'key' ? {} : { explicit: true }) };
+  const midi = writtenPitchMidi(writtenPitch);
+  if (midi < 0 || midi > 127) throw new Error('变音记号会超出 MIDI 音高范围。');
+  if (midi === note.midi && noteAccidental(note) === value) return project;
+  return editNote(project, selection, edited => {
+    replaceNotePitch(edited, midi);
+    edited.writtenPitch = writtenPitch;
+    delete edited.confidence;
+  })?.next ?? project;
 }
 
 const laneOf = (note: NoteEvent) => `${note.staff ?? 1}:${note.voice ?? '1'}`;
@@ -230,7 +275,7 @@ export function setNoteDuration(
 ): DurationChange {
   if (!(duration > 0)) throw new Error('时值必须大于 0。');
   const result = editNote(project, selection, (note) => {
-    note.duration = round(duration);
+    note.duration = roundWrittenBeat(duration);
     delete note.confidence;
   });
   if (!result) return { project, overlaps: 0 };
@@ -249,7 +294,7 @@ export function setNoteEntryValue(
   const part = project.parts.find((item) => item.id === selection.partId);
   const note = part?.notes.find((item) => item.id === selection.noteId);
   if (!part) return { project, overlaps: 0 };
-  const length = round(duration);
+  const length = roundWrittenBeat(duration);
   if (!note && selection.writtenRest) {
     const { start, clef, staff, voice } = selection.writtenRest;
     const result = insertNote(project, part.id, {
@@ -283,18 +328,34 @@ export function setNoteEntryValue(
   return { project: result.next, overlaps: overlapCount(result.next, selection) };
 }
 
-/** Toggle one augmentation dot (x1.5) on the written value. */
-export function toggleDot(project: ScoreProject, selection: Selection): DurationChange {
+export function writtenDotCount(duration: number): DotCount {
+  return writtenDurationValue(duration)?.dots ?? 0;
+}
+
+/** Set the number of augmentation dots, reusing the underlying plain written value. */
+export function setNoteDots(project: ScoreProject, selection: Selection, count: DotCount): DurationChange {
+  if (!Number.isInteger(count) || count < 0 || count > 3) throw new Error('附点数量必须在 0 到 3 之间。');
   const note = project.parts
     .find((item) => item.id === selection.partId)
     ?.notes.find((item) => item.id === selection.noteId) ?? selection.writtenRest;
   if (!note) return { project, overlaps: 0 };
-  const plain = [4, 2, 1, 0.5, 0.25, 0.125, 0.0625];
-  const dotted = plain.find((value) => Math.abs(value * 1.5 - note.duration) < EPS);
-  const duration = dotted ? dotted : note.duration * 1.5;
+  const value = writtenDurationValue(note.duration);
+  if ((value?.dots ?? 0) === count) return { project, overlaps: 0 };
+  const base = value?.base ?? writtenDurationBases.reduce((best, candidate) =>
+    Math.abs(candidate[0] - note.duration) < Math.abs(best[0] - note.duration) ? candidate : best,
+  )[0];
+  const duration = base * dotMultiplier(count);
   return selection.writtenRest
     ? setNoteEntryValue(project, selection, duration, true)
     : setNoteDuration(project, selection, duration);
+}
+
+/** Toggle the single-dot shortcut from any currently selected number of dots. */
+export function toggleDot(project: ScoreProject, selection: Selection): DurationChange {
+  const note = project.parts
+    .find((item) => item.id === selection.partId)
+    ?.notes.find((item) => item.id === selection.noteId) ?? selection.writtenRest;
+  return note ? setNoteDots(project, selection, writtenDotCount(note.duration) === 1 ? 0 : 1) : { project, overlaps: 0 };
 }
 
 /** Toggle a 3:2 triplet value (x2/3) on the written value. */

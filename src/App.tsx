@@ -45,7 +45,9 @@ import { scoreWindow } from './lib/scoreWindow';
 import {
   DURATION_KEYS,
   appendNote,
-  applyAccidental,
+  selectedNoteAccidental,
+  setNoteAccidental,
+  setNoteDots,
   commitLyric,
   crossPartNote,
   diatonicStep,
@@ -130,7 +132,9 @@ import {
 } from './lib/rangeEdit';
 import Inspector from './components/Inspector';
 import ScoreEntryPalette, { EntryModeControls, type EntryMode, type PaperTool } from './components/ScoreEntryPalette';
-import ScoreNoteWheel, { type NoteWheelTarget } from './components/ScoreNoteWheel';
+import { setNoteArticulation, setNoteOrnament } from './lib/noteMarks';
+import { setWheelArpeggio, toggleNoteFermata, wheelChord } from './lib/scoreWheelEdits';
+import ScoreNoteWheel, { type NoteWheelHandle, type NoteWheelTarget } from './components/ScoreNoteWheel';
 import { usePaperPointer } from './components/usePaperPointer';
 import { canConnectTie, noteConnections, sameNoteLane } from './lib/noteConnections';
 import EnsemblePanel from './components/EnsemblePanel';
@@ -205,6 +209,7 @@ export default function App({
   const [selectedPartId, setSelectedPartId] = useState(project.parts[0].id);
   const [selection, setSelection] = useState<Selection>();
   const [noteWheel, setNoteWheel] = useState<NoteWheelTarget>();
+  const noteWheelRef = useRef<NoteWheelHandle>(null);
   const scoreScroll = useRef<HTMLDivElement>(null);
   const dismissNoteWheel = useCallback(() => setNoteWheel(undefined), []);
   const [visiblePart, setVisiblePart] = useState('all');
@@ -373,6 +378,14 @@ export default function App({
   useEffect(() => {
     if (noteWheel && !noteWheelVisible) dismissNoteWheel();
   }, [noteWheel, noteWheelVisible, dismissNoteWheel]);
+  const wheelActions = useMemo(() => {
+    if (!noteWheelVisible || !selectedNote || selectedNote.midi === null) return;
+    return {
+      arpeggio: wheelChord(part, selectedNote).length > 0,
+      tie: Boolean(selectedNote.tieTo) || part.notes.some(note => canConnectTie(selectedNote, note)),
+      slur: Boolean(selectedNote.slurTo) || part.notes.some(note => note.midi !== null && note.start > selectedNote.start && sameNoteLane(selectedNote, note)),
+    };
+  }, [noteWheelVisible, part, selectedNote]);
   const barLength = beatsPerBar(project);
   const totalBeats = project.measures * barLength;
   const currentBar = Math.max(1, Math.min(project.measures, Math.floor(playingState.beat / barLength) + 1));
@@ -1253,6 +1266,15 @@ export default function App({
       notify(cleanError(error), true);
     }
   };
+  const applySelectedAccidental = (value: Accidental | 'key') => {
+    if (!selection || !selectedNote || part.role === 'percussion') return;
+    try {
+      const next = setNoteAccidental(project, selection, value);
+      updateProject(next);
+      const pitch = next.parts.find(p => p.id === part.id)?.notes.find(n => n.id === selectedNote.id)?.midi;
+      if (pitch != null) void engine.current?.audition(auditionPart(part, backgroundTimbre), pitch).catch(error => notify(cleanError(error), true));
+    } catch (error) { notify(cleanError(error), true); }
+  };
   const [issueFilter, setIssueFilter] = useState<ReviewKind>();
   const [visitedIssue, setVisitedIssue] = useState<ReviewIssue>();
   const activeIssueFilter = sourceRegionOpen ? issueFilter : undefined;
@@ -1343,6 +1365,9 @@ export default function App({
       lyric: selectedNote.lyric,
       dynamic: selectedNote.dynamic,
       articulation: selectedNote.articulation,
+      ornament: selectedNote.ornament,
+      fermata: selectedNote.fermata,
+      writtenPitch: selectedNote.writtenPitch,
     });
     updateProject(result.project);
     setSelection(result.selection);
@@ -1551,7 +1576,10 @@ export default function App({
   const entryPreviewView = `${active}|${visiblePart}|${measureRange?.start}|${measureRange?.end}|${zoom}`;
   const canPreviewEntry = selectedDurationTarget && !playingState.playing && !workspaceSwitching &&
     !printing && !dialog && !chordInline && !symbolDialog && !inspectedSymbol;
-  const activeEntryPreview = canPreviewEntry && entryPreview?.project === project &&
+  // Attaching the background recording replaces the project object while the
+  // pointer is still over a duration. Keep the preview until the score changes.
+  const activeEntryPreview = canPreviewEntry && entryPreview?.project.id === project.id &&
+    entryPreview.project.parts === project.parts && entryPreview.project.updatedAt === project.updatedAt &&
     entryPreview.selection === selectedDurationTarget && entryPreview.view === entryPreviewView ? entryPreview : undefined;
   const previewDuration = (duration: number, rest: boolean) => {
     if (canPreviewEntry) setEntryPreview({ project, selection: selectedDurationTarget, view: entryPreviewView, duration, rest });
@@ -1743,6 +1771,11 @@ export default function App({
           return;
         }
       }
+      if (noteWheelVisible && event.altKey && !command && !event.shiftKey && /^Digit[1-7]$/.test(event.code) &&
+          noteWheelRef.current?.openCategory(Number(event.code.slice(5)))) {
+        event.preventDefault();
+        return;
+      }
       if (event.altKey && !command && tab === 'workbench' && /^Digit[1-4]$/.test(event.code)) {
         event.preventDefault();
         applyVoice(Number(event.code.slice(5)) as 1 | 2 | 3 | 4);
@@ -1809,6 +1842,7 @@ export default function App({
         }
         if (noteWheelVisible) {
           event.preventDefault();
+          if (noteWheelRef.current?.back()) return;
           dismissNoteWheel();
           if (target.closest('.score-note-wheel')) scoreScroll.current?.focus({ preventScroll: true });
           return;
@@ -1948,7 +1982,7 @@ export default function App({
               : undefined;
       if (accidental && selectedNote && selectedNote.midi !== null && !command) {
         event.preventDefault();
-        setPitch(applyAccidental(selectedNote.midi, project.key, accidental));
+        applySelectedAccidental(accidental);
         return;
       }
       if ((event.key === 'Backspace' || event.key === 'Delete') && range) {
@@ -2726,13 +2760,38 @@ export default function App({
               />
             </div>
             {noteWheelVisible && noteWheel && selection && selectedEntryNote && (
-              <ScoreNoteWheel target={noteWheel} scrollRef={scoreScroll} rest={selectedEntryNote.midi === null}
+              <ScoreNoteWheel ref={noteWheelRef} target={noteWheel} scrollRef={scoreScroll} rest={selectedEntryNote.midi === null}
                 duration={selectedEntryNote.duration} previewing={Boolean(activeEntryPreview)}
                 onDismiss={dismissNoteWheel} onToggleRest={toggleSelectedRest}
                 onDuration={(duration) => commitSelectedDuration(duration, selectedEntryNote.midi === null)}
-                onDot={() => {
-                  try { applyDuration(toggleDot(project, selection)); }
+                pitchedStaff={part.role !== 'percussion'}
+                accidental={selectedNoteAccidental(project, selection)} articulation={selectedNote?.articulation} ornament={selectedNote?.ornament}
+                fermata={Boolean(selectedNote?.fermata)} arpeggio={selectedNote?.arpeggio ? selectedNote.arpeggioDirection ?? 'up' : undefined}
+                canArpeggiate={Boolean(wheelActions?.arpeggio)} canTie={Boolean(wheelActions?.tie)} canSlur={Boolean(wheelActions?.slur)}
+                tied={Boolean(selectedNote?.tieTo)} slurred={Boolean(selectedNote?.slurTo)}
+                onAccidental={applySelectedAccidental}
+                onArticulation={value => updateProject(setNoteArticulation(project, selection, value))}
+                onOrnament={value => updateProject(setNoteOrnament(project, selection, value))}
+                onFermata={() => {
+                  try { applyDuration(toggleNoteFermata(project, selection)); }
                   catch (error) { notify(cleanError(error), true); }
+                }}
+                onDots={count => {
+                  try { applyDuration(setNoteDots(project, selection, count)); }
+                  catch (error) { notify(cleanError(error), true); }
+                }}
+                onArpeggio={direction => {
+                  try { updateProject(setWheelArpeggio(project, selection, direction)); }
+                  catch (error) { notify(cleanError(error), true); }
+                }}
+                onTie={() => choosePaperTool('tie')}
+                onSlur={() => {
+                  if (selectedNote?.slurTo) updateProject(modifyNote(project, selection, { slurTo: undefined }));
+                  else {
+                    choosePaperTool('slur');
+                    setToolAnchor(selection);
+                    notify('已选好圆滑线起音，点击同一声部的末音。');
+                  }
                 }} />
             )}
             {sourceRegionOpen && hasSourcePages && tab === 'workbench' && (
@@ -3315,7 +3374,7 @@ function HelpDialog({ engineReady, onClose }: { engineReady?: boolean; onClose: 
               ['= · - · 0', '升号 / 降号 / 还原号'],
               ['1–7', '从全音符到六十四分音符。单选时替换该音或休止符，空选时连续点谱输入'],
               ['⇧ 1–7', '对应七档休止符。单选时原位替换，逐步输入时在光标追加'],
-              ['Enter', '重开所选音符或休止符的轮盘。方向键选项，Enter 或空格确认'],
+              ['Enter', '重开所选音符或休止符的轮盘。⌥ 加数字选择类别，方向键选项，Enter 确认，Esc 返回上一层'],
               ['B', '无选中音符时，启用小节线工具。在已显示的小节边界插入空小节'],
               ['S', '圆滑线工具。点选首音与末音'],
               ['.  ·  T', '附点 / 三连音（再按取消）'],

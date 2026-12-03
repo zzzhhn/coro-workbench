@@ -88,6 +88,7 @@ test('all seven note and rest shortcuts replace one selected event and preserve 
   await page.getByTestId('score-note').first().locator('path').first().click();
   const duration = page.getByLabel('音符时值', { exact: true });
   const wheel = page.getByRole('group', { name: /快捷轮盘$/ });
+  await wheel.getByRole('button', { name: '时值', exact: true }).click();
   for (const [index, length] of [4, 2, 1, 0.5, 0.25, 0.125, 0.0625].entries()) {
     await page.keyboard.press(`Shift+Digit${index + 1}`);
     await expect(heading(page)).toHaveText('休止符');

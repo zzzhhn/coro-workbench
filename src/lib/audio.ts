@@ -1,6 +1,6 @@
 import type { NoteEvent, ScorePart, ScoreProject } from './types';
 import { validateProject } from './music';
-import { noteGateRatio, notePlaybackLevel } from './dynamics';
+import { noteAttackAccent, noteGateRatio, notePlaybackLevel } from './dynamics';
 import { performanceNotes } from './performance';
 import { scheduleDrumHit } from './drumKitAudio';
 import { vocalStroke } from './vocalPercussionAudio';
@@ -136,7 +136,10 @@ export function sampleRequests(
   for (const part of project.parts) {
     if (part.role === 'percussion') continue;
     const bank = bankFor(part);
-    for (const note of part.notes) {
+    const notes = part.notes.some(note => note.ornament)
+      ? performanceNotes(part, project.tempo, project.measures * quarterBeats(project), project.key)
+      : part.notes;
+    for (const note of notes) {
       if (note.midi === null) continue;
       if (window && (note.start >= window.to || note.start + note.duration <= window.from)) continue;
       const key = `${bank}:${note.midi}`;
@@ -195,12 +198,13 @@ function scheduleNote(
 ): AudioScheduledSourceNode[] {
   if (note.midi === null || duration <= 0) return [];
   const volume = notePlaybackLevel(note);
+  const attackVolume = volume * noteAttackAccent(note);
   if (volume <= 0) return [];
   if (part.role === 'percussion') {
     if (offsetSeconds > 0.03) return [];
     return part.instrument === 'vocal_percussion'
-      ? vocalStroke(context, destination, note.midi, time, volume, duration, noise(context))
-      : scheduleDrumHit(context, destination, note.midi, time, volume);
+      ? vocalStroke(context, destination, note.midi, time, attackVolume, duration, noise(context))
+      : scheduleDrumHit(context, destination, note.midi, time, attackVolume);
   }
   const bank = bankFor(part);
   const buffer = sampleBuffers.get(`${context.sampleRate}:${bank}:${note.midi}`);
@@ -232,12 +236,13 @@ function scheduleNote(
     source.loopEnd = buffer.duration * 0.7;
   }
   const gain = context.createGain();
-  const attack = sustained ? 0.045 : 0.005;
-  const hold = Math.max(attack, duration * noteGateRatio(note) * (note.articulation === 'staccato' ? 1 : .94));
-  const release = bank === 'acoustic_grand_piano' ? 0.2 : 0.09;
+  const attack = Math.min(sustained ? 0.045 : 0.005, note.ornament ? duration * .2 : Infinity);
+  const gate = note.articulation === undefined || note.articulation === 'accent' ? .94 : noteGateRatio(note);
+  const hold = Math.max(attack, duration * gate);
+  const release = note.ornament ? Math.min(.025, duration * .35) : bank === 'acoustic_grand_piano' ? 0.2 : 0.09;
   gain.gain.setValueAtTime(0, time);
   gain.gain.linearRampToValueAtTime(
-    volume * (note.articulation === 'accent' ? 1.15 : 1),
+    attackVolume,
     time + Math.min(attack, hold),
   );
   gain.gain.setValueAtTime(volume, time + hold);
@@ -488,7 +493,7 @@ export class PlaybackEngine {
       this.updateMixer(project.parts);
     }
     this.events = project.parts
-      .flatMap((part) => performanceNotes(part, project.tempo, project.measures * quarterBeats(project)).filter((note) => note.midi !== null).map((note) => ({ part, note })))
+      .flatMap((part) => performanceNotes(part, project.tempo, project.measures * quarterBeats(project), project.key).filter((note) => note.midi !== null).map((note) => ({ part, note })))
       .sort((a, b) => a.note.start - b.note.start);
     this.anchorBeat = this.beat;
     const preRoll = options.countIn && options.mode === 'score' ? quarterBeats(project) : 0;
@@ -774,7 +779,7 @@ export async function renderProjectAudioBuffer(
     panner.pan.value = part.pan ?? 0;
     gain.connect(panner);
     panner.connect(master);
-    for (const note of performanceNotes(part, project.tempo, project.measures * quarterBeats(project)))
+    for (const note of performanceNotes(part, project.tempo, project.measures * quarterBeats(project), project.key))
       scheduleNote(
         context,
         gain,

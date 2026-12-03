@@ -1,6 +1,7 @@
 import type { TuneObject } from 'abcjs';
 import type { AbcRenderResult, Clef, NoteEvent, ScorePart, ScoreProject } from './types';
 import { repeatsOn } from './layout';
+import { NOTE_ARTICULATIONS, NOTE_ORNAMENTS } from './noteMarks';
 
 export interface EngravingGroup {
   start: number;
@@ -257,7 +258,7 @@ export function prepareEngravingTune(tune: TuneObject, result: AbcRenderResult):
   }
   type Pitch = { startTie?: object; endTie?: boolean; pitch: number; midipitch?: number; coroNoteId?: string;
     startSlur?: Array<{ label: number }>; endSlur?: number[] };
-  type Event = { el_type: string; startChar?: number; pitches?: Pitch[]; duration?: number;
+  type Event = { el_type: string; startChar?: number; pitches?: Pitch[]; duration?: number; decoration?: string[];
     rest?: { type: string }; startTriplet?: number; endTriplet?: boolean; tripletMultiplier?: number; tripletR?: number };
   const occurrences = new Map<string, Array<{ pitch: Pitch; start: number; end: number }>>();
   const hasExplicitSlurs = result.connections?.some(connection => connection.kind === 'slur');
@@ -284,6 +285,10 @@ export function prepareEngravingTune(tune: TuneObject, result: AbcRenderResult):
           if (!event.pitches || event.startChar === undefined) continue;
           const segment = result.noteSegments[event.startChar];
           if (!segment) continue;
+          // abcjs parses the inverted turn but has no native glyph mapping;
+          // reserve the ordinary turn's space and reflect its ink after layout.
+          if (event.decoration?.includes('invertedturn'))
+            event.decoration = event.decoration.map(mark => mark === 'invertedturn' ? 'turn' : mark);
           event.pitches.forEach((pitch, index) => {
             if (segment.midiPitches?.[index] !== undefined) pitch.midipitch = segment.midiPitches[index];
             delete pitch.startTie;
@@ -336,6 +341,65 @@ export interface EngravingBox {
   y: number;
   width: number;
   height: number;
+}
+
+/** ABC decorations are laid out once for an entire chord. Place each
+ * single-tone mark alongside the correct head without separating the voices. */
+export function alignEngravingNoteMarks(
+  systems: SVGSVGElement[],
+  tune: TuneObject | null | undefined,
+  result: AbcRenderResult,
+): void {
+  const rendered = new Set(systems);
+  for (const item of tune?.getSelectableArray() ?? []) {
+    const character = item.absEl?.abcelem?.startChar;
+    const segment = character === undefined ? undefined : result.noteSegments?.[character];
+    const glyph = item.svgEl;
+    if (!segment?.marks?.length || !glyph || !rendered.has(glyph.ownerSVGElement!)) continue;
+    const pitches = item.absEl.abcelem.pitches as Array<{ coroNoteId?: string }> | undefined;
+    const heads = new Map<string, SVGGraphicsElement>();
+    if (segment.noteIds.length > 1) pitches?.forEach((pitch, index) => {
+      const head = glyph.querySelector<SVGGraphicsElement>(`.abcjs-notehead.abcjs-chord-pos-${index + 1}`);
+      if (head && pitch.coroNoteId) heads.set(pitch.coroNoteId, head);
+    });
+    const positions = new Map<string, DOMRect>();
+    for (const [id, head] of heads) positions.set(id, head.getBBox());
+    const right = Math.max(0, ...[...positions.values()].map(box => box.x + box.width));
+    const occupied: Array<{ top: number; bottom: number; right: number }> = [];
+    const seen = new Map<string, number>();
+    for (const { noteId, articulation, ornament } of segment.marks) {
+      const marks = [
+        ...(articulation ? [[articulation, NOTE_ARTICULATIONS[articulation].glyph] as const] : []),
+        ...(ornament ? [[ornament, NOTE_ORNAMENTS[ornament].glyph] as const] : []),
+      ];
+      for (const [kind, name] of marks) {
+        const index = seen.get(name) ?? 0;
+        seen.set(name, index + 1);
+        const mark = glyph.querySelectorAll<SVGGraphicsElement>(`[data-name="${name}"]`)[index];
+        if (!mark || mark.dataset.coroNoteMark) continue;
+        mark.dataset.coroNoteMark = kind;
+        mark.dataset.coroNoteId = noteId;
+        const position = positions.get(noteId);
+        const inverted = kind === 'inverted-turn';
+        if (!position && !inverted) continue;
+        const box = mark.getBBox();
+        let dx = 0;
+        let dy = 0;
+        if (position) {
+          const top = position.y + (position.height - box.height) / 2;
+          const bottom = top + box.height;
+          const left = Math.max(right + 4, ...occupied
+            .filter(other => other.bottom + 1 > top && other.top - 1 < bottom)
+            .map(other => other.right + 3));
+          dx = left - box.x;
+          dy = top - box.y;
+          occupied.push({ top, bottom, right: left + box.width });
+        }
+        if (inverted) dx += 2 * box.x + box.width;
+        mark.setAttribute('transform', `translate(${dx} ${dy})${inverted ? ' scale(-1 1)' : ''}`);
+      }
+    }
+  }
 }
 
 /** Opt-in reading correction: multi-voice staff names can sit above their staff

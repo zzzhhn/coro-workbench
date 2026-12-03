@@ -3,6 +3,7 @@ import { beatsPerBar, transposeChordSymbol, transposeKey } from './music';
 import { shiftLayout } from './layout';
 import { insertFormBars } from './arrangementForm';
 import { copyNoteAssociations, copyPedalSpans, copyStaffSymbols, pruneNoteConnections } from './editAssociations';
+import { roundWrittenBeat } from './writtenDuration';
 
 export interface Selection {
   partId: string;
@@ -12,6 +13,16 @@ export interface Selection {
 export const editId = () => crypto.randomUUID();
 
 export function replaceNotePitch(note: NoteEvent, midi: number | null): void {
+  if (midi !== null && (note.midi ?? note.restMidi) !== midi) delete note.writtenPitch;
+  if ((note.midi === null) !== (midi === null)) {
+    delete note.articulation;
+    delete note.ornament;
+    delete note.arpeggio;
+    delete note.arpeggioDirection;
+    delete note.arpeggioNumber;
+    delete note.arpeggioAttackDuration;
+    delete note.arpeggioOffset;
+  }
   if (midi === null) {
     if (note.midi !== null) note.restMidi = note.midi;
   } else {
@@ -21,7 +32,7 @@ export function replaceNotePitch(note: NoteEvent, midi: number | null): void {
 }
 
 const safeBeat = (value: number, minimum: number) =>
-  Number.isFinite(value) ? Math.max(minimum, Math.round(value * 960) / 960) : minimum;
+  Number.isFinite(value) ? Math.max(minimum, roundWrittenBeat(value)) : minimum;
 
 function checkLength(project: ScoreProject): void {
   if (project.measures > 2048) throw new Error('工程最多支持 2048 小节。请缩短音符位置或时值。');
@@ -100,7 +111,7 @@ export function transposeProject(project: ScoreProject, semitones: number): Scor
         if (note.midi !== null) {
           if (note.midi + semitones < 0 || note.midi + semitones > 127)
             throw new Error('移调会超出 MIDI 音高范围。原乐谱未改变。');
-          note.midi += semitones;
+          replaceNotePitch(note, note.midi + semitones);
         }
     }
   next.key = transposeKey(next.key, semitones);

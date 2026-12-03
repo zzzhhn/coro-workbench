@@ -3,8 +3,9 @@ import { exportedProject, openDemoWorkspace } from './workspace-helpers';
 
 const wheel = (page: Page) => page.getByRole('group', { name: /快捷轮盘$/ });
 const ink = (page: Page, index: number) => page.getByTestId('score-note').nth(index).locator('path').first();
+const wedge = (page: Page, name: string) => wheel(page).getByRole('button', { name, exact: true });
 
-test('the note wheel edits the selected event in place and can be reopened from the keyboard', async ({ page }) => {
+test('the note and rest wheels open distinct radial categories and edit one event in place', async ({ page }) => {
   await openDemoWorkspace(page);
   const before = await exportedProject(page);
   const [first, following] = before.parts[0].notes;
@@ -12,31 +13,55 @@ test('the note wheel edits the selected event in place and can be reopened from 
   await ink(page, 0).click();
   const menu = wheel(page);
   await expect(menu).toBeVisible();
-  await expect(menu.getByRole('button')).toHaveCount(9);
-  await menu.getByRole('button', { name: '改为八分音符' }).click();
-  await expect(menu.getByRole('button', { name: '改为八分音符' })).toHaveAttribute('aria-pressed', 'true');
-  await menu.getByRole('button', { name: '附点' }).click();
-  await expect(menu.getByRole('button', { name: '附点' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(menu).toHaveAttribute('data-layer', 'categories');
+  await expect(wedge(page, '装饰音')).toBeVisible();
+  await expect(wedge(page, '改为八分音符')).toHaveCount(0);
+  await wedge(page, '时值').click();
+  await expect(menu).toHaveAttribute('data-layer', 'duration');
+  await expect(menu.getByRole('button')).toHaveCount(8);
+  await wedge(page, '改为八分音符').click();
+  await expect(wedge(page, '改为八分音符')).toHaveAttribute('aria-pressed', 'true');
 
+  await page.keyboard.press('Escape');
+  await expect(wedge(page, '时值')).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(wedge(page, '附点')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(menu).toHaveAttribute('data-layer', 'dots');
+  await page.keyboard.press('Digit2');
+  await expect(wedge(page, '单附点')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByLabel('音符时值', { exact: true })).toHaveValue('0.75');
+  await wedge(page, '返回轮盘分类').click();
+  await expect(menu).toHaveAttribute('data-layer', 'categories');
   await page.keyboard.press('Escape');
   await expect(menu).toHaveCount(0);
   await expect(page.locator('.selected-note')).toHaveAttribute('data-note-id', first.id);
   await page.keyboard.press('Enter');
-  await expect(menu.getByRole('button', { name: '附点' })).toBeFocused();
-  await page.keyboard.press('ArrowRight');
-  await expect(menu.getByRole('button', { name: '转为休止符' })).toBeFocused();
-  await page.keyboard.press('Enter');
+  await expect(wedge(page, '时值')).toBeFocused();
+  await page.keyboard.press('Alt+Digit7');
+  await expect(menu).toHaveAttribute('data-layer', 'connections');
+  await wedge(page, '转为休止符').click();
   await expect(page.getByRole('group', { name: '休止符快捷轮盘' })).toBeVisible();
-  const quarterRest = menu.getByRole('button', { name: '改为四分休止符' });
+  await expect(menu.getByRole('button')).toHaveCount(4);
+  await expect(wedge(page, '装饰音')).toHaveCount(0);
+  await expect(wedge(page, '休止修饰')).toBeVisible();
+  await page.keyboard.press('Alt+Digit1');
+  const quarterRest = wedge(page, '改为四分休止符');
   await expect(quarterRest).toHaveAttribute('aria-keyshortcuts', 'Shift+3');
   await quarterRest.click();
   await expect(quarterRest).toHaveAttribute('aria-pressed', 'true');
 
   // Clicking the same glyph again must open the wheel when it is a rest.
   await page.keyboard.press('Escape');
+  await wedge(page, '关闭轮盘').click();
   await ink(page, 0).click();
   await expect(page.getByRole('group', { name: '休止符快捷轮盘' })).toBeVisible();
-  await menu.getByRole('button', { name: '恢复为音符' }).click();
+  await wedge(page, '休止修饰').click();
+  await wedge(page, '延长号').click();
+  await expect(wedge(page, '延长号')).toHaveAttribute('aria-pressed', 'true');
+  await wedge(page, '延长号').click();
+  await expect(wedge(page, '延长号')).toHaveAttribute('aria-pressed', 'false');
+  await wedge(page, '恢复为音符').click();
   await expect(page.getByRole('group', { name: '音符快捷轮盘' })).toBeVisible();
 
   // A neighbouring note can still be selected in a single click.
@@ -50,6 +75,54 @@ test('the note wheel edits the selected event in place and can be reopened from 
   const edited = await exportedProject(page);
   expect(edited.parts[0].notes[0]).toMatchObject({ id: first.id, start: first.start, duration: 1, midi: first.midi });
   expect(edited.parts[0].notes.slice(1)).toEqual(before.parts[0].notes.slice(1));
+});
+
+test('note marks can be selected through tier two by shortcut or by clicking', async ({ page }) => {
+  await openDemoWorkspace(page);
+  await ink(page, 0).click();
+  await page.keyboard.press('Alt+Digit3');
+  await expect(wheel(page)).toHaveAttribute('data-layer', 'accidental');
+  await expect(wedge(page, '升号')).toHaveAttribute('aria-keyshortcuts', '2');
+  await page.keyboard.press('Digit2');
+  await expect(page.locator('.selected-pitch h3')).toHaveText('A#4');
+
+  await page.keyboard.press('Alt+Digit4');
+  await wedge(page, '跳音').click();
+  await expect(wedge(page, '跳音')).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Alt+Digit5');
+  await expect(wedge(page, '逆回音')).toHaveAttribute('aria-keyshortcuts', '6');
+  await page.keyboard.press('Digit2');
+  await expect(wedge(page, '颤音')).toHaveAttribute('aria-pressed', 'true');
+
+  const score = await exportedProject(page);
+  expect(score.parts[0].notes[0]).toMatchObject({ midi: 70, articulation: 'staccato', ornament: 'trill' });
+});
+
+test('the arpeggio and connection circles edit the chord group and the selected slur start', async ({ page }) => {
+  await openDemoWorkspace(page);
+  const before = await exportedProject(page);
+  const chordAt = page.locator('[data-testid="score-note"][data-part-id="piano"][data-start="2.5"]');
+  await chordAt.locator('path[data-name="A,"]').click();
+  await expect(wedge(page, '琶音')).toHaveAttribute('aria-keyshortcuts', 'Alt+6');
+  await page.keyboard.press('Alt+Digit6');
+  await wedge(page, '向下琶音').click();
+  await expect(wedge(page, '向下琶音')).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Digit3');
+  await expect(wedge(page, '取消琶音')).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Digit1');
+  await expect(wedge(page, '向上琶音')).toHaveAttribute('aria-pressed', 'true');
+
+  await ink(page, 0).click();
+  await page.keyboard.press('Alt+Digit7');
+  await wedge(page, '圆滑线').click();
+  await expect(wheel(page)).toHaveCount(0);
+  await ink(page, 1).click();
+
+  const score = await exportedProject(page);
+  const reached = score.parts.find(({ id }) => id === 'piano')?.notes.filter(note => note.start === 2.5);
+  expect(reached).toHaveLength(3);
+  expect(reached?.map(note => note.arpeggioDirection)).toEqual(['up', 'up', 'up']);
+  expect(score.parts[0].notes[0]).toMatchObject({ slurTo: before.parts[0].notes[1].id });
 });
 
 test('a chord selects, previews and edits the individual clicked head', async ({ page }) => {
@@ -83,6 +156,7 @@ test('a chord selects, previews and edits the individual clicked head', async ({
   await sixteenth.click(); // Edits E4 via the left palette.
   await expect(page.getByLabel('音符时值', { exact: true })).toHaveValue('0.25');
   await head('A,').click();
+  await wedge(page, '时值').click();
   await menu.getByRole('button', { name: '改为八分音符' }).click(); // Edits A3 via the wheel.
   const after = await exportedProject(page);
   const originalPiano = before.parts.find((part) => part.id === 'piano')!;
@@ -92,6 +166,34 @@ test('a chord selects, previews and edits the individual clicked head', async ({
   const otherNotes = (notes: typeof piano.notes) =>
     Object.fromEntries(notes.filter((note) => !ids.includes(note.id)).map((note) => [note.id, note]));
   expect(otherNotes(piano.notes)).toEqual(otherNotes(originalPiano.notes));
+});
+
+test('a chord preview stays open when the demo recording becomes available', async ({ page }) => {
+  await page.addInitScript(() => {
+    const render = OfflineAudioContext.prototype.startRendering;
+    const release = new Promise<void>((resolve) => {
+      window.addEventListener('test-release-demo-audio', () => resolve(), { once: true });
+    });
+    OfflineAudioContext.prototype.startRendering = async function () {
+      const buffer = await render.call(this);
+      if (this.length > this.sampleRate) await release;
+      return buffer;
+    };
+  });
+  await openDemoWorkspace(page);
+  const compare = page.getByRole('button', { name: '原声对照', exact: true });
+  await expect(compare).toHaveCount(0);
+  const head = page.locator('[data-testid="score-note"][data-part-id="piano"][data-start="2.5"] path[data-name="E"]');
+  await head.click();
+  await page.getByRole('button', { name: '输入十六分音符', exact: true }).hover();
+  const preview = page.locator('.entry-preview-system [data-entry-preview-start="2.5"]');
+  await expect(preview.locator('.abcjs-notehead')).toHaveAttribute('data-name', 'E');
+
+  await page.evaluate(() => window.dispatchEvent(new Event('test-release-demo-audio')));
+  await expect(compare).toBeVisible({ timeout: 15_000 });
+  await expect(preview).toHaveAttribute('data-entry-preview-duration', '0.25');
+  await expect(preview.locator('.abcjs-notehead')).toHaveAttribute('data-name', 'E');
+  await expect(wheel(page)).toBeHidden();
 });
 
 test('outside clicks, range selection and placement dismiss the wheel without intercepting paper gestures', async ({ page }) => {
@@ -143,6 +245,7 @@ test.describe('touch note wheel', () => {
     expect(position.y).toBeGreaterThanOrEqual(bounds.y);
     expect(position.x + position.width).toBeLessThanOrEqual(bounds.x + bounds.width);
     expect(position.y + position.height).toBeLessThanOrEqual(bounds.y + bounds.height);
+    await wedge(page, '时值').tap();
     const eighth = menu.getByRole('button', { name: '改为八分音符' });
     expect((await eighth.boundingBox())!.width).toBeGreaterThanOrEqual(44);
     await eighth.tap();
@@ -153,7 +256,9 @@ test.describe('touch note wheel', () => {
     await paper.evaluate((element) => { element.scrollTop = element.scrollHeight; });
     await expect(menu).toBeHidden();
     await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
     await page.keyboard.press('Enter');
+    await wedge(page, '时值').tap();
     await expect(eighth).toBeVisible();
     await ink(page, 1).tap();
     await expect(menu).toBeVisible();

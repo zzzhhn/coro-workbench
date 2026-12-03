@@ -10,7 +10,7 @@ import { beatsPerBar, pitchName, toAbc } from '../lib/music';
 import { layoutOf } from '../lib/layout';
 import { beatAtX, pitchAtStep, stepAtY, type BeatAnchor } from '../lib/mouseEntry';
 import type { Clef } from '../lib/types';
-import { alignEngravingArpeggios, alignEngravingStaffNames, fitEngravingSystems, prepareEngravingTune } from '../lib/engraving';
+import { alignEngravingArpeggios, alignEngravingNoteMarks, alignEngravingStaffNames, fitEngravingSystems, prepareEngravingTune } from '../lib/engraving';
 import { readScoreSystems, scorePlayhead, type ScoreSystem } from '../lib/scorePlayhead';
 import type { MeasureRange } from '../lib/scoreWindow';
 import { overlapsUncertainSource } from './workspaceView';
@@ -329,6 +329,7 @@ export default function ScoreView({
       // abcjs places multi-voice staff names above their staff; recentre on the staff itself.
       alignEngravingStaffNames(systems);
       alignEngravingArpeggios(systems, tune.current, abcResult);
+      alignEngravingNoteMarks(systems, tune.current, abcResult);
       engraveStaffSymbols(systems, tune.current, abcResult, project, measureRange);
       const boxes = fitEngravingSystems(systems);
       setEngravedWidth(Math.ceil(Math.max(0, ...boxes.map((box) => box.width))));
@@ -774,6 +775,7 @@ export default function ScoreView({
       const systems = [...container.current.querySelectorAll<SVGSVGElement>(':scope > div > svg')];
       alignEngravingStaffNames(systems);
       alignEngravingArpeggios(systems, engravedTune, abcResult);
+      alignEngravingNoteMarks(systems, engravedTune, abcResult);
       engraveStaffSymbols(systems, engravedTune, abcResult, project, measureRange);
       // Keep the cursor out of the ink bounds used to fit the SVGs.
       playback.line.remove();

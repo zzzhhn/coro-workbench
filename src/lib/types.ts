@@ -2,6 +2,16 @@ import type { ArrangementEngine } from './arrangementEngines';
 export type PartRole = 'lead' | 'harmony' | 'bass' | 'percussion' | 'instrument';
 export type Clef = 'treble' | 'treble8' | 'bass' | 'alto' | 'percussion';
 export type NoteOrigin = 'transcribed' | 'arranged' | 'manual' | 'demo';
+export type NoteArticulation = 'staccato' | 'accent' | 'tenuto' | 'marcato';
+export type NoteOrnament = 'trill' | 'upper-mordent' | 'lower-mordent' | 'turn' | 'inverted-turn';
+
+/** The diatonic spelling and optional visible accidental of a MIDI pitch. */
+export interface WrittenPitch {
+  step: 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G';
+  octave: number;
+  alter: -2 | -1 | 0 | 1 | 2;
+  explicit?: boolean;
+}
 
 /** Written rhythm of a MusicXML tuplet. The note's own time remains the playback clock. */
 export interface SourceTuplet {
@@ -18,6 +28,7 @@ export interface SourceTuplet {
 export interface NoteEvent {
   id: string;
   midi: number | null;
+  writtenPitch?: WrittenPitch;
   /** Last pitch of a manually converted rest, restored when it becomes a note. */
   restMidi?: number;
   start: number;
@@ -26,7 +37,9 @@ export interface NoteEvent {
   lyric?: string;
   confidence?: number;
   origin?: NoteOrigin;
-  articulation?: 'staccato' | 'accent' | 'tenuto';
+  articulation?: NoteArticulation;
+  ornament?: NoteOrnament;
+  fermata?: boolean;
   /** End note ID of a phrase slur in this part. */
   slurTo?: string;
   /** Adjacent same-pitch continuation note ID in this part; one sustained attack. */
@@ -353,6 +366,7 @@ export interface AbcRenderResult {
       start: number;
       duration: number;
       midiPitches?: number[];
+      marks?: Array<{ noteId: string; articulation?: NoteArticulation; ornament?: NoteOrnament }>;
       arpeggioDirection?: NoteEvent['arpeggioDirection'];
       /** The original playback span when this glyph uses an inferred rhythm. */
       measured?: { start: number; duration: number };
