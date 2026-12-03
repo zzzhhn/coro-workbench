@@ -487,11 +487,13 @@ def _homr_attempt(directory: Path, pages: list[Path], status: OmrStatus, text_so
     system_stats = None
     if not missing:
         systems = _recognize_systems(directory, inputs, page_xml, text_source, source, local_home, status)
-        # Use the per-system result only when it keeps the printed bar count.
-        # A crop that loses ledger lines yields the wrong number of bars, and
-        # that is a structural failure no pitch score can offset.
-        if systems and _better_systems(directory, inputs, systems[0], page_xml, source, local_home):
-            page_xml, system_stats = systems[0], systems[1]
+        # Replace only the pages where homr collapsed several staves into one
+        # part; a page it grouped correctly already reads every instrument and
+        # re-cropping it only risks losing ledger lines.
+        if systems:
+            merged_pages, broken = _replace_broken_pages(directory, inputs, page_xml, systems[0], source, local_home)
+            if broken:
+                page_xml, system_stats = merged_pages, systems[1]
     if missing:
         return None, [], stats
     notices = []
@@ -593,9 +595,8 @@ def _homr_attempt(directory: Path, pages: list[Path], status: OmrStatus, text_so
     merged = work / "merged.musicxml"
     status.update(86, "merging", "按页顺序连接各页小节与声部。", pages=count)
     if system_stats:
-        # homr's joiner pairs parts by id, and the per-system merge gives each
-        # page its own id order (page 1 may write P1=Piano, page 2 P1=Flute).
-        # Joining by printed part name keeps every instrument's bars with it.
+        # Pages now come from two sources with different part orders, so join
+        # by printed instrument name, not by part id.
         from .omr_system_merge import concatenate_by_name
         concatenate_by_name(page_xml, merged)
     else:
@@ -608,22 +609,27 @@ def _bars_of(paths: list[Path]) -> list[int]:
             for path in paths]
 
 
-def _better_systems(directory: Path, inputs: list[Path], after: list[Path],
-                    before: list[Path], source: Path, local_home: Path) -> bool:
-    """Take the per-system pages only where the page result collapsed.
+def _replace_broken_pages(directory: Path, inputs: list[Path], before: list[Path],
+                          after: list[Path], source: Path, local_home: Path):
+    """Swap in per-system pages only where homr collapsed several staves.
 
-    homr grouped a page correctly when it wrote one part per printed staff. On
-    a page whose system holds a different instrumentation it folds everything
-    into one part and invents hundreds of bars; those pages must be re-read
-    system by system, and the crops also keep the printed bar count.
+    homr writes one part per printed staff when it grouped a page correctly;
+    on a page whose system carries a different instrumentation it folds
+    everything into a single part. Those pages are re-read system by system,
+    the rest keep homr's page result untouched.
     """
-    if _bars_of(before) != _bars_of(after):
-        return False
     expected = _system_part_counts(directory, inputs, source, local_home)
-    if expected is None:
-        return False
-    actual = [len(ET.fromstring(path.read_bytes()).findall('part')) for path in before]
-    return any(want and got < want for want, got in zip(expected, actual))
+    if expected is None or len(expected) != len(before):
+        return before, False
+    chosen, changed = [], False
+    for index, (page_before, page_after, want) in enumerate(zip(before, after, expected)):
+        actual = len(ET.fromstring(page_before.read_bytes()).findall('part'))
+        if want and actual < want:
+            chosen.append(page_after)
+            changed = True
+        else:
+            chosen.append(page_before)
+    return chosen, changed
 
 
 def _system_part_counts(directory: Path, inputs: list[Path], source: Path, local_home: Path) -> list[int] | None:
