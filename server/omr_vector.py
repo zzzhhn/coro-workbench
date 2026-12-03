@@ -23,8 +23,10 @@ RESTS = {0xE4E3: Fraction(4), 0xE4E4: Fraction(2), 0xE4E5: Fraction(1),
          0xE4E9: Fraction(1, 16)}
 # 0xE069 is MuseScore's unpitched percussion clef, not an alto clef.
 # U+E084 is timeSig4, not a clef: MuseScore draws 4/4 as two stacked 4s.
-CLEFS = {0xE050: 'G', 0xE052: 'F', 0xE05C: 'C', 0xE062: 'G8', 0xE061: 'F8',
-         0xE069: 'perc'}
+# SMuFL: U+E052 is gClef8vb (guitar, tenor) and U+E062 is fClef; U+E064 is
+# fClef8vb. Swapping E052/E062 read every bass and guitar staff five steps off.
+CLEFS = {0xE050: 'G', 0xE052: 'G8', 0xE053: 'G8va', 0xE05C: 'C', 0xE062: 'F',
+         0xE064: 'F8', 0xE069: 'perc'}
 TIME_SIG = {0xE080 + digit: digit for digit in range(10)}
 ACCIDENTALS = {0xE260: -1, 0xE261: 0, 0xE262: 1, 0xE263: 2, 0xE264: -2}
 DOT = 0xE1E7
@@ -36,7 +38,7 @@ STEPS = 'CDEFGAB'
 SHARP_ORDER = 'FCGDAEB'
 FLAT_ORDER = 'BEADGCF'
 # Bottom staff line as (letter index, octave) for each clef.
-CLEF_BASE = {'G': (4, 2), 'G8': (3, 2), 'F': (2, 4), 'F8': (3, 4), 'C': (4, 3)}
+CLEF_BASE = {'G': (4, 2), 'G8': (3, 2), 'G8va': (5, 2), 'F': (2, 4), 'F8': (1, 4), 'C': (4, 3)}
 
 
 @dataclass(frozen=True)
@@ -354,7 +356,9 @@ def read_page(document, page_number: int):
                 # Both stems and barlines are thin stroked verticals here. A stem
                 # is one line wide (about 1/2 space); a barline is twice that.
                 stems.append(_Stroke((x0 + x1) / 2, y0, y1, right=x1))
-        elif fill.value and not stroke.value and count == 4 and width > 40 and tall < 70:
+        # A beam is a filled quadrilateral; a slanted one has a tall bounding
+        # box, so bound it by its slope (rise over run), not by its height.
+        elif fill.value and not stroke.value and count == 4 and width > 40 and tall < 70 + .5 * width:
             points = []
             for index in range(count):
                 segment = raw.FPDFPath_GetPathSegment(obj, index)
@@ -462,14 +466,25 @@ def _stem_attached(head, stems, space):
     return best[1] if best else None
 
 
+def _beam_y(beam, x):
+    """Centre of a (possibly slanted) beam quadrilateral at column x."""
+    left = sorted(beam, key=lambda point: point[0])[:2]
+    right = sorted(beam, key=lambda point: point[0])[2:]
+    lx, ly = sum(p[0] for p in left) / 2, sum(p[1] for p in left) / 2
+    rx, ry = sum(p[0] for p in right) / 2, sum(p[1] for p in right) / 2
+    if rx - lx < 1e-6:
+        return ly
+    t = min(1.0, max(0.0, (x - lx) / (rx - lx)))
+    return ly + t * (ry - ly)
+
+
 def _beam_levels(stem, beams, space):
     total = 0
     for beam in beams:
         xs = [p[0] for p in beam]
-        ys = [p[1] for p in beam]
         if not min(xs) - .5 * space <= stem.x <= max(xs) + .5 * space:
             continue
-        if not stem.top - .9 * space <= (min(ys) + max(ys)) / 2 <= stem.bottom + .9 * space:
+        if not stem.top - .9 * space <= _beam_y(beam, stem.x) <= stem.bottom + .9 * space:
             continue
         total += 1
     return total
@@ -487,20 +502,56 @@ def _duration(head, glyphs, stems, beams, space):
         if stem is not None:
             count = _beam_levels(stem, beams, space)
             if not count:
-                up = stem.y > head.y
+                # y grows downwards: a head near the stem's bottom has the stem
+                # up and the flag at its top. SMuFL flags: odd code point
+                # (flag8thDown, 0xE241...) hangs from a down-stem.
+                up = head.y > stem.y
                 tip = stem.top if up else stem.bottom
                 facing = -1 if up else 1
                 for glyph in glyphs:
                     pair = FLAGS.get(glyph.char)
-                    if pair and pair[1] == facing and abs(glyph.y - tip) <= 1.3 * space \
-                            and abs(glyph.x - stem.x) <= 1.1 * space:
+                    # A flag glyph spans the stem from its tip towards the head;
+                    # its box, not its centre, reaches the tip.
+                    if pair and pair[1] == facing and glyph.top - 1.3 * space <= tip <= glyph.bottom + 1.3 * space \
+                            and abs(glyph.left - stem.x) <= 1.1 * space:
                         count = max(count, pair[0])
         base = Fraction(1, 2 ** count)
-    dots = sum(1 for g in glyphs if g.char == DOT
-               and 0 < g.left - head.right <= .9 * space and abs(g.y - head.y) <= .7 * space)
-    for _ in range(min(dots, 3)):
-        base += base / 2
+    # Each dot adds half of the previous addition: 1 + 1/2 + 1/4 for two dots.
+    add = base
+    for _ in range(_dot_count(head, glyphs, stems, space)):
+        add /= 2
+        base += add
     return base
+
+
+def _dot_count(head, glyphs, stems, space):
+    """Augmentation dots after a head: dot columns, not dot glyphs.
+
+    In a chord the dots stand in one column right of the rightmost head (a
+    second interval pushes a head to the other side of the stem), and a
+    head on a line takes the dot in the space next to it, so one head can sit
+    half a space from two dots of the same column. Count columns that chain
+    rightwards from the chord edge.
+    """
+    right = head.right
+    stem = _stem_attached(head, stems, space)
+    if stem is not None:
+        for other in glyphs:
+            # Only heads in the stem's column can share it.
+            if other.char in STEP_GLYPHS and abs(other.x - stem.x) <= 1.6 * space \
+                    and stem.top - space <= other.y <= stem.bottom + space \
+                    and _stem_attached(other, stems, space) == stem:
+                right = max(right, other.right)
+    columns = sorted({round(g.left / (.3 * space)) for g in glyphs if g.char == DOT
+                      and abs(g.y - head.y) <= .7 * space and g.left > right - .1 * space})
+    count, edge = 0, right
+    for column in columns:
+        left = column * .3 * space
+        if left - edge > .9 * space or count == 3:
+            break
+        count += 1
+        edge = left + .3 * space
+    return count
 
 
 def read_staff(staff, glyphs, stems, beams, bars, page_scale: float = 1.0) -> StaffMusic:

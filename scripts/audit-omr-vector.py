@@ -20,13 +20,14 @@ import argparse
 import json
 import sys
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from server.omr_vector import (ACCIDENTALS, CLEF_BASE, CLEFS, STEP_GLYPHS, STEPS,
-                               staff_boxes, read_page)
+from server.omr_vector import (ACCIDENTALS, CLEF_BASE, CLEFS, RESTS, STEP_GLYPHS, STEPS,
+                               _duration, staff_boxes, read_page)
 
 
 @dataclass
@@ -40,6 +41,11 @@ class Printed:
     octave: int | None
     alter: int
     part: str = ''     # printed instrument (reference) or recognized part name
+    length: object = None  # written value in quarters, tuplets ignored
+    measure: int = 0
+    onset: float = 0.0
+    system: int = 0    # printed system on the page
+    rank: int = 1      # staff within its instrument (1 upper, 2 lower)
 
 
 def _key_fifths(glyphs, staff, clef):
@@ -82,14 +88,20 @@ def printed_events(document, page_count):
     plan = {page['page']: page for page in (system_plan(document, list(range(1, page_count + 1))) or [])}
     out = []
     for page_number in range(1, page_count + 1):
-        glyphs, rows, _stems, _beams = read_page(document, page_number)
+        glyphs, rows, stems, beams = read_page(document, page_number)
         staves = staff_boxes(rows)
         names = plan.get(page_number, {}).get('names') or [''] * len(staves)
+        where = {}
+        for system, spans in enumerate(plan.get(page_number, {}).get('spans') or []):
+            for span in spans:
+                for rank, index in enumerate(span, 1):
+                    where[index] = (system, rank)
         info = []
         for staff in staves:
             clef, glyph = _staff_clef(glyphs, staff)
             info.append((staff, clef, _key_fifths(glyphs, staff, glyph)))
-        centres = [((staff.top + staff.bottom) / 2, staff, clef, fifths, names[index] if index < len(names) else '')
+        centres = [((staff.top + staff.bottom) / 2, staff, clef, fifths, names[index] if index < len(names) else '',
+                    where.get(index, (0, 1)))
                    for index, (staff, clef, fifths) in enumerate(info)]
         for glyph in glyphs:
             if glyph.char not in STEP_GLYPHS and glyph.char not in (0xE4E3, 0xE4E4, 0xE4E5, 0xE4E6, 0xE4E7):
@@ -97,7 +109,7 @@ def printed_events(document, page_count):
             owners = [entry for entry in centres if entry[1].left <= glyph.left <= entry[1].right]
             if not owners:
                 continue
-            _, staff, clef, fifths, name = min(owners, key=lambda entry: abs(entry[0] - glyph.y))
+            _, staff, clef, fifths, name, (system, rank) = min(owners, key=lambda entry: abs(entry[0] - glyph.y))
             s = staff.space
             if clef == 'perc' or not staff.top - 5 * s <= glyph.y <= staff.bottom + 5 * s:
                 continue
@@ -114,10 +126,15 @@ def printed_events(document, page_count):
                             and glyph.left - mark.right <= 1.6 * s:
                         alter = ACCIDENTALS[mark.char]
                 out.append(Printed(page_number - 1, glyph.x, glyph.y, id(staff),
-                                   'note', step, octave, alter, name))
+                                   'note', step, octave, alter, name,
+                                   _duration(glyph, glyphs, stems, beams, s), system=system, rank=rank))
             else:
+                value = RESTS[glyph.char]
+                if any(mark.char == 0xE1E7 and 0 < mark.left - glyph.right <= .9 * s
+                       and abs(mark.y - glyph.y) <= 1.2 * s for mark in glyphs):
+                    value += value / 2  # a dotted rest; double-dotted rests are not used here
                 out.append(Printed(page_number - 1, glyph.x, glyph.y, id(staff),
-                                   'rest', None, None, 0, name))
+                                   'rest', None, None, 0, name, value, system=system, rank=rank))
     return out
 
 
@@ -134,12 +151,13 @@ def recognized_events(job: Path):
                 if not ref:
                     continue
                 pitch = note.find('pitch')
+                length = _written(note)
                 if pitch is None:
-                    found[ref] = ('rest', None, None, 0)
+                    found[ref] = ('rest', None, None, 0, length)
                     continue
                 found[ref] = ('note', pitch.findtext('step'),
                               int(pitch.findtext('octave')),
-                              int(pitch.findtext('alter') or 0))
+                              int(pitch.findtext('alter') or 0), length)
     pages = {entry['page']: entry for entry in review['pages']}
     out = []
     for entry in review['notes']:
@@ -154,8 +172,57 @@ def recognized_events(job: Path):
         out.append(Printed(entry['page'], entry['point'][0] * scale_x,
                            entry['point'][1] * scale_y, entry['partIndex'] * 100 + entry['staff'],
                            kind[0], kind[1], kind[2], kind[3],
-                           part_names[entry['partIndex']] if entry['partIndex'] < len(part_names) else ''))
+                           part_names[entry['partIndex']] if entry['partIndex'] < len(part_names) else '',
+                           kind[4], int(entry.get('measure') or 0), float(entry.get('onsetBeats') or 0)))
     return out
+
+
+TYPES = {'whole': Fraction(4), 'half': Fraction(2), 'quarter': Fraction(1), 'eighth': Fraction(1, 2),
+         '16th': Fraction(1, 4), '32nd': Fraction(1, 8), '64th': Fraction(1, 16)}
+
+
+def _written(note):
+    """Written value from <type> and dots; a whole-bar rest has no type."""
+    base = TYPES.get(note.findtext('type') or '')
+    if base is None:
+        return None
+    add = base
+    for _ in note.findall('dot'):
+        add /= 2
+        base += add
+    return base
+
+
+def register(reference, candidate, space=83.0):
+    """Shift recognized positions onto the printed heads, page by page.
+
+    homr reports an attention centre, about half a staff space left of the
+    head. Positions are compared after removing each page's median offset,
+    measured on notes of the same instrument and pitch, so the window can be
+    tight enough that neighbouring chord tones are not confused.
+    """
+    from statistics import median
+
+    by_key = {}
+    for item in candidate:
+        if item.kind == 'note':
+            by_key.setdefault((item.page, _instrument(item.part), item.step, item.octave, item.alter), []).append(item)
+    offsets = {}
+    for target in reference:
+        if target.kind != 'note':
+            continue
+        options = by_key.get((target.page, _instrument(target.part), target.step, target.octave, target.alter))
+        if not options:
+            continue
+        near = min(options, key=lambda item: (item.x - target.x) ** 2 + (item.y - target.y) ** 2)
+        if abs(near.x - target.x) < 3 * space and abs(near.y - target.y) < 3 * space:
+            offsets.setdefault(target.page, []).append((near.x - target.x, near.y - target.y))
+    shift = {page: (median(dx for dx, _ in values), median(dy for _, dy in values))
+             for page, values in offsets.items() if len(values) >= 5}
+    return [Printed(item.page, item.x - shift.get(item.page, (0, 0))[0], item.y - shift.get(item.page, (0, 0))[1],
+                    item.staff, item.kind, item.step, item.octave, item.alter, item.part, item.length,
+                    item.measure, item.onset)
+            for item in candidate], shift
 
 
 def _instrument(name: str) -> str:
@@ -186,6 +253,7 @@ def align(reference, candidate, tolerance):
     pairs.sort(key=lambda pair: pair[0])
     used_ref, used_rec, matched, pitch_ok, per_page = set(), set(), 0, 0, {}
     same_part = 0
+    align.lengths = [0, 0]
     for gap, ref_key, index, target, item in pairs:
         if ref_key in used_ref or index in used_rec:
             continue
@@ -197,10 +265,107 @@ def align(reference, candidate, tolerance):
         if _instrument(target.part) == _instrument(item.part):
             same_part += 1
             entry[2] += 1
+        if target.length is not None and item.length is not None:
+            align.lengths[0] += 1
+            align.lengths[1] += target.length == item.length
         if target.kind == 'note' and (item.step, item.octave, item.alter) == (target.step, target.octave, target.alter):
             pitch_ok += 1
             entry[1] += 1
     return matched, pitch_ok, per_page, same_part
+
+
+def _staff_rank(items):
+    """Each printed staff -> its rank (1, 2) within its instrument on that page."""
+    tops = {}
+    for item in items:
+        tops.setdefault((item.page, _instrument(item.part)), {}).setdefault(item.staff, []).append(item.y)
+    rank = {}
+    for (page, _), staves in tops.items():
+        ordered = sorted(staves, key=lambda staff: min(staves[staff]))
+        for index, staff in enumerate(ordered):
+            rank[(page, staff)] = index + 1
+    return rank
+
+
+def _tokens(items, ordered_key):
+    out = []
+    for item in sorted(items, key=ordered_key):
+        if item.kind == 'note':
+            out.append(('note', item.step, item.octave, item.alter, item.length))
+        else:
+            out.append(('rest', None, None, 0, item.length))
+    return out
+
+
+def sequence_accuracy(reference, recognized, space=83.0):
+    """Note-by-note and rest-by-rest accuracy along each printed staff.
+
+    Each staff of each instrument on each page is read left to right (chord
+    tones low to high), and the recognized staff is read in its own time
+    order. An edit-distance alignment pairs them, so a missed or invented
+    symbol costs one symbol, not everything after it. A printed note counts as
+    exact when the paired recognized note has the same written pitch and the
+    same written value; a rest when it has the same value.
+    """
+    from difflib import SequenceMatcher
+
+    printed = {}
+    for item in reference:
+        key = (item.page, _instrument(item.part), item.rank)
+        printed.setdefault(key, []).append(item)
+    found = {}
+    for item in recognized:
+        key = (item.page, _instrument(item.part), item.staff % 100)
+        found.setdefault(key, []).append(item)
+
+    def printed_order(item):
+        # Systems top to bottom; chord tones share a column within half a
+        # space and are read low to high.
+        return (item.system, round(item.x / (space * .6)), item.kind != 'rest', -item.y)
+
+    def found_order(item):
+        return (item.measure, item.onset, item.kind != 'rest', STEPS.index(item.step) + 7 * item.octave if item.step else 0)
+
+    totals = {'notes': 0, 'notesExact': 0, 'notesPitch': 0, 'rests': 0, 'restsExact': 0,
+              'recognizedNotes': 0, 'recognizedRests': 0}
+    per_part = {}
+    for key, items in printed.items():
+        want = _tokens(items, printed_order)
+        got = _tokens(found.get(key, []), found_order)
+        part = per_part.setdefault(key[1], {'notes': 0, 'notesExact': 0, 'notesPitch': 0, 'rests': 0, 'restsExact': 0})
+        # Align on pitch and kind; value is scored on the pairs.
+        matcher = SequenceMatcher(None, [t[:4] for t in want], [t[:4] for t in got], autojunk=False)
+        for block in matcher.get_matching_blocks():
+            for offset in range(block.size):
+                a, b = want[block.a + offset], got[block.b + offset]
+                same_value = a[4] is not None and a[4] == b[4]
+                if a[0] == 'note':
+                    totals['notesPitch'] += 1
+                    part['notesPitch'] += 1
+                    totals['notesExact'] += same_value
+                    part['notesExact'] += same_value
+                else:
+                    totals['restsExact'] += same_value
+                    part['restsExact'] += same_value
+        for token in want:
+            field = 'notes' if token[0] == 'note' else 'rests'
+            totals[field] += 1
+            part[field] += 1
+    for key, items in found.items():
+        for item in items:
+            totals['recognizedNotes' if item.kind == 'note' else 'recognizedRests'] += 1
+    ratio = lambda a, b: round(a / max(1, b), 4)
+    return {
+        'notePitchAccuracy': ratio(totals['notesPitch'], totals['notes']),
+        'noteExactAccuracy': ratio(totals['notesExact'], totals['notes']),
+        'restExactAccuracy': ratio(totals['restsExact'], totals['rests']),
+        'symbolExactAccuracy': ratio(totals['notesExact'] + totals['restsExact'], totals['notes'] + totals['rests']),
+        'counts': totals,
+        'parts': {name: {'notes': value['notes'], 'pitch': ratio(value['notesPitch'], value['notes']),
+                         'exact': ratio(value['notesExact'], value['notes']),
+                         'rests': value['rests'], 'restExact': ratio(value['restsExact'], value['rests'])}
+                  for name, value in sorted(per_part.items())},
+    }
 
 
 def pitch_multiset(reference, recognized, by_part=False):
@@ -253,8 +418,15 @@ def main():
     # attention centres, not notehead centres, so a one-space radius is the
     # honest match window; tighter only measures registration, not reading.
     tolerance = 83.0
+    raw_match, _, _, _ = align(note_ref, recognized, tolerance)
+    recognized, shifts = register(printed, recognized)
+    # After registration half a space separates a head from its neighbour a
+    # step away in a chord; a wider window would pair across chord tones.
+    tolerance = 0.6 * 83.0
     note_match, note_pitch, note_pages, note_part = align(note_ref, recognized, tolerance)
+    note_lengths = list(align.lengths)
     rest_match, _, _, _ = align(rest_ref, recognized, tolerance)
+    rest_lengths = list(align.lengths)
     note_extra = max(0, sum(1 for item in recognized if item.kind == 'note') - note_match)
     per_page = [{'page': page + 1, 'reference': sum(1 for item in note_ref if item.page == page),
                  'matched': counts[0], 'pitch': counts[1], 'samePart': counts[2]}
@@ -271,9 +443,15 @@ def main():
         # because a shifted note keeps its page coordinates.
         'partAgreement': round(note_part / max(1, note_match), 4),
         'restRecall': round(rest_match / max(1, len(rest_ref)), 4),
+        'restPrecision': round(rest_match / max(1, sum(1 for item in recognized if item.kind == 'rest')), 4),
+        'noteValueAgreement': round(note_lengths[1] / max(1, note_lengths[0]), 4),
+        'restValueAgreement': round(rest_lengths[1] / max(1, rest_lengths[0]), 4),
+        'unregisteredNoteRecall': round(raw_match / max(1, len(note_ref)), 4),
+        'registration': {page + 1: [round(dx, 1), round(dy, 1)] for page, (dx, dy) in sorted(shifts.items())},
         'pages': per_page,
         'pitchMultiset': pitch_multiset(reference=note_ref, recognized=recognized),
         'pitchMultisetByPart': pitch_multiset(reference=note_ref, recognized=recognized, by_part=True),
+        'sequence': sequence_accuracy(printed, recognized),
         'skipped': sorted(skipped),
     }
     print(json.dumps(result, ensure_ascii=False) if args.json else

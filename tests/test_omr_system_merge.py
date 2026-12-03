@@ -201,3 +201,28 @@ def test_repeated_printed_labels_are_separate_instruments():
     # A system showing only the braced synth joins the first braced synth.
     assert plan[1]['keys'] == [['Synth 2', 'Electric Piano']]
     assert plan[2]['keys'] == [['Voice', 'Synth 1', 'Synth 4']]
+
+
+def test_vector_reader_follows_smufl_clefs_flags_slanted_beams_and_dots():
+    """Reference reader used to score OMR: four bugs read 34% of values wrong."""
+    from server.omr_vector import CLEF_BASE, CLEFS, DOT, Glyph, _Stroke, _beam_levels, _duration
+
+    # U+E062 is the bass clef and U+E052 the octave-lower treble clef.
+    assert CLEFS[0xE062] == 'F' and CLEFS[0xE052] == 'G8'
+    assert CLEF_BASE['F'] == (2, 4)  # bottom line G2
+
+    space = 80.0
+    head = Glyph(0xE0A4, 100, 200, 460, 540)  # filled head, y grows downwards
+    up_stem = _Stroke(195, 220, 500, right=203)
+    # flag8thUp hangs from the top of an up-stem.
+    flag = Glyph(0xE242, 192, 260, 215, 480)
+    assert _duration(head, [head, flag], [up_stem], [], space) == 0.25
+    # A slanted beam crossing the stem tip counts even though its box is tall.
+    beam = [(150, 200), (900, 330), (900, 360), (150, 230)]
+    assert _beam_levels(up_stem, [beam], space) == 1
+    # Dots sit right of the rightmost head of a chord, and a head on a line
+    # takes the dots in the space above it; two dots add 1/2 + 1/4.
+    plain = _Stroke(195, 220, 500, right=203)
+    chord = Glyph(0xE0A4, 196, 296, 420, 500)  # a second above, pushed right
+    dots = [Glyph(DOT, 330, 350, 450, 470), Glyph(DOT, 372, 392, 450, 470)]
+    assert _duration(head, [head, chord, *dots], [plain], [], space) == 1.75
