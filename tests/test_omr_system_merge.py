@@ -136,3 +136,20 @@ def test_a_monophonic_instrument_is_not_left_with_an_empty_second_staff():
     piano, kept = demote_single_staff_instruments(two_staff('Electric Piano'), [])
     assert kept == []
     assert piano.find('.//staves') is not None
+
+
+def test_a_chain_of_overlapping_braces_pairs_only_the_unlabelled_grand_staff(monkeypatch):
+    """Page 17 of "Out of Time": two synths with a hidden second staff each keep
+    a two-staff brace, so the synth, synth, piano RH and piano LH braces overlap.
+    Only the piano's lower staff has no label of its own."""
+    from server import omr_vector
+    from server.omr_vector import Staff, brace_pairs
+
+    space = 82.7
+    staves = [Staff(top, top + 4 * space, space, 1138, 9000) for top in (3405, 4265, 5126, 5987)]
+    braces = [(3411, 4600, 1030), (4272, 5461, 1030), (5133, 6322, 1030)]
+    monkeypatch.setattr(omr_vector, '_brace_spans', lambda document, page: braces)
+    # Synth, Synth and the piano's upper staff carry their own label.
+    assert brace_pairs(None, 17, staves, [True, True, False, False]) == [(2, 3)]
+    # Without the labels, fit alone also joins the two synths into one keyboard.
+    assert brace_pairs(None, 17, staves) == [(0, 1), (2, 3)]

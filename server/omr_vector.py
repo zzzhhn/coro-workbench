@@ -746,31 +746,63 @@ def _brace_spans(document, page_number: int):
     return spans
 
 
-def brace_pairs(document, page_number: int, staves) -> list[tuple[int, int]]:
+def staff_own_labels(document, page_number: int, staves) -> list[bool]:
+    """Whether each staff carries its own label on its vertical centre.
+
+    A keyboard's label sits between its two staves; a single-staff instrument's
+    label sits on its own staff. Two neighbouring staves that each carry a label
+    are two instruments, whatever brace is drawn beside them.
+    """
+    if not staves:
+        return []
+    space = staves[0].space
+    labels = printed_part_labels(document, page_number,
+                                 min(staff.left for staff in staves) - .25 * space)
+    return [any(abs(y - staff.center) <= 1.0 * space for y, _ in labels) for staff in staves]
+
+
+def brace_pairs(document, page_number: int, staves, own_labels=None) -> list[tuple[int, int]]:
     """Staff index pairs joined by a printed brace (one keyboard instrument).
 
     MuseScore draws the brace as SMuFL U+0000 in the Leland font, from just
     above the upper staff to just below the lower one. A brace belongs to
     exactly one pair of staves, so sort every candidate by how tightly it fits
     and give each staff at most one brace.
+
+    When MuseScore hides an instrument's empty second staff, its brace still
+    spans two staves and reaches the next visible one, so braces form a chain
+    (synth, synth, piano RH, piano LH all overlapped). `own_labels` breaks the
+    chain: a pair whose staves are each labelled is two instruments.
     """
     if len(staves) < 2:
         return []
     spans = _brace_spans(document, page_number)
     space = staves[0].space
     left_edge = min(staff.left for staff in staves)
+    own_labels = own_labels or [False] * len(staves)
     candidates = []
     for top, bottom, left in spans:
         if not 60 <= bottom - top <= 2400 or left > left_edge + 30 * space:
             continue
         for first in range(len(staves) - 1):
             a, b = staves[first], staves[first + 1]
+            # A brace starts at the upper staff's top line and ends at the lower
+            # staff's bottom line. A tolerance of two spaces let a brace for the
+            # pair below also match the pair above, which paired a synth's top
+            # staff with the next instrument's staff. Half a space is exact for
+            # an engraved brace and leaves no cross-pair ambiguity.
+            if abs(top - a.top) > .5 * space or abs(bottom - b.bottom) > .5 * space:
+                continue
+            if own_labels[first] and own_labels[first + 1]:
+                continue
             error = abs(top - a.top) + abs(bottom - b.bottom)
-            if error < 2.4 * space:
-                candidates.append((error, first, first + 1))
+            # An unlabelled staff under the brace is the stronger evidence of a
+            # grand staff than a fraction of a point of fit.
+            labelled = int(own_labels[first]) + int(own_labels[first + 1])
+            candidates.append((labelled, error, first, first + 1))
     candidates.sort()
     taken, pairs = set(), []
-    for _, first, second in candidates:
+    for _, _, first, second in candidates:
         if first in taken or second in taken:
             continue
         taken.update((first, second))
@@ -782,7 +814,8 @@ def instrument_rows(document, page_number: int, staves, groups) -> list[list[tup
     """Per system, the instruments and which staves belong to each."""
     rows = []
     for group in groups:
-        local = brace_pairs(document, page_number, group)
+        local = brace_pairs(document, page_number, group,
+                            staff_own_labels(document, page_number, group))
         pairs = {(staves.index(group[i]), staves.index(group[j])) for i, j in local}
         # Labels are truncated by a page-wide limit when systems start at
         # different x positions, so take this system's own left margin.
