@@ -706,10 +706,10 @@ def _recognize_systems(directory: Path, inputs: list[Path], page_xml: list[Path]
                 # staves of a grand staff. Several parts can share a printed
                 # name on one page (three synths), so key by instrument + slot,
                 # and collapse the two staves of a braced keyboard pair.
-                expanded = []
-                for name, spans in zip(crop['instruments'], crop['spans']):
-                    expanded.append(f'{name or "Piano"}#{spans[0]}')
-                names.append(expanded)
+                # The per-system plan already assigns a stable key per
+                # instrument (name + ordinal), so the same piano on every
+                # system lands in one part.
+                names.append(list(crop['keys']))
                 meters[len(runs) - 1] = (page['staves'][0]['beats'], page['staves'][0]['beat_type'])
                 # Crop -> page: homr positions are in the rendered crop, which
                 # occupies the full page width and starts at crop y0.

@@ -60,8 +60,29 @@ def system_plan(document, page_numbers: list[int]) -> list[dict] | None:
             'names': names,
             'instruments': instruments,
             'spans': spans_by_system,
+            'keys': _instrument_keys(instruments),
         })
     return plan
+
+
+def _instrument_keys(rows):
+    """One merge key per printed instrument, stable across systems.
+
+    Several parts can be the same instrument (a page of three synths). The key
+    is the instrument plus its ordinal among that instrument's parts on the
+    page, so the same instrument lands in the same part on every system.
+    """
+    seen = {}
+    out = []
+    for line in rows:
+        counts, keys = {}, []
+        for name in line:
+            ordinal = counts.get(name, 0)
+            counts[name] = ordinal + 1
+            seen[name] = max(seen.get(name, 0), ordinal + 1)
+            keys.append(f'{name or "Voice"}#{ordinal}')
+        out.append(keys)
+    return out
 
 
 def split_page(image_path: Path, plan: dict, destination: Path) -> list[dict]:
@@ -94,5 +115,6 @@ def split_page(image_path: Path, plan: dict, destination: Path) -> list[dict]:
                       'staves': staves,
                       'names': [plan['names'][index] for index in group],
                       'instruments': plan['instruments'][number - 1],
-                      'spans': plan['spans'][number - 1]})
+                      'spans': plan['spans'][number - 1],
+                      'keys': plan['keys'][number - 1]})
     return crops

@@ -175,6 +175,8 @@ def merge_systems(runs, meters, page: int, page_offsets, divisions: int = 4, nam
         dx, dy = page_offsets[index]
         named = _named(root)
         printed = (names or [None] * len(runs))[index] if index < len(names or []) else None
+        # `printed` is a per-part merge key (instrument + staff slot); the part
+        # headers keep the human instrument name.
         if printed:
             named = [((printed[position] if position < len(printed) and printed[position] else name), part, measures)
                      for position, (name, part, measures) in enumerate(named)]
