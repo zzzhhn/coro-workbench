@@ -98,3 +98,16 @@ def test_unnamed_braced_pair_takes_the_name_of_the_piano_in_a_neighbouring_syste
     root = __import__("xml.etree.ElementTree", fromlist=["ElementTree"]).fromstring(merged)
     names = [node.findtext("part-name") for node in root.findall("part-list/score-part")]
     assert names == ["Flute", "Electric Piano"]
+
+
+def test_a_page_missing_an_instrument_still_gets_its_bars_as_rests():
+    partial = score(part("P1", "Flute", [measure(note(10, 20))]))
+    merged = merge_systems([(partial, 0)], meters={0: (4, 4)}, page=1,
+                           page_offsets=[(0, 0)], names=[["Flute"]],
+                           order=["Flute", "Drumset"])
+    root = __import__("xml.etree.ElementTree", fromlist=["ElementTree"]).fromstring(merged)
+    names = [node.findtext("part-name") for node in root.findall("part-list/score-part")]
+    assert names == ["Flute", "Drumset"]
+    drum = root.findall("part")[1]
+    assert len(drum.findall("measure")) == 1
+    assert drum.find("measure/note/rest") is not None

@@ -140,7 +140,7 @@ def recognized_events(job: Path):
         if kind is None:
             continue
         page = pages.get(entry['page'])
-        if page is None:
+        if page is None or not entry['point']:
             continue
         scale_x = 9921.0 / page['width']
         scale_y = 14031.0 / page['height']

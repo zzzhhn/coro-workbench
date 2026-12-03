@@ -624,6 +624,14 @@ def _recognize_systems(directory: Path, inputs: list[Path], page_xml: list[Path]
         crops_dir = work / 'crops'
         crops_dir.mkdir(exist_ok=True)
         merged_paths, evidence, counts = [], [], []
+        # Every page must carry the full instrument list, or the page join
+        # pairs different parts and the whole score after it shifts.
+        all_names = []
+        for page in plan:
+            for line in page['instruments']:
+                for name in line:
+                    if name and name not in all_names:
+                        all_names.append(name)
         for page, image in zip(plan, inputs):
             status.check_cancelled()
             crops = split_page(image, page, crops_dir)
@@ -637,11 +645,12 @@ def _recognize_systems(directory: Path, inputs: list[Path], page_xml: list[Path]
                 if code != 0 or not xml_path.is_file():
                     return None
                 runs.append((xml_path.read_text(encoding='utf-8'), 0))
-                # homr emits one part per staff; expand the per-instrument
-                # list to one name per part, repeating the piano's name.
+                # homr emits one part per staff pair for a grand staff, so map
+                # names by the part count it actually wrote, not by staff count.
                 expanded = []
                 for name, spans in zip(crop['instruments'], crop['spans']):
-                    expanded.extend([name] * len(spans))
+                    merged_pair = len(spans) == 2 and name != ''
+                    expanded.extend([name] * (1 if merged_pair else len(spans)))
                 names.append(expanded)
                 meters[len(runs) - 1] = (page['staves'][0]['beats'], page['staves'][0]['beat_type'])
                 # Crop -> page: homr positions are in the rendered crop, which
@@ -649,7 +658,7 @@ def _recognize_systems(directory: Path, inputs: list[Path], page_xml: list[Path]
                 offsets.append((0.0, float(crop['y0'])))
             if not runs:
                 return None
-            merged = merge_systems(runs, meters, page['page'] - 1, offsets, names=names)
+            merged = merge_systems(runs, meters, page['page'] - 1, offsets, names=names, order=all_names)
             target = work / f'page-{page["page"]:03d}.systems.musicxml'
             target.write_text(merged, encoding='utf-8')
             merged_paths.append(target)

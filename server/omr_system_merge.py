@@ -128,7 +128,8 @@ def _rest_measure(number: int, meter, divisions: int) -> ET.Element:
     return measure
 
 
-def merge_systems(runs, meters, page: int, page_offsets, divisions: int = 4, names=None) -> str:
+def merge_systems(runs, meters, page: int, page_offsets, divisions: int = 4, names=None, order=None) -> str:
+    order_arg = list(order or [])
     """Merge system runs into one score-partwise string.
 
     `runs` is [(musicxml, measure_number_offset)]; `meters` maps a run index to
@@ -205,11 +206,25 @@ def merge_systems(runs, meters, page: int, page_offsets, divisions: int = 4, nam
                 measure.set('number', str(number + measure_index + 1))
             bodies[name].extend(kept)
         number += system_measures
+    # A page that is missing an instrument still needs its bars, or the page
+    # join pairs different parts and everything after shifts.
+    wanted = [name for name in (order or []) if name]
+    for name in (order_arg or []):
+        if name and name not in headers:
+            headers[name] = ET.Element('score-part', id='P%d' % (len(order) + 1))
+            ET.SubElement(headers[name], 'part-name').text = name
+            ET.SubElement(headers[name], 'part-instrument')
+            order.append(name)
+            bodies[name] = []
+    for name in order:
+        for offset in range(len(bodies[name]), number):
+            bodies[name].append(_rest_measure(offset + 1, meters.get(0, (4, 4)), divisions))
+    final = list(order_arg or []) + [name for name in order if name not in (order_arg or [])]
     root = ET.Element('score-partwise', version='4.0')
     part_list = ET.SubElement(root, 'part-list')
-    for name in order:
+    for name in final:
         part_list.append(headers[name])
-    for name in order:
+    for name in final:
         part = ET.SubElement(root, 'part', id=headers[name].get('id'))
         part.extend(bodies[name])
     return ET.tostring(root, encoding='unicode')
