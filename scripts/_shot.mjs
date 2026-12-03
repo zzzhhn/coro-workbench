@@ -1,0 +1,14 @@
+import { chromium } from 'playwright';
+const browser = await chromium.launch({ channel: 'chrome' });
+const page = await browser.newPage({ viewport: { width: 1600, height: 1200 } });
+await page.goto('http://127.0.0.1:5173/', { waitUntil: 'networkidle' });
+await page.evaluate(() => localStorage.clear());
+await page.reload({ waitUntil: 'networkidle' });
+await page.getByRole('button', { name: /导入乐谱或音频/ }).click();
+await page.waitForTimeout(600);
+await page.locator('input[type=file]').first().setInputFiles('/tmp/check-bundle.coro');
+await page.waitForTimeout(800);
+await page.getByRole('button', { name: '导入乐谱', exact: true }).click();
+await page.waitForTimeout(9000);
+await page.screenshot({ path: '/tmp/coro-score3.png' });
+await browser.close();
