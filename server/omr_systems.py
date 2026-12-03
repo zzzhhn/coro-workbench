@@ -68,28 +68,31 @@ def split_page(image_path: Path, plan: dict, destination: Path) -> list[dict]:
     """Write one crop per system and return crop geometry for mapping back."""
     from PIL import Image
 
-    from .omr_vector import printed_part_names  # noqa: F401  (documented dependency)
-
     with Image.open(image_path) as image:
         source = image.convert('RGB')
-        width, height = source.size
-        scale = width / plan['pageWidth']
-        crops = []
-        for number, group in enumerate(plan['groups'], 1):
-            staves = [plan['staves'][index] for index in group]
-            top = min(staff['top'] for staff in staves)
-            bottom = max(staff['bottom'] for staff in staves)
-            space = staves[0]['space']
-            # Page points -> pixels; the page plan carries the PDF geometry.
-            # The plan is in PDF points; the page image is rendered at `scale`.
-            y0 = int(max(0, (top - 2.6 * space) * scale))
-            y1 = int(min(height, (bottom + 2.6 * space) * scale))
-            target = destination / f'page-{plan["page"]:03d}-system-{number:02d}.png'
-            source.crop((0, y0, width, y1)).save(target)
-            crops.append({'path': target, 'page': plan['page'], 'system': number,
-                          'y0': y0, 'y1': y1, 'width': width, 'height': y1 - y0,
-                          'staves': staves,
-                          'names': [plan['names'][index] for index in group],
-                          'instruments': plan['instruments'][number - 1],
-                          'spans': plan['spans'][number - 1]})
+    width, height = source.size
+    scale = width / plan['pageWidth']
+    crops = []
+    for number, group in enumerate(plan['groups'], 1):
+        staves = [plan['staves'][index] for index in group]
+        top = min(staff['top'] for staff in staves)
+        bottom = max(staff['bottom'] for staff in staves)
+        space = staves[0]['space']
+        # Crop to the midpoint of the gap to the neighbouring system: wide
+        # enough for ledger lines, stems and slurs above or below the staff,
+        # and never into the next system's staves.
+        above = [staff['bottom'] for staff in plan['staves'] if staff['bottom'] < top]
+        below = [staff['top'] for staff in plan['staves'] if staff['top'] > bottom]
+        upper = top - 6 * space if not above else (max(above) + top) / 2
+        lower = bottom + 6 * space if not below else (min(below) + bottom) / 2
+        y0 = int(max(0, upper * scale))
+        y1 = int(min(height, lower * scale))
+        target = destination / f'page-{plan["page"]:03d}-system-{number:02d}.png'
+        source.crop((0, y0, width, y1)).save(target)
+        crops.append({'path': target, 'page': plan['page'], 'system': number,
+                      'y0': y0, 'y1': y1, 'width': width, 'height': y1 - y0,
+                      'staves': staves,
+                      'names': [plan['names'][index] for index in group],
+                      'instruments': plan['instruments'][number - 1],
+                      'spans': plan['spans'][number - 1]})
     return crops

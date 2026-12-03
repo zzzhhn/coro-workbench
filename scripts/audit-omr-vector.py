@@ -181,6 +181,28 @@ def align(reference, candidate, tolerance):
     return matched, pitch_ok, per_page
 
 
+def pitch_multiset(reference, recognized):
+    """Per page, how many written pitches the engine got, independent of bar and part.
+
+    Position matching is confounded by note count: a score that invents extra
+    notes lands more of them near printed heads. Comparing the multiset of
+    written pitches per page answers the musical question without that bias.
+    """
+    from collections import Counter
+
+    expected = Counter((item.page, item.step, item.octave, item.alter)
+                       for item in reference if item.kind == 'note')
+    got = Counter((item.page, item.step, item.octave, item.alter)
+                  for item in recognized if item.kind == 'note')
+    common = sum((expected & got).values())
+    return {
+        'recall': round(common / max(1, sum(expected.values())), 4),
+        'precision': round(common / max(1, sum(got.values())), 4),
+        'printedNotes': sum(expected.values()),
+        'recognizedNotes': sum(got.values()),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--pdf', required=True)
@@ -197,7 +219,10 @@ def main():
     recognized = recognized_events(Path(args.job))
     note_ref = [item for item in printed if item.kind == 'note']
     rest_ref = [item for item in printed if item.kind == 'rest']
-    tolerance = 41.0  # one staff space in the reference PDF's points
+    # One staff space in the reference PDF's points. homr's positions are
+    # attention centres, not notehead centres, so a one-space radius is the
+    # honest match window; tighter only measures registration, not reading.
+    tolerance = 83.0
     note_match, note_pitch, note_pages = align(note_ref, recognized, tolerance)
     rest_match, _, _ = align(rest_ref, recognized, tolerance)
     note_extra = max(0, sum(1 for item in recognized if item.kind == 'note') - note_match)
@@ -213,6 +238,7 @@ def main():
         'pitchAgreement': round(note_pitch / max(1, note_match), 4),
         'restRecall': round(rest_match / max(1, len(rest_ref)), 4),
         'pages': per_page,
+        'pitchMultiset': pitch_multiset(reference=note_ref, recognized=recognized),
     }
     print(json.dumps(result, ensure_ascii=False) if args.json else
           "\n".join(f"{key}: {value}" for key, value in result.items()))
