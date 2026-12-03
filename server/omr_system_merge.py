@@ -282,3 +282,37 @@ def concatenate_by_name(page_paths, destination) -> None:
         part = ET.SubElement(score, 'part', id='P%d' % (index + 1))
         part.extend(parts[name])
     destination.write_text(ET.tostring(score, encoding='unicode'), encoding='utf-8')
+
+
+KEYBOARD = {'Piano', 'Electric Piano', 'Harpsichord', 'Organ', 'Keyboard'}
+
+
+def demote_single_staff_instruments(xml: str, names: list[str]) -> tuple[str, list[str]]:
+    """A non-keyboard instrument never carries two staves.
+
+    homr sometimes marks a monophonic staff as staff 2 of a grand staff; the
+    editor then prints an empty left-hand staff under a flute. When the printed
+    name is not a keyboard, fold every note onto staff 1 and drop the second
+    clef.
+    """
+    root = ET.fromstring(xml)
+    headers = {node.get('id'): node.findtext('part-name') for node in root.findall('part-list/score-part')}
+    changed = []
+    for index, part in enumerate(root.findall('part')):
+        name = headers.get(part.get('id'), '')
+        tags = {note.findtext('staff') for note in part.iter('note')} - {None}
+        if name in KEYBOARD or len(tags) < 2:
+            continue
+        for note in part.iter('note'):
+            tag = note.find('staff')
+            if tag is not None:
+                tag.text = '1'
+        for attributes in part.iter('attributes'):
+            for clef in list(attributes.findall('clef')):
+                if clef.get('number') not in (None, '1'):
+                    attributes.remove(clef)
+            staves = attributes.find('staves')
+            if staves is not None:
+                attributes.remove(staves)
+        changed.append(name)
+    return ET.tostring(root, encoding='unicode'), changed

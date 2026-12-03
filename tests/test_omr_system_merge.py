@@ -111,3 +111,28 @@ def test_a_page_missing_an_instrument_still_gets_its_bars_as_rests():
     drum = root.findall("part")[1]
     assert len(drum.findall("measure")) == 1
     assert drum.find("measure/note/rest") is not None
+
+
+def test_a_monophonic_instrument_is_not_left_with_an_empty_second_staff():
+    from server.omr_system_merge import demote_single_staff_instruments
+
+    def two_staff(name):
+        header = f'<score-part id="P1"><part-name>{name}</part-name></score-part>'
+        body = ('<part id="P1"><measure number="1"><attributes><divisions>1</divisions><staves>2</staves>'
+                '<clef number="1"><sign>G</sign><line>2</line></clef>'
+                '<clef number="2"><sign>F</sign><line>4</line></clef></attributes>'
+                '<note><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration><staff>1</staff></note>'
+                '<note><pitch><step>E</step><octave>3</octave></pitch><duration>1</duration><staff>2</staff></note>'
+                '</measure></part>')
+        return f'<score-partwise version="4.0"><part-list>{header}</part-list>{body}</score-partwise>'
+
+    synth, changed = demote_single_staff_instruments(two_staff('Crystal Synthesizer'), [])
+    assert changed == ['Crystal Synthesizer']
+    root = __import__('xml.etree.ElementTree', fromlist=['ElementTree']).fromstring(synth)
+    assert {note.findtext('staff') for note in root.iter('note')} == {'1'}
+    assert root.find('part/measure/attributes/staves') is None
+    assert len(root.findall('part/measure/attributes/clef')) == 1
+
+    piano, kept = demote_single_staff_instruments(two_staff('Electric Piano'), [])
+    assert kept == []
+    assert piano.find('.//staves') is not None

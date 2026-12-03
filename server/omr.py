@@ -601,6 +601,13 @@ def _homr_attempt(directory: Path, pages: list[Path], status: OmrStatus, text_so
         concatenate_by_name(page_xml, merged)
     else:
         _run_logged([str(source / ".venv" / "bin" / "python"), "-c", HOMR_MERGE, str(merged), *map(str, page_xml)], source, _homr_env(local_home), log_path, time.monotonic() + 120, status)
+    if merged.is_file():
+        from .omr_system_merge import demote_single_staff_instruments
+
+        cleaned, demoted = demote_single_staff_instruments(merged.read_text(encoding='utf-8'), [])
+        if demoted:
+            merged.write_text(cleaned, encoding='utf-8')
+            notices.append(f"把 {('、'.join(sorted(set(demoted))))} 的双谱表合回单谱表：它们是单行乐器，原识别出的左手谱表为空。")
     return (merged if merged.is_file() else None), notices, stats
 
 
