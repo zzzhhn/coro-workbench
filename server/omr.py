@@ -685,10 +685,9 @@ def _recognize_systems(directory: Path, inputs: list[Path], page_xml: list[Path]
         # pairs different parts and the whole score after it shifts.
         all_names = []
         for page in plan:
-            for line in page['instruments']:
-                for name in line:
-                    if name and name not in all_names:
-                        all_names.append(name)
+            for key in page['keys']:
+                if key not in all_names:
+                    all_names.append(key)
         for page, image in zip(plan, inputs):
             status.check_cancelled()
             crops = split_page(image, page, crops_dir)
