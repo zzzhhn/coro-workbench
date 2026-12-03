@@ -19,7 +19,7 @@ MIN_SYSTEMS = 2
 
 def system_plan(document, page_numbers: list[int]) -> list[dict] | None:
     """Per page: bands, staves, printed names — or None when nothing is engraved."""
-    from .omr_vector import (instrument_name, instrument_rows, read_page,
+    from .omr_vector import (brace_openers, instrument_name, instrument_rows, read_page,
                              staff_boxes, system_bands, system_groups)
 
     plan = []
@@ -36,18 +36,21 @@ def system_plan(document, page_numbers: list[int]) -> list[dict] | None:
         if not groups:
             return None
         rows = instrument_rows(document, page_number, staves, groups)
+        openers = brace_openers(document, page_number, staves)
         names = [''] * len(staves)
-        instruments, spans_by_system = [], []
+        instruments, spans_by_system, braced = [], [], []
         for row in rows:
-            line, system_spans = [], []
+            line, system_spans, line_braced = [], [], []
             for label, spans in row:
                 name = instrument_name(label)
                 line.append(name)
                 system_spans.append(list(spans))
+                line_braced.append(spans[0] in openers)
                 for index in spans:
                     names[index] = name
             instruments.append(line)
             spans_by_system.append(system_spans)
+            braced.append(line_braced)
         page_width, page_height = document[page_number - 1].get_size()
         plan.append({
             'page': page_number,
@@ -60,23 +63,53 @@ def system_plan(document, page_numbers: list[int]) -> list[dict] | None:
             'names': names,
             'instruments': instruments,
             'spans': spans_by_system,
-            'keys': _instrument_keys(instruments),
-            'order': list(dict.fromkeys(name for line in instruments for name in line if name)),
+            'keys': _instrument_keys(instruments, braced),
         })
+    _name_instruments(plan)
     return plan
 
 
-def _instrument_keys(rows):
-    """One merge key per printed instrument, stable across systems.
+def _name_instruments(plan: list[dict]) -> None:
+    """Turn per-system instrument keys into one display name per instrument.
 
-    Several parts can be the same instrument (a page of three synths). The key
-    is the instrument plus its ordinal among that instrument's parts on the
-    page, so the same instrument lands in the same part on every system.
+    An instrument printed alone under its label keeps that name; several
+    under one label are numbered by first appearance ("Crystal Synthesizer 2").
+    The display name is also the merge key, so every page joins on it.
     """
-    # A printed name is the instrument: one page cannot hold two flutes under
-    # an unnumbered label, and a repeated label (three "Synth." staves) is one
-    # instrument written across staves, not three players.
-    return [[name or 'Voice' for name in line] for line in rows]
+    seen: dict[str, list[tuple]] = {}
+    for page in plan:
+        for line in page['keys']:
+            for key in line:
+                classes = seen.setdefault(key[0], [])
+                if key not in classes:
+                    classes.append(key)
+    names = {key: (base if len(classes) == 1 else f'{base} {number}')
+             for base, classes in seen.items() for number, key in enumerate(classes, 1)}
+    for page in plan:
+        page['keys'] = [[names[key] for key in line] for line in page['keys']]
+        page['order'] = list(dict.fromkeys(key for line in page['keys'] for key in line))
+
+
+def _instrument_keys(rows, braced=None):
+    """One identity per printed instrument within each system.
+
+    A repeated label ("Synth." three times) is several instruments: each has
+    its own part in the engraver's score. The identity is the label, whether
+    its staff opens a brace (a multi-staff instrument), and its ordinal among
+    equal labels of that kind in the system. A system that hides some of them
+    keeps the others apart by the brace.
+    """
+    out = []
+    for index, line in enumerate(rows):
+        flags = (braced or [])[index] if index < len(braced or []) else [False] * len(line)
+        counts, keys = {}, []
+        for name, opens in zip(line, flags):
+            kind = (name or 'Voice', bool(opens))
+            ordinal = counts.get(kind, 0)
+            counts[kind] = ordinal + 1
+            keys.append((kind[0], kind[1], ordinal))
+        out.append(keys)
+    return out
 
 
 def split_page(image_path: Path, plan: dict, destination: Path) -> list[dict]:
@@ -104,9 +137,14 @@ def split_page(image_path: Path, plan: dict, destination: Path) -> list[dict]:
         y1 = int(min(height, lower * scale))
         target = destination / f'page-{plan["page"]:03d}-system-{number:02d}.png'
         source.crop((0, y0, width, y1)).save(target)
+        # Printed staff centres in crop pixels and each instrument's staves as
+        # positions within this system, for regrouping homr's parts.
+        local = {index: position for position, index in enumerate(group)}
         crops.append({'path': target, 'page': plan['page'], 'system': number,
                       'y0': y0, 'y1': y1, 'width': width, 'height': y1 - y0,
                       'staves': staves,
+                      'centres': [(staff['top'] + staff['bottom']) / 2 * scale - y0 for staff in staves],
+                      'localSpans': [[local[index] for index in span] for span in plan['spans'][number - 1]],
                       'names': [plan['names'][index] for index in group],
                       'instruments': plan['instruments'][number - 1],
                       'spans': plan['spans'][number - 1],

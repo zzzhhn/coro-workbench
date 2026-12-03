@@ -761,6 +761,23 @@ def staff_own_labels(document, page_number: int, staves) -> list[bool]:
     return [any(abs(y - staff.center) <= 1.0 * space for y, _ in labels) for staff in staves]
 
 
+def brace_openers(document, page_number: int, staves) -> set[int]:
+    """Staff indices where a printed brace begins.
+
+    A staff that opens a brace belongs to a multi-staff instrument even when
+    its other staff is hidden because it is empty; that tells two instruments
+    printed under the same label apart (a lead synth and a pad synth).
+    """
+    if not staves:
+        return set()
+    space = staves[0].space
+    left_edge = min(staff.left for staff in staves)
+    return {index for index, staff in enumerate(staves)
+            for top, bottom, left in _brace_spans(document, page_number)
+            if 60 <= bottom - top <= 2400 and left <= left_edge + 30 * space
+            and abs(top - staff.top) <= .5 * space}
+
+
 def brace_pairs(document, page_number: int, staves, own_labels=None) -> list[tuple[int, int]]:
     """Staff index pairs joined by a printed brace (one keyboard instrument).
 

@@ -690,7 +690,7 @@ def _recognize_systems(directory: Path, inputs: list[Path], page_xml: list[Path]
         work.mkdir(exist_ok=True)
         crops_dir = work / 'crops'
         crops_dir.mkdir(exist_ok=True)
-        merged_paths, evidence, counts = [], [], []
+        merged_paths, evidence, counts, regrouped_systems = [], [], [], []
         # Every page must carry the full instrument list, or the page join
         # pairs different parts and the whole score after it shifts.
         all_names = []
@@ -710,7 +710,16 @@ def _recognize_systems(directory: Path, inputs: list[Path], page_xml: list[Path]
                 xml_path = crop['path'].with_suffix('.musicxml')
                 if code != 0 or not xml_path.is_file():
                     return None
-                runs.append((xml_path.read_text(encoding='utf-8'), 0))
+                recognized = xml_path.read_text(encoding='utf-8')
+                # homr picks its own grand staves; regroup its staves into the
+                # printed instruments so names land on the right staff. The
+                # raw crop result stays beside the regrouped copy.
+                from .omr_system_merge import regroup_staves
+                recognized, regrouped = regroup_staves(recognized, crop['localSpans'], crop['centres'])
+                if regrouped:
+                    xml_path.with_suffix('.regrouped.musicxml').write_text(recognized, encoding='utf-8')
+                    regrouped_systems.append(f"{page['page']}.{crop['system']}")
+                runs.append((recognized, 0))
                 # homr writes one part per staff, or one part carrying both
                 # staves of a grand staff. Several parts can share a printed
                 # name on one page (three synths), so key by instrument + slot,
@@ -735,8 +744,9 @@ def _recognize_systems(directory: Path, inputs: list[Path], page_xml: list[Path]
                              'systemMeasures': [len(__import__('xml.etree.ElementTree', fromlist=['ElementTree']).fromstring(xml).findall('part/measure')[0])
                                                 if __import__('xml.etree.ElementTree', fromlist=['ElementTree']).fromstring(xml).findall('part/measure') else 0
                                                 for xml, _ in runs]})
-        atomic_json(directory / 'system-recognition.json', {'pages': evidence})
-        return merged_paths, {'pages': len(evidence), 'systems': sum(item['systems'] for item in evidence), 'partsPerPage': counts}
+        atomic_json(directory / 'system-recognition.json', {'pages': evidence, 'regroupedSystems': regrouped_systems})
+        return merged_paths, {'pages': len(evidence), 'systems': sum(item['systems'] for item in evidence),
+                              'partsPerPage': counts, 'regroupedSystems': len(regrouped_systems)}
     except Exception:
         logging.exception('System-by-system recognition failed; keeping the page result')
         return None

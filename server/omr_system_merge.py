@@ -33,8 +33,9 @@ POSITION = re.compile(r'imgpos:\s*(-?[\d.]+),\s*(-?[\d.]+)')
 
 
 def display_name(key: str) -> str:
-    """`Flute#7` -> `Flute`: the staff slot is only a merge key."""
-    return key.split('#')[0]
+    """`Synth#1` -> `Synth 2`: the second instrument printed under one label."""
+    base, _, ordinal = key.partition('#')
+    return f'{base} {int(ordinal) + 1}' if ordinal.isdigit() and int(ordinal) else base
 
 
 def normalize_name(name: str) -> str:
@@ -316,3 +317,232 @@ def demote_single_staff_instruments(xml: str, names: list[str]) -> tuple[str, li
                 attributes.remove(staves)
         changed.append(name)
     return ET.tostring(root, encoding='unicode'), changed
+
+
+IMGPOS_Y = re.compile(r'imgpos:\s*-?[\d.]+,\s*(-?[\d.]+)')
+
+
+def _timeline(part: ET.Element) -> tuple[list[dict], set[int]]:
+    """Every note group, direction and attribute of one part, timed in quarters.
+
+    Times are absolute within the measure, so a staff can be lifted out of a
+    two-staff part (or two single-staff parts joined) without replaying the
+    backup/forward arithmetic of the source.
+    """
+    divisions, seen, measures = 1, set(), []
+    for measure in part.findall('measure'):
+        cursor = Fraction(0)
+        entry = {'number': measure.get('number'), 'time': None, 'keys': {}, 'clefs': {},
+                 'notes': [], 'directions': [], 'barlines': []}
+        group = None
+        for element in measure:
+            if not isinstance(element.tag, str):
+                continue
+            if element.tag == 'attributes':
+                value = element.findtext('divisions')
+                if value:
+                    divisions = int(value)
+                    seen.add(divisions)
+                if element.find('time') is not None:
+                    entry['time'] = element.find('time')
+                for key in element.findall('key'):
+                    entry['keys'][key.get('number')] = key
+                for clef in element.findall('clef'):
+                    entry['clefs'][clef.get('number', '1')] = clef
+            elif element.tag == 'note':
+                length = Fraction(int(element.findtext('duration') or 0), divisions)
+                if element.find('chord') is not None and group is not None:
+                    group['elements'].append(element)
+                    continue
+                if element.find('chord') is not None:
+                    element = deepcopy(element)
+                    element.remove(element.find('chord'))
+                group = {'staff': element.findtext('staff') or '1', 'voice': element.findtext('voice') or '1',
+                         'at': cursor, 'length': length, 'elements': [element]}
+                entry['notes'].append(group)
+                cursor += length
+            elif element.tag in ('backup', 'forward'):
+                step = Fraction(int(element.findtext('duration') or 0), divisions)
+                cursor += -step if element.tag == 'backup' else step
+                group = None
+            elif element.tag == 'direction':
+                entry['directions'].append((element.findtext('staff') or '1', cursor, element))
+            elif element.tag == 'barline':
+                entry['barlines'].append(element)
+        seen.add(divisions)
+        measures.append(entry)
+    return measures, seen
+
+
+def _streams(root: ET.Element) -> list[tuple[int, str]]:
+    """(part index, staff number) for every physical staff, top to bottom."""
+    out = []
+    for index, part in enumerate(root.findall('part')):
+        count = max([int(text) for text in (node.text for node in part.iter('staves')) if text and text.isdigit()] or [1])
+        out.extend((index, str(number)) for number in range(1, count + 1))
+    return out
+
+
+def _stream_y(part: ET.Element, staff: str) -> float | None:
+    ys = []
+    for note in part.iter('note'):
+        if (note.findtext('staff') or '1') != staff:
+            continue
+        for child in note:
+            if not isinstance(child.tag, str):
+                match = IMGPOS_Y.search(child.text or '')
+                if match:
+                    ys.append(float(match.group(1)))
+    ys.sort()
+    return ys[len(ys) // 2] if ys else None
+
+
+def _set(element: ET.Element, tag: str, text: str, before: tuple[str, ...] = ()) -> None:
+    node = element.find(tag)
+    if node is None:
+        node = ET.Element(tag)
+        position = next((index for index, child in enumerate(element)
+                         if isinstance(child.tag, str) and child.tag in before), len(element))
+        element.insert(position, node)
+    node.text = text
+
+
+NOTE_AFTER_VOICE = ('type', 'dot', 'accidental', 'time-modification', 'stem', 'notehead',
+                    'notehead-text', 'staff', 'beam', 'notations', 'lyric', 'play', 'listen')
+NOTE_AFTER_STAFF = ('beam', 'notations', 'lyric', 'play', 'listen')
+
+
+def _build_part(part_id: str, sources: list[tuple[list[dict], str]], divisions: int) -> ET.Element:
+    """One printed instrument from one or two lifted staves."""
+    out = ET.Element('part', id=part_id)
+    two = len(sources) == 2
+    count = max(len(timeline) for timeline, _ in sources)
+
+    def ticks(value: Fraction) -> str:
+        return str(int(value * divisions))
+
+    for index in range(count):
+        entries = [(timeline[index] if index < len(timeline) else None, staff) for timeline, staff in sources]
+        first = next((entry for entry, _ in entries if entry), None)
+        measure = ET.SubElement(out, 'measure', number=(first or {}).get('number') or str(index + 1))
+        attributes = ET.Element('attributes')
+        if index == 0:
+            ET.SubElement(attributes, 'divisions').text = str(divisions)
+        keys = []
+        for target, (entry, staff) in enumerate(entries, 1):
+            if entry:
+                key = entry['keys'].get(staff, entry['keys'].get(None))
+                if key is not None:
+                    keys.append((target, key))
+        if keys:
+            fifths = {key.findtext('fifths') for _, key in keys}
+            if len(fifths) == 1:
+                node = deepcopy(keys[0][1])
+                node.attrib.pop('number', None)
+                attributes.append(node)
+            else:
+                for target, key in keys:
+                    node = deepcopy(key)
+                    node.set('number', str(target))
+                    attributes.append(node)
+        time = next((entry['time'] for entry, _ in entries if entry and entry['time'] is not None), None)
+        if time is not None:
+            attributes.append(deepcopy(time))
+        if index == 0 and two:
+            ET.SubElement(attributes, 'staves').text = '2'
+        for target, (entry, staff) in enumerate(entries, 1):
+            clef = entry['clefs'].get(staff) if entry else None
+            if clef is not None:
+                node = deepcopy(clef)
+                node.set('number', str(target))
+                attributes.append(node)
+        if len(attributes):
+            measure.append(attributes)
+        for target, (entry, staff) in enumerate(entries, 1):
+            if not entry:
+                continue
+            for source_staff, at, direction in entry['directions']:
+                if source_staff != staff:
+                    continue
+                node = deepcopy(direction)
+                _set(node, 'staff', str(target), before=('sound', 'listening'))
+                if at > 0:
+                    ET.SubElement(ET.SubElement(measure, 'forward'), 'duration').text = ticks(at)
+                measure.append(node)
+                if at > 0:
+                    ET.SubElement(ET.SubElement(measure, 'backup'), 'duration').text = ticks(at)
+            groups = [group for group in entry['notes'] if group['staff'] == staff]
+            voices = list(dict.fromkeys(group['voice'] for group in groups))
+            for slot, voice in enumerate(voices):
+                voice_id = str(slot + 1 + (4 if target == 2 else 0))
+                cursor = Fraction(0)
+                for group in sorted((g for g in groups if g['voice'] == voice), key=lambda g: g['at']):
+                    if group['at'] > cursor:
+                        ET.SubElement(ET.SubElement(measure, 'forward'), 'duration').text = ticks(group['at'] - cursor)
+                    elif group['at'] < cursor:
+                        ET.SubElement(ET.SubElement(measure, 'backup'), 'duration').text = ticks(cursor - group['at'])
+                    for element in group['elements']:
+                        node = deepcopy(element)
+                        duration = node.find('duration')
+                        if duration is not None:
+                            duration.text = ticks(group['length'])
+                        _set(node, 'voice', voice_id, before=NOTE_AFTER_VOICE)
+                        _set(node, 'staff', str(target), before=NOTE_AFTER_STAFF)
+                        measure.append(node)
+                    cursor = group['at'] + group['length']
+                if cursor > 0:
+                    ET.SubElement(ET.SubElement(measure, 'backup'), 'duration').text = ticks(cursor)
+        if first:
+            for barline in first['barlines']:
+                measure.append(deepcopy(barline))
+    return out
+
+
+def regroup_staves(xml: str, spans: list[list[int]], centres: list[float]) -> tuple[str, bool]:
+    """Regroup a system's recognized staves into the printed instruments.
+
+    homr decides which staves form a grand staff on its own. On "Out of Time"
+    it pairs two synths, or a synth with the piano's right hand, while the
+    printed braces pair the piano's two staves. Assigning printed names to
+    parts by position then shifts every instrument below by one. Lift each
+    physical staff out of homr's parts and rebuild one part per printed
+    instrument (`spans`, staff indices of the system). `centres` are printed
+    staff centres in the crop's pixel space; every lifted staff must sit
+    nearest its printed staff, or the result is left unchanged.
+    """
+    root = parse_keep_comments(xml)
+    parts = root.findall('part')
+    streams = _streams(root)
+    shape = [max([int(t) for t in (n.text for n in part.iter('staves')) if t and t.isdigit()] or [1]) for part in parts]
+    if shape == [len(span) for span in spans]:
+        return xml, False
+    if len(streams) != len(centres) or sorted(i for span in spans for i in span) != list(range(len(centres))):
+        return xml, False
+    for position, (part_index, staff) in enumerate(streams):
+        y = _stream_y(parts[part_index], staff)
+        # A chord hanging on ledger lines pulls the median away from its own
+        # staff centre, so require only that it lies between the neighbours.
+        low = centres[position - 1] if position else float('-inf')
+        high = centres[position + 1] if position + 1 < len(centres) else float('inf')
+        if y is not None and not low < y < high:
+            return xml, False
+    timelines, divisions = [], {1}
+    for part in parts:
+        timeline, seen = _timeline(part)
+        timelines.append(timeline)
+        divisions |= seen
+    target = 1
+    for value in divisions:
+        target = target * value // __import__('math').gcd(target, value)
+    score = ET.Element(root.tag, root.attrib)
+    for child in root:
+        if isinstance(child.tag, str) and child.tag not in ('part-list', 'part'):
+            score.append(deepcopy(child))
+    part_list = ET.SubElement(score, 'part-list')
+    for number, span in enumerate(spans, 1):
+        header = ET.SubElement(part_list, 'score-part', id=f'P{number}')
+        ET.SubElement(header, 'part-name').text = 'Piano' if len(span) == 2 else 'Voice'
+    for number, span in enumerate(spans, 1):
+        sources = [(timelines[streams[i][0]], streams[i][1]) for i in span]
+        score.append(_build_part(f'P{number}', sources, target))
+    return ET.tostring(score, encoding='unicode'), True

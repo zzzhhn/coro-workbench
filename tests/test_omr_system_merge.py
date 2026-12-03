@@ -153,3 +153,51 @@ def test_a_chain_of_overlapping_braces_pairs_only_the_unlabelled_grand_staff(mon
     assert brace_pairs(None, 17, staves, [True, True, False, False]) == [(2, 3)]
     # Without the labels, fit alone also joins the two synths into one keyboard.
     assert brace_pairs(None, 17, staves) == [(0, 1), (2, 3)]
+
+
+def test_homr_grand_staves_are_regrouped_into_the_printed_instruments():
+    """homr paired synth+synth and synth+piano RH; the brace pairs piano RH+LH."""
+    from xml.etree import ElementTree as ET
+
+    from server.omr_system_merge import regroup_staves
+
+    def staff_note(step, staff, y, voice):
+        return (f'<note><pitch><step>{step}</step><octave>4</octave></pitch><duration>4</duration>'
+                f'<type>whole</type><voice>{voice}</voice><staff>{staff}</staff><!-- imgpos: 50, {y} --></note>')
+
+    head = '<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>'
+    grand = ('<attributes><divisions>1</divisions><staves>2</staves><time><beats>4</beats><beat-type>4</beat-type></time></attributes>'
+             '<attributes><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>G</sign><line>2</line></clef></attributes>')
+    xml = ('<score-partwise version="4.0"><part-list>'
+           '<score-part id="P1"><part-name>Voice</part-name></score-part>'
+           '<score-part id="P2"><part-name>Piano</part-name></score-part>'
+           '<score-part id="P3"><part-name>Piano</part-name></score-part></part-list>'
+           f'<part id="P1"><measure number="1">{head}{staff_note("C", 1, 100, 1)}</measure></part>'
+           f'<part id="P2"><measure number="1">{grand}{staff_note("D", 1, 200, 1)}<backup><duration>4</duration></backup>{staff_note("E", 2, 300, 5)}</measure></part>'
+           f'<part id="P3"><measure number="1">{grand}{staff_note("F", 1, 400, 1)}<backup><duration>4</duration></backup>{staff_note("G", 2, 500, 5)}</measure></part>'
+           '</score-partwise>')
+    out, changed = regroup_staves(xml, [[0], [1], [2], [3, 4]], [100, 200, 300, 400, 500])
+    assert changed
+    root = ET.fromstring(out)
+    parts = root.findall('part')
+    assert [[n.findtext('pitch/step') for n in p.iter('note')] for p in parts] == [['C'], ['D'], ['E'], ['F', 'G']]
+    assert [p.findtext('measure/attributes/staves') for p in parts] == [None, None, None, '2']
+    assert [n.findtext('staff') for n in parts[3].iter('note')] == ['1', '2']
+    assert [n.findtext('staff') for n in parts[2].iter('note')] == ['1']
+    # A lifted staff that does not sit on its printed staff leaves homr's result alone.
+    unchanged, moved = regroup_staves(xml, [[0], [1], [2], [3, 4]], [100, 200, 300, 600, 700])
+    assert not moved and unchanged == xml
+
+
+def test_repeated_printed_labels_are_separate_instruments():
+    from server.omr_systems import _instrument_keys, _name_instruments
+
+    plan = [{'keys': _instrument_keys([['Voice', 'Synth', 'Synth', 'Synth', 'Electric Piano']],
+                                      [[False, False, True, True, True]])},
+            {'keys': _instrument_keys([['Synth', 'Electric Piano']], [[True, True]])},
+            {'keys': _instrument_keys([['Voice', 'Synth', 'Synth']], [[False, False, False]])}]
+    _name_instruments(plan)
+    assert plan[0]['keys'] == [['Voice', 'Synth 1', 'Synth 2', 'Synth 3', 'Electric Piano']]
+    # A system showing only the braced synth joins the first braced synth.
+    assert plan[1]['keys'] == [['Synth 2', 'Electric Piano']]
+    assert plan[2]['keys'] == [['Voice', 'Synth 1', 'Synth 4']]
