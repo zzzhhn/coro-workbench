@@ -484,6 +484,11 @@ def _homr_attempt(directory: Path, pages: list[Path], status: OmrStatus, text_so
     page_xml = [work / (page.stem + ".musicxml") for page in inputs]
     missing = [index + 1 for index, path in enumerate(page_xml) if not path.is_file()]
     stats = {"engineExit": code, "pagesMissing": missing}
+    system_stats = None
+    if not missing:
+        systems = _recognize_systems(directory, inputs, page_xml, text_source, source, local_home, status)
+        if systems:
+            page_xml, system_stats = systems
     if missing:
         return None, [], stats
     notices = []
@@ -492,6 +497,8 @@ def _homr_attempt(directory: Path, pages: list[Path], status: OmrStatus, text_so
         root = ET.fromstring(path.read_bytes())
         counts.append(len(root.findall("part")))
     stats["partsPerPage"] = counts
+    if system_stats:
+        stats["systems"] = system_stats
     if len(set(counts)) > 1:
         # homr's page merge pairs parts by order; different counts would drop or
         # misplace music, so name the pages instead of merging silently.
@@ -584,6 +591,82 @@ def _homr_attempt(directory: Path, pages: list[Path], status: OmrStatus, text_so
     status.update(86, "merging", "按页顺序连接各页小节与声部。", pages=count)
     _run_logged([str(source / ".venv" / "bin" / "python"), "-c", HOMR_MERGE, str(merged), *map(str, page_xml)], source, _homr_env(local_home), log_path, time.monotonic() + 120, status)
     return (merged if merged.is_file() else None), notices, stats
+
+
+def _recognize_systems(directory: Path, inputs: list[Path], page_xml: list[Path],
+                       text_source: Path | None, homr_source: Path, local_home: Path,
+                       status: OmrStatus):
+    """Re-recognize engraved pages one system at a time.
+
+    A page whose systems hold different instrumentations (a conductor's score)
+    makes homr's per-page grouping collapse into one part with far too many
+    bars. Cropping each system from the engraved PDF and recognizing it alone
+    keeps the grouping; the runs are then joined by printed instrument name.
+    """
+    if text_source is None or text_source.suffix.lower() != '.pdf':
+        return None
+    try:
+        import pypdfium2
+
+        from .omr_system_merge import merge_systems
+        from .omr_systems import split_page, system_plan
+    except ImportError:
+        return None
+    document = None
+    try:
+        document = pypdfium2.PdfDocument(text_source)
+        numbers = list(range(1, len(inputs) + 1))
+        plan = system_plan(document, numbers)
+        if not plan or sum(len(page['groups']) for page in plan) <= len(plan):
+            return None
+        work = directory / 'recognized-homr' / 'systems'
+        work.mkdir(exist_ok=True)
+        crops_dir = work / 'crops'
+        crops_dir.mkdir(exist_ok=True)
+        merged_paths, evidence, counts = [], [], []
+        for page, image in zip(plan, inputs):
+            status.check_cancelled()
+            crops = split_page(image, page, crops_dir)
+            runs, names, meters, offsets = [], [], {}, []
+            for crop in crops:
+                command = [str(homr_source / '.venv' / 'bin' / 'homr'), '--no-title', str(crop['path'])]
+                log = work / (crop['path'].stem + '.log')
+                code = _run_logged(command, homr_source, _homr_env(directory / 'runtime-home'),
+                                   log, time.monotonic() + 180, status)
+                xml_path = crop['path'].with_suffix('.musicxml')
+                if code != 0 or not xml_path.is_file():
+                    return None
+                runs.append((xml_path.read_text(encoding='utf-8'), 0))
+                # homr emits one part per staff; expand the per-instrument
+                # list to one name per part, repeating the piano's name.
+                expanded = []
+                for name, spans in zip(crop['instruments'], crop['spans']):
+                    expanded.extend([name] * len(spans))
+                names.append(expanded)
+                meters[len(runs) - 1] = (page['staves'][0]['beats'], page['staves'][0]['beat_type'])
+                # Crop -> page: homr positions are in the rendered crop, which
+                # occupies the full page width and starts at crop y0.
+                offsets.append((0.0, float(crop['y0'])))
+            if not runs:
+                return None
+            merged = merge_systems(runs, meters, page['page'] - 1, offsets, names=names)
+            target = work / f'page-{page["page"]:03d}.systems.musicxml'
+            target.write_text(merged, encoding='utf-8')
+            merged_paths.append(target)
+            counts.append(len(__import__('xml.etree.ElementTree', fromlist=['ElementTree'])
+                                .fromstring(merged).findall('part')))
+            evidence.append({'page': page['page'], 'systems': len(runs), 'instruments': names,
+                             'systemMeasures': [len(__import__('xml.etree.ElementTree', fromlist=['ElementTree']).fromstring(xml).findall('part/measure')[0])
+                                                if __import__('xml.etree.ElementTree', fromlist=['ElementTree']).fromstring(xml).findall('part/measure') else 0
+                                                for xml, _ in runs]})
+        atomic_json(directory / 'system-recognition.json', {'pages': evidence})
+        return merged_paths, {'pages': len(evidence), 'systems': sum(item['systems'] for item in evidence), 'partsPerPage': counts}
+    except Exception:
+        logging.exception('System-by-system recognition failed; keeping the page result')
+        return None
+    finally:
+        if document is not None:
+            document.close()
 
 
 def _homr_review(directory: Path, inputs: list[Path], page_xml: list[Path], parts_per_page: list[int], text_evidence: list[dict]) -> dict:

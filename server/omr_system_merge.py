@@ -1,0 +1,215 @@
+"""Join per-system OMR results into one page.
+
+homr decides staff grouping per page. On a conductor's score whose systems
+carry different instrumentations (page 1 of "Out of Time": 2 staves, then 5,
+then 7) it falls back to one part with 315 measures for the whole piece.
+Recognizing each system separately keeps the grouping right; this module
+merges those runs by printed instrument name, filling the systems where an
+instrument rests, and moves note positions from crop space to page space.
+"""
+from __future__ import annotations
+
+import re
+from copy import deepcopy
+from fractions import Fraction
+from xml.etree import ElementTree as ET
+
+from .omr_text import parse_keep_comments
+
+# Printed abbreviations of one instrument. Musescore prints a short name on
+# later systems; both spellings must land in the same part.
+ALIASES = {
+    'fl': 'Flute', 'flute': 'Flute',
+    'vo': 'Voice', 'voice': 'Voice',
+    'sh': 'Synth', 'syn': 'Synth', 'snth': 'Synth', 'synth': 'Synth',
+    'els': 'Electric Piano', 'ep': 'Electric Piano', 'elp': 'Electric Piano',
+    'elguit': 'Electric Guitar', 'guit': 'Electric Guitar',
+    'elb': 'Electric Bass', 'eb': 'Electric Bass', 'bass': 'Electric Bass',
+    'dset': 'Drumset', 'drums': 'Drumset', 'drumset': 'Drumset',
+    'vn': 'Violin', 'violin': 'Violin', 'vla': 'Viola', 'viola': 'Viola',
+    'vc': 'Cello', 'cello': 'Cello',
+}
+POSITION = re.compile(r'imgpos:\s*(-?[\d.]+),\s*(-?[\d.]+)')
+
+
+def normalize_name(name: str) -> str:
+    key = re.sub(r'[^A-Za-z]', '', name or '').casefold()
+    if key in ALIASES:
+        return ALIASES[key]
+    if key.startswith(('el', 'electric')):
+        return (name or '').strip()
+    return (name or '').strip()
+
+
+def _named(root: ET.Element) -> list[tuple[str, ET.Element, list[ET.Element]]]:
+    """(printed name, score-part, measures) for each part of one system run."""
+    headers = {node.get('id'): node for node in root.findall('part-list/score-part')}
+    out = []
+    for part in root.findall('part'):
+        header = headers.get(part.get('id'))
+        name = header.findtext('part-name') if header is not None else ''
+        out.append((normalize_name(name or ''), part, part.findall('measure')))
+    return out
+
+
+def _fold_grand_staves(named):
+    """Two adjacent single-staff parts with one printed name are one instrument.
+
+    A piano is printed as one bracketed pair of staves; homr may return it as
+    two parts. The editor, the arranger and the singer all expect one part with
+    two staves, so fold the second into the first and number its notes staff 2.
+    """
+    out, index = [], 0
+    while index < len(named):
+        name, part, measures = named[index]
+        if index + 1 < len(named) and name and named[index + 1][0] == name:
+            other_name, other, other_measures = named[index + 1]
+            single = all(int(note.findtext("staff") or 1) == 1
+                         for measure in measures for note in measure.iter("note"))
+            other_single = all(int(note.findtext("staff") or 1) == 1
+                               for measure in other_measures for note in measure.iter("note"))
+            if single and other_single:
+                folded = deepcopy(part)
+                folded_measures = folded.findall("measure")
+                for measure, extra in zip(folded_measures, other_measures):
+                    for note in extra.iter("note"):
+                        tag = note.find("staff")
+                        if tag is None:
+                            tag = ET.SubElement(note, "staff")
+                        tag.text = "2"
+                    for child in list(extra):
+                        if child.tag == "attributes":
+                            for element in list(child):
+                                if element.tag in ("staff-details", "divisions", "time", "key", "clef"):
+                                    continue
+                                child.remove(element)
+                        measure.append(deepcopy(child))
+                for measure in folded_measures:
+                    attributes = measure.find("attributes")
+                    if attributes is None:
+                        attributes = ET.Element("attributes")
+                        measure.insert(0, attributes)
+                    staves = attributes.find("staves")
+                    if staves is None:
+                        staves = ET.SubElement(attributes, "staves")
+                    staves.text = "2"
+                    if attributes.find("clef[@number='2']") is None:
+                        clef = ET.SubElement(attributes, "clef", number="2")
+                        ET.SubElement(clef, "sign").text = "F"
+                        ET.SubElement(clef, "line").text = "4"
+                out.append((name, folded, folded_measures))
+                index += 2
+                continue
+        out.append((name, part, measures))
+        index += 1
+    return out
+
+
+def _meter_of(measures, fallback=(4, 4)):
+    for measure in measures:
+        beats = measure.findtext('attributes/time/beats')
+        unit = measure.findtext('attributes/time/beat-type')
+        if beats and unit:
+            return int(beats), int(unit)
+    return fallback
+
+
+def _rest_measure(number: int, meter, divisions: int) -> ET.Element:
+    measure = ET.Element('measure', number=str(number))
+    attributes = ET.SubElement(measure, 'attributes')
+    ET.SubElement(attributes, 'divisions').text = str(divisions)
+    time = ET.SubElement(attributes, 'time')
+    ET.SubElement(time, 'beats').text = str(meter[0])
+    ET.SubElement(time, 'beat-type').text = str(meter[1])
+    note = ET.SubElement(measure, 'note')
+    ET.SubElement(note, 'rest')
+    ET.SubElement(note, 'duration').text = str(Fraction(meter[0] * divisions * 4, meter[1]))
+    ET.SubElement(note, 'voice').text = '1'
+    return measure
+
+
+def merge_systems(runs, meters, page: int, page_offsets, divisions: int = 4, names=None) -> str:
+    """Merge system runs into one score-partwise string.
+
+    `runs` is [(musicxml, measure_number_offset)]; `meters` maps a run index to
+    its (beats, beat-type); `page_offsets` maps a run index to its (dx, dy) in
+    page points, so `imgpos` comments stay usable by the review layer.
+
+    `names` optionally gives, per run, the printed instrument for each part in
+    document order. homr labels parts generically ("Voice", "Piano"), which
+    cannot identify an instrument; the printed label, one per staff, can.
+    """
+    if names:
+        # A brace pair's name is printed only on the system where the
+        # instrument enters; later systems leave it blank. Every blank takes the
+        # name at the same position in the nearest labelled system of equal size.
+        for index, line in enumerate(names):
+            if not line or all(line):
+                continue
+            same = [(abs(other - index), names[other]) for other in range(len(names))
+                    if len(names[other]) == len(line) and all(names[other])]
+            if not same:
+                continue
+            template = min(same, key=lambda pair: pair[0])[1]
+            for position in range(len(line)):
+                if not line[position]:
+                    line[position] = template[position]
+    headers: dict[str, ET.Element] = {}
+    order: list[str] = []
+    bodies: dict[str, list[ET.Element]] = {}
+    number = 0
+    for index, (xml, _offset) in enumerate(runs):
+        root = parse_keep_comments(xml)
+        dx, dy = page_offsets[index]
+        named = _named(root)
+        printed = (names or [None] * len(runs))[index] if index < len(names or []) else None
+        if printed:
+            named = [((printed[position] if printed[position] else name) if position < len(printed) else name, part, measures)
+                     for position, (name, part, measures) in enumerate(named)]
+        meter = meters.get(index, (4, 4))
+        system_measures = max((len(measures) for _, _, measures in named), default=0)
+        present = {}
+        named = _fold_grand_staves(named)
+        for name, part, measures in named:
+            if not name:
+                name = 'Part'
+            if name not in headers:
+                headers[name] = ET.Element('score-part', id='P%d' % (len(order) + 1))
+                ET.SubElement(headers[name], 'part-name').text = name
+                ET.SubElement(headers[name], 'part-instrument')
+                order.append(name)
+                bodies[name] = []
+            present[name] = measures
+        # Every part known so far occupies these bars, resting when absent.
+        for name in order:
+            measures = present.get(name)
+            if measures is None:
+                bodies[name].extend(_rest_measure(number + offset + 1, meter, divisions)
+                                    for offset in range(system_measures))
+                continue
+            kept = deepcopy(measures[:system_measures])
+            for measure in kept:
+                for note in measure.iter('note'):
+                    # homr writes positions as comments inside <note>.
+                    for child in list(note):
+                        if not isinstance(child.tag, str):
+                            match = POSITION.search(child.text or '')
+                            if not match:
+                                continue
+                            x = float(match.group(1)) + dx
+                            y = float(match.group(2)) + dy
+                            child.text = POSITION.sub(f'imgpos: {x:g}, {y:g}', child.text, count=1)
+            for offset in range(len(kept), system_measures):
+                kept.append(_rest_measure(number + offset + 1, meter, divisions))
+            for measure_index, measure in enumerate(kept):
+                measure.set('number', str(number + measure_index + 1))
+            bodies[name].extend(kept)
+        number += system_measures
+    root = ET.Element('score-partwise', version='4.0')
+    part_list = ET.SubElement(root, 'part-list')
+    for name in order:
+        part_list.append(headers[name])
+    for name in order:
+        part = ET.SubElement(root, 'part', id=headers[name].get('id'))
+        part.extend(bodies[name])
+    return ET.tostring(root, encoding='unicode')
