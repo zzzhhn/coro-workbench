@@ -537,12 +537,18 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
     revision: 1,
     report: { warnings: [], changes: [], ranges: [] },
   };
-  if (options.sopranoEnsemble === 'choir') project.parts[1].notes = ensembleSoprano(project).parts[1].notes;
+  // A harmony vowel can cover the section unless it clashes, instead of only
+  // answering between solo syllables: answering alone left the soprano silent
+  // 29% of the sung bars and four-part sonority in under half of the chords.
+  // This is opt-in; the answer-only texture stays the default for other songs.
+  const choirSoprano = options.sopranoEnsemble === 'choir';
+  if (choirSoprano) project.parts[1].notes = ensembleSoprano(project).parts[1].notes;
   const report = inspectArrangement(project);
   if (!sourceBass.length) report.warnings.push('没有可用的独立低音轨，Bass 由可用和弦的根音或转位低音支撑。');
   if (!writtenChords.length) report.warnings.push('源谱没有可用的和弦标记，伴唱使用推断和弦，请对照原曲。');
   report.changes = [
     `Solo 保留已选主旋律的 ${leadNotes.length} 个发声音符、起拍和时值。`,
+    ...(choirSoprano ? ['女高在和声不冲撞主唱时补满铺底，答句仍保留在主唱换气处。'] : []),
     sourceBass.length ? (levels ? 'Bass 依乐句保留源轨支点，在收束处留出空间。' : 'Bass 保留独立源轨的起音与音级，移入可唱音区。') : 'Bass 按和弦到点支撑。',
     '上三部沿和声变化连接共同音，空拍和乐句换气分开处理。',
   ];
