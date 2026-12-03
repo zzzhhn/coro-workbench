@@ -487,8 +487,11 @@ def _homr_attempt(directory: Path, pages: list[Path], status: OmrStatus, text_so
     system_stats = None
     if not missing:
         systems = _recognize_systems(directory, inputs, page_xml, text_source, source, local_home, status)
-        if systems:
-            page_xml, system_stats = systems
+        # Use the per-system result only when it keeps the printed bar count.
+        # A crop that loses ledger lines yields the wrong number of bars, and
+        # that is a structural failure no pitch score can offset.
+        if systems and _better_systems(directory, inputs, systems[0], page_xml, source, local_home):
+            page_xml, system_stats = systems[0], systems[1]
     if missing:
         return None, [], stats
     notices = []
@@ -589,8 +592,56 @@ def _homr_attempt(directory: Path, pages: list[Path], status: OmrStatus, text_so
         return page_xml[0], notices, stats
     merged = work / "merged.musicxml"
     status.update(86, "merging", "按页顺序连接各页小节与声部。", pages=count)
-    _run_logged([str(source / ".venv" / "bin" / "python"), "-c", HOMR_MERGE, str(merged), *map(str, page_xml)], source, _homr_env(local_home), log_path, time.monotonic() + 120, status)
+    if system_stats:
+        # homr's joiner pairs parts by id, and the per-system merge gives each
+        # page its own id order (page 1 may write P1=Piano, page 2 P1=Flute).
+        # Joining by printed part name keeps every instrument's bars with it.
+        from .omr_system_merge import concatenate_by_name
+        concatenate_by_name(page_xml, merged)
+    else:
+        _run_logged([str(source / ".venv" / "bin" / "python"), "-c", HOMR_MERGE, str(merged), *map(str, page_xml)], source, _homr_env(local_home), log_path, time.monotonic() + 120, status)
     return (merged if merged.is_file() else None), notices, stats
+
+
+def _bars_of(paths: list[Path]) -> list[int]:
+    return [max((len(part.findall('measure')) for part in ET.fromstring(path.read_bytes()).findall('part')), default=0)
+            for path in paths]
+
+
+def _better_systems(directory: Path, inputs: list[Path], after: list[Path],
+                    before: list[Path], source: Path, local_home: Path) -> bool:
+    """Take the per-system pages only where the page result collapsed.
+
+    homr grouped a page correctly when it wrote one part per printed staff. On
+    a page whose system holds a different instrumentation it folds everything
+    into one part and invents hundreds of bars; those pages must be re-read
+    system by system, and the crops also keep the printed bar count.
+    """
+    if _bars_of(before) != _bars_of(after):
+        return False
+    expected = _system_part_counts(directory, inputs, source, local_home)
+    if expected is None:
+        return False
+    actual = [len(ET.fromstring(path.read_bytes()).findall('part')) for path in before]
+    return any(want and got < want for want, got in zip(expected, actual))
+
+
+def _system_part_counts(directory: Path, inputs: list[Path], source: Path, local_home: Path) -> list[int] | None:
+    """Printed staff count for each page, read from its engraved PDF."""
+    from .omr_systems import system_plan
+
+    document = None
+    try:
+        import pypdfium2
+
+        document = pypdfium2.PdfDocument(directory / 'source.pdf')
+        plan = system_plan(document, list(range(1, len(inputs) + 1)))
+        return [len(page['staves']) for page in plan] if plan else None
+    except Exception:
+        return None
+    finally:
+        if document is not None:
+            document.close()
 
 
 def _recognize_systems(directory: Path, inputs: list[Path], page_xml: list[Path],
@@ -645,12 +696,13 @@ def _recognize_systems(directory: Path, inputs: list[Path], page_xml: list[Path]
                 if code != 0 or not xml_path.is_file():
                     return None
                 runs.append((xml_path.read_text(encoding='utf-8'), 0))
-                # homr emits one part per staff pair for a grand staff, so map
-                # names by the part count it actually wrote, not by staff count.
+                # homr writes one part per staff, or one part carrying both
+                # staves of a grand staff. Several parts can share a printed
+                # name on one page (three synths), so key by instrument + slot,
+                # and collapse the two staves of a braced keyboard pair.
                 expanded = []
                 for name, spans in zip(crop['instruments'], crop['spans']):
-                    merged_pair = len(spans) == 2 and name != ''
-                    expanded.extend([name] * (1 if merged_pair else len(spans)))
+                    expanded.append(f'{name or "Piano"}#{spans[0]}')
                 names.append(expanded)
                 meters[len(runs) - 1] = (page['staves'][0]['beats'], page['staves'][0]['beat_type'])
                 # Crop -> page: homr positions are in the rendered crop, which

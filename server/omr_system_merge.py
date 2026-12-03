@@ -32,6 +32,11 @@ ALIASES = {
 POSITION = re.compile(r'imgpos:\s*(-?[\d.]+),\s*(-?[\d.]+)')
 
 
+def display_name(key: str) -> str:
+    """`Flute#7` -> `Flute`: the staff slot is only a merge key."""
+    return key.split('#')[0]
+
+
 def normalize_name(name: str) -> str:
     key = re.sub(r'[^A-Za-z]', '', name or '').casefold()
     if key in ALIASES:
@@ -64,11 +69,17 @@ def _fold_grand_staves(named):
         name, part, measures = named[index]
         if index + 1 < len(named) and name and named[index + 1][0] == name:
             other_name, other, other_measures = named[index + 1]
+            # homr usually returns a grand staff as one part carrying staff 1
+            # and 2 notes; fold only when the two staves really are two parts.
             single = all(int(note.findtext("staff") or 1) == 1
                          for measure in measures for note in measure.iter("note"))
             other_single = all(int(note.findtext("staff") or 1) == 1
                                for measure in other_measures for note in measure.iter("note"))
-            if single and other_single:
+            has_two = any(len({int(note.findtext("staff") or 1) for note in measure.iter("note")}) > 1
+                          for measure in measures)
+            # A part that already carries staff 1 and 2 is a grand staff done
+            # right; folding two such parts would duplicate and scramble bars.
+            if not has_two and single and other_single:
                 folded = deepcopy(part)
                 folded_measures = folded.findall("measure")
                 for measure, extra in zip(folded_measures, other_measures):
@@ -165,7 +176,7 @@ def merge_systems(runs, meters, page: int, page_offsets, divisions: int = 4, nam
         named = _named(root)
         printed = (names or [None] * len(runs))[index] if index < len(names or []) else None
         if printed:
-            named = [((printed[position] if printed[position] else name) if position < len(printed) else name, part, measures)
+            named = [((printed[position] if position < len(printed) and printed[position] else name), part, measures)
                      for position, (name, part, measures) in enumerate(named)]
         meter = meters.get(index, (4, 4))
         system_measures = max((len(measures) for _, _, measures in named), default=0)
@@ -176,7 +187,7 @@ def merge_systems(runs, meters, page: int, page_offsets, divisions: int = 4, nam
                 name = 'Part'
             if name not in headers:
                 headers[name] = ET.Element('score-part', id='P%d' % (len(order) + 1))
-                ET.SubElement(headers[name], 'part-name').text = name
+                ET.SubElement(headers[name], 'part-name').text = display_name(name)
                 ET.SubElement(headers[name], 'part-instrument')
                 order.append(name)
                 bodies[name] = []
@@ -228,3 +239,39 @@ def merge_systems(runs, meters, page: int, page_offsets, divisions: int = 4, nam
         part = ET.SubElement(root, 'part', id=headers[name].get('id'))
         part.extend(bodies[name])
     return ET.tostring(root, encoding='unicode')
+
+
+def concatenate_by_name(page_paths, destination) -> None:
+    """Join per-page scores part by part, keyed by printed part name.
+
+    homr's joiner pairs parts by id. When each page comes from its own merge,
+    ids are assigned per page (page 1 may write P1=Piano, page 2 P1=Flute), so
+    joining by id would move one instrument's bars into another's staff.
+    """
+    roots = [ET.fromstring(path.read_text(encoding='utf-8')) for path in page_paths]
+    order, parts = [], {}
+    offset = 0
+    for root in roots:
+        headers = {node.get('id'): node.findtext('part-name') for node in root.findall('part-list/score-part')}
+        page_bars = max((len(part.findall('measure')) for part in root.findall('part')), default=0)
+        for part in root.findall('part'):
+            name = headers.get(part.get('id'), '')
+            if name not in parts:
+                order.append(name)
+                parts[name] = []
+            measures = deepcopy(part.findall('measure'))
+            # Measure numbers restart on every page; number them continuously or
+            # a reader (and the editor's jump-to-bar) sees bar 1 eighteen times.
+            for number, measure in enumerate(measures, offset + 1):
+                measure.set('number', str(number))
+            parts[name].extend(measures)
+        offset += page_bars
+    score = ET.Element('score-partwise', version='4.0')
+    part_list = ET.SubElement(score, 'part-list')
+    for index, name in enumerate(order):
+        entry = ET.SubElement(part_list, 'score-part', id='P%d' % (index + 1))
+        ET.SubElement(entry, 'part-name').text = display_name(name)
+    for index, name in enumerate(order):
+        part = ET.SubElement(score, 'part', id='P%d' % (index + 1))
+        part.extend(parts[name])
+    destination.write_text(ET.tostring(score, encoding='unicode'), encoding='utf-8')

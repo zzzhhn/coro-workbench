@@ -671,18 +671,27 @@ def printed_part_labels(document, page_number: int, limit: float) -> list[tuple[
 
 
 def printed_part_names(document, page_number: int, staves) -> list[str]:
-    """Label per staff, using the span centre so a grand staff takes one name."""
+    """Label per staff; a grand staff's single label names both its staves."""
     if not staves:
         return []
     space = staves[0].space
     labels = printed_part_labels(document, page_number,
                                  min(staff.left for staff in staves) - .25 * space)
     names = ['' for _ in staves]
+    # A label sits on the vertical centre of the staff or staff pair it names.
     for index, staff in enumerate(staves):
         centre = (staff.top + staff.bottom) / 2
         near = sorted(labels, key=lambda item: abs(item[0] - centre))
-        if near and abs(near[0][0] - centre) <= 2.4 * space:
+        if near and abs(near[0][0] - centre) <= 1.0 * space:
             names[index] = near[0][1]
+    for index in range(len(staves) - 1):
+        if names[index] and names[index + 1]:
+            continue
+        pair = (staves[index].top + staves[index + 1].bottom) / 2
+        near = sorted(labels, key=lambda item: abs(item[0] - pair))
+        if near and abs(near[0][0] - pair) <= 1.1 * space:
+            names[index] = names[index] or near[0][1]
+            names[index + 1] = names[index + 1] or near[0][1]
     return names
 
 
@@ -701,13 +710,14 @@ INSTRUMENT_ALIASES = {
 
 
 def instrument_name(text: str) -> str:
-    key = ''.join(ch for ch in text.lower() if ch.isalpha())
+    """Printed abbreviation -> one stable instrument name."""
+    key = ''.join(ch for ch in (text or '').lower() if ch.isalpha())
     if key in INSTRUMENT_ALIASES:
         return INSTRUMENT_ALIASES[key]
     for alias, name in INSTRUMENT_ALIASES.items():
         if key.startswith(alias):
             return name
-    return text.strip().rstrip('.')
+    return (text or '').strip().rstrip('.')
 
 
 def _brace_spans(document, page_number: int):
@@ -739,23 +749,32 @@ def _brace_spans(document, page_number: int):
 def brace_pairs(document, page_number: int, staves) -> list[tuple[int, int]]:
     """Staff index pairs joined by a printed brace (one keyboard instrument).
 
-    Positions are indices into `staves`, so call this with one system's staves;
-    a page-wide call mixes systems that start at different x positions.
+    MuseScore draws the brace as SMuFL U+0000 in the Leland font, from just
+    above the upper staff to just below the lower one. A brace belongs to
+    exactly one pair of staves, so sort every candidate by how tightly it fits
+    and give each staff at most one brace.
     """
-    if not staves:
+    if len(staves) < 2:
         return []
     spans = _brace_spans(document, page_number)
-    left_edge = min(staff.left for staff in staves) + 30 * staves[0].space
-    pairs = []
+    space = staves[0].space
+    left_edge = min(staff.left for staff in staves)
+    candidates = []
     for top, bottom, left in spans:
-        if not 60 <= bottom - top <= 2400:
+        if not 60 <= bottom - top <= 2400 or left > left_edge + 30 * space:
             continue
-        if left > left_edge:
+        for first in range(len(staves) - 1):
+            a, b = staves[first], staves[first + 1]
+            error = abs(top - a.top) + abs(bottom - b.bottom)
+            if error < 2.4 * space:
+                candidates.append((error, first, first + 1))
+    candidates.sort()
+    taken, pairs = set(), []
+    for _, first, second in candidates:
+        if first in taken or second in taken:
             continue
-        inside = [index for index, staff in enumerate(staves)
-                  if top - 2 * staff.space <= staff.top and staff.bottom <= bottom + 2 * staff.space]
-        if len(inside) == 2:
-            pairs.append((inside[0], inside[1]))
+        taken.update((first, second))
+        pairs.append((first, second))
     return pairs
 
 
