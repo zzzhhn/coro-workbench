@@ -644,6 +644,9 @@ def _system_part_counts(directory: Path, inputs: list[Path], source: Path, local
         plan = system_plan(document, list(range(1, len(inputs) + 1)))
         return [len(page['staves']) for page in plan] if plan else None
     except Exception:
+        import logging
+
+        logging.exception('Could not read printed staff counts')
         return None
     finally:
         if document is not None:
