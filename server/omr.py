@@ -688,7 +688,7 @@ def _recognize_systems(directory: Path, inputs: list[Path], page_xml: list[Path]
         # pairs different parts and the whole score after it shifts.
         all_names = []
         for page in plan:
-            for key in page['keys']:
+            for key in page['order']:
                 if key not in all_names:
                     all_names.append(key)
         for page, image in zip(plan, inputs):

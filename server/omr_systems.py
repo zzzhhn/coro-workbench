@@ -61,6 +61,7 @@ def system_plan(document, page_numbers: list[int]) -> list[dict] | None:
             'instruments': instruments,
             'spans': spans_by_system,
             'keys': _instrument_keys(instruments),
+            'order': list(dict.fromkeys(name for line in instruments for name in line if name)),
         })
     return plan
 
@@ -72,17 +73,10 @@ def _instrument_keys(rows):
     is the instrument plus its ordinal among that instrument's parts on the
     page, so the same instrument lands in the same part on every system.
     """
-    seen = {}
-    out = []
-    for line in rows:
-        counts, keys = {}, []
-        for name in line:
-            ordinal = counts.get(name, 0)
-            counts[name] = ordinal + 1
-            seen[name] = max(seen.get(name, 0), ordinal + 1)
-            keys.append(f'{name or "Voice"}#{ordinal}')
-        out.append(keys)
-    return out
+    # A printed name is the instrument: one page cannot hold two flutes under
+    # an unnumbered label, and a repeated label (three "Synth." staves) is one
+    # instrument written across staves, not three players.
+    return [[name or 'Voice' for name in line] for line in rows]
 
 
 def split_page(image_path: Path, plan: dict, destination: Path) -> list[dict]:
