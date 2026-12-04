@@ -256,8 +256,8 @@ function chooseVoicing(chord: ChordEvent, tasks: (Task | null)[], lead: Pitched[
     // Re-voicing is not the only way to colour a chord: a singer holding
     // through the change should also not sit still when a fresh entry exists.
     if (refresh && candidate.filter((midi, vi) => midi === previous[vi]).length >= 3) total += 1.5;
-    // A held vowel that would cross the change a semitone under the lead is
-    // the one interval the ear cannot accept at any dynamic: move it.
+    // A semitone under the melody is the one interval the ear rejects at any
+    // dynamic; at a change of harmony choose another chord tone instead.
     if (refresh) candidate.forEach((midi, vi) => {
       if (!tasks[vi]) return;
       for (const note of lead) if (Math.abs(note.midi - midi) === 1) total += 40 * overlap(note, tasks[vi]!);
@@ -284,8 +284,8 @@ function upperTasks(section: ArrangementSectionPlan, span: Span, lead: Pitched[]
     if (id === 's' && motif.some(n => overlap(n, span) > EPS)) return null;
     if (firstBar && (id === 'a' || id === 't') && motif.length) return null;
     // The Soprano's harmony vowel is a response, not a shadow of every lead
-    // syllable: it waits while the lead sings, and in a quiet verse it also
-    // waits out a phrase that already has the Alto and Tenor underneath.
+    // syllable: it waits while the lead sings. A sung verse is not a reason to
+    // leave the top voice out for the whole section where a chord sits under it.
     if (id === 's' && section.kind === 'verse' && vocalCoverage >= .45 && lift < .5) return null;
     const offset = id === 's' && style !== 'choral' && ['chorus', 'prechorus'].includes(section.kind) && length >= 1.5 ? .5 : 0;
     return { start: span.start + offset, end: span.end, strength: strength - (id === 'a' ? .04 : 0) };
@@ -539,6 +539,9 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
           ...entry,
           lyric: !previous || entry.start - endOf(previous) >= 2 ? (vi === 2 ? 'du' : 'oo') : undefined,
         });
+        // If every chord tone at this change would sit a semitone from the
+        // moving lead, the singer rests through it instead of colliding.
+        if (refresh && vi > 0 && leadHere.some(n => Math.abs(n.midi - midi) === 1)) notes.pop();
       }
     }
   }
