@@ -1,10 +1,14 @@
-"""Repair recognized rests that sit on a printed notehead of a vector score.
+"""Reconcile recognized rests with the printed rests and heads of a vector score.
 
 homr sometimes reports a chord tone as a rest in a second voice (the head is
 there, but the attention landed on the stem side), or reports a head it has
 already read as a note a second time as a rest. Both leave a printed head with
 a rest on it and no rest glyph nearby. Only those two shapes are repaired, and
 every other note keeps its onset; otherwise the page is left unchanged.
+
+The opposite case is a printed rest homr did not read: a voice then has a
+silent hole of exactly that rest's value, between two of its own symbols that
+bracket the glyph on the page. The rest is restored only when one lane fits.
 """
 from __future__ import annotations
 
@@ -14,7 +18,7 @@ from xml.etree import ElementTree as ET
 from .omr_instruments import measure_events
 from .omr_text import note_position, parse_keep_comments
 from .omr_ties import _key_alter, _meter
-from .omr_vector import ACCIDENTALS, RESTS, STEP_GLYPHS, _staff_key, pitch_at, read_page, staff_boxes
+from .omr_vector import ACCIDENTALS, DOT, RESTS, STEP_GLYPHS, _staff_key, pitch_at, read_page, staff_boxes
 
 
 def _lane(note):
@@ -153,6 +157,98 @@ def _repair_measure(measure, divisions, meter, fifths, glyphs, staves, scale, re
         before = after
 
 
+def _restore_printed_rests(measure, divisions, meter, glyphs, staves, scale, receipt):
+    """Insert a printed rest that homr skipped into the one lane with a matching hole."""
+    events, _, _ = measure_events(measure, divisions)
+    timing = {id(n): (t, d) for t, d, n in events}
+    placed = []
+    for n in measure.findall('note'):
+        pos = note_position(n)
+        if pos is not None and n.find('grace') is None:
+            placed.append((n, pos[0] * scale[0], pos[1] * scale[1]))
+    if not placed:
+        return
+    xs = [x for _, x, _ in placed]
+    ys = [y for _, _, y in placed]
+    for staff in staves:
+        s = staff.space
+        mine = [(n, x, y) for n, x, y in placed if staff.top - 6 * s <= y <= staff.bottom + 6 * s]
+        if not mine or not any(staff.top - 2 * s <= y <= staff.bottom + 2 * s for _, _, y in mine):
+            continue
+        left, right = min(xs) - 2 * s, max(xs) + 2 * s
+        for glyph in glyphs:
+            if glyph.char not in RESTS or not left < glyph.x < right:
+                continue
+            if not staff.top - 3 * s <= glyph.y <= staff.bottom + 3 * s:
+                continue
+            if min(abs(glyph.y - st.center) for st in staves) != abs(glyph.y - staff.center):
+                continue
+            # A recognized rest near the glyph has read it (perhaps with a
+            # different value); that is not a missing rest.
+            if any(n.find('rest') is not None and abs(x - glyph.x) <= 1.6 * s and abs(y - glyph.y) <= 2.5 * s
+                   for n, x, y in mine):
+                continue
+            value = RESTS[glyph.char]
+            if value >= meter:
+                continue
+            dots = sum(g.char == DOT and 0 < g.left - glyph.right < .9 * s and abs(g.y - glyph.y) < .8 * s
+                       for g in glyphs)
+            if dots > 1:
+                continue
+            value = value * Fraction(3, 2) if dots else value
+            fits = []
+            lanes = {}
+            for n, x, y in mine:
+                if n.find('chord') is None:
+                    lanes.setdefault(_lane(n), []).append((timing[id(n)], x, n))
+            for lane, items in lanes.items():
+                items.sort(key=lambda item: item[0][0])
+                for (a, ax, an), (b, bx, bn) in zip(items, items[1:]):
+                    end = a[0] + a[1]
+                    if b[0] - end == value and ax + .3 * s < glyph.x < bx - .3 * s:
+                        fits.append((lane, an, end))
+            if len(fits) != 1:
+                continue
+            lane, before, at = fits[0]
+            if any(t < at + value and at < t + d for t, d, n in events
+                   if n.find('chord') is None and _lane(n) == lane):
+                continue
+            saved = {k: v for k, v in timing.items()}
+            rest = ET.Element('note', id=f"{before.get('id')}-rest")
+            ET.SubElement(rest, 'rest')
+            ET.SubElement(rest, 'duration').text = str(int(value * divisions))
+            types = {Fraction(4, 2**i): t for i, t in enumerate(('whole', 'half', 'quarter', 'eighth', '16th', '32nd'))}
+            base = value / Fraction(3, 2) if dots else value
+            if base not in types or (value * divisions).denominator != 1:
+                continue
+            ET.SubElement(rest, 'voice').text = lane[1]
+            ET.SubElement(rest, 'type').text = types[base]
+            if dots:
+                ET.SubElement(rest, 'dot')
+            ET.SubElement(rest, 'staff').text = lane[0]
+            rest.append(ET.Comment(f' imgpos: {glyph.x / scale[0]:.0f}, {glyph.y / scale[1]:.0f} '))
+            back = ET.Element('backup')
+            ET.SubElement(back, 'duration').text = str(int(value * divisions))
+            children = list(measure)
+            index = children.index(before)
+            while index + 1 < len(children) and children[index + 1].tag == 'note' and children[index + 1].find('chord') is not None:
+                index += 1  # keep the chord's members attached to their head
+            # Re-attack the cursor so every following element keeps its onset.
+            measure.insert(index + 1, rest)
+            measure.insert(index + 2, back)
+            after = _onsets(measure, divisions)
+            if after.get(id(rest)) != (at, value) or any(after.get(k) != v for k, v in saved.items()):
+                measure.remove(rest)
+                measure.remove(back)
+                continue
+            receipt.append({'note': rest.get('id'), 'reason': 'printed-rest-unread', 'action': 'rest-restored',
+                            'value': str(value)})
+            events, _, _ = measure_events(measure, divisions)
+            timing = {id(n): (t, d) for t, d, n in events}
+            placed.append((rest, glyph.x, glyph.y))
+            mine.append((rest, glyph.x, glyph.y))
+
+
 def apply_phantom_rests(xml, document, page_number, size):
     """Return page MusicXML and a receipt of rests repaired from printed heads."""
     glyphs, rows, _, _ = read_page(document, page_number)
@@ -179,5 +275,7 @@ def apply_phantom_rests(xml, document, page_number, size):
             if meter is None or any(el.tag == 'attributes' for el in list(measure)[1:]
                                     if list(measure).index(el) > 0 and el.find('divisions') is not None):
                 continue
-            _repair_measure(measure, divisions, meter, fifths, glyphs, staves, (w / size[0], h / size[1]), receipt)
+            scale = (w / size[0], h / size[1])
+            _repair_measure(measure, divisions, meter, fifths, glyphs, staves, scale, receipt)
+            _restore_printed_rests(measure, divisions, meter, glyphs, staves, scale, receipt)
     return (ET.tostring(root, encoding='unicode'), receipt) if receipt else (xml, [])
