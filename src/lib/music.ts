@@ -538,6 +538,7 @@ export function validateProject(project: ScoreProject): string[] {
       (options.engine !== undefined && !Object.hasOwn(arrangementMethods, options.engine)) ||
       (options.groovePhrasing !== undefined && options.groovePhrasing !== 'responsive' && options.groovePhrasing !== 'pulse') ||
       (options.grooveHarmony !== undefined && !['written-blocks', 'source-plan'].includes(options.grooveHarmony)) ||
+      (options.harmonyColours !== undefined && options.harmonyColours !== 'printed') ||
       (options.sopranoDevelopment !== undefined && options.sopranoDevelopment !== 'whole-song') ||
       (options.sopranoEnsemble !== undefined && !['choir', 'plain'].includes(options.sopranoEnsemble)) ||
       (options.harmonyTexture !== undefined && !['static', 'colored'].includes(options.harmonyTexture)) ||

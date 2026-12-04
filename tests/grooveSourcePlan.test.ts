@@ -64,3 +64,19 @@ it('names the chord the singers receive and spells roots in the key', () => {
   const fallback = [{ start: 0, duration: 8, symbol: 'C#m7/G#', pitches: [49, 52, 56, 59] }];
   expect(sourcePlanChords(s, fallback, 'lead').map(c => c.symbol)).toEqual(['Dbm7/Ab']);
 });
+
+it('sings the band\'s written add9 only when the printed-colours option is on', () => {
+  const s = source();
+  // C triad with a held D (add9) under a lead on G, then G.
+  s.parts[0].notes = [note(79, 0, 4), note(79, 4, 4)];
+  s.parts[1].notes = [...[60, 64, 67].map(m => note(m, 0, 8)), note(62, 0, 8)];
+  s.parts[2].notes = [note(48, 0, 8)];
+  const base = { ...options, grooveHarmony: 'source-plan' as const };
+  const sung = (o: ArrangementOptions) => new Set(arrangeForVoices(s, o).parts.slice(1, 4)
+    .flatMap(p => p.notes.filter(n => n.midi !== null && n.start < 4).map(n => n.midi! % 12)));
+  expect(sung({ ...base, harmonyColours: 'printed' }).has(2)).toBe(true);
+  const plain = arrangeForVoices(s, base), coloured = arrangeForVoices(s, { ...base, harmonyColours: 'printed' });
+  expect(coloured.parts[0]).toEqual(plain.parts[0]);
+  expect(coloured.parts[4].notes).toEqual(plain.parts[4].notes);
+  expect(coloured.chords).toEqual(plain.chords);
+});
