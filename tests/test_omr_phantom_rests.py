@@ -78,3 +78,33 @@ def test_a_printed_rest_or_an_ambiguous_head_leaves_the_measure_alone():
         receipt = []
         _repair_measure(m, 4, F(4), -3, glyphs, [STAFF], (1, 1), receipt)
         assert receipt == [] and ET.tostring(m) == old
+
+
+def test_a_printed_rest_homr_skipped_fills_the_one_lane_with_that_hole():
+    from server.omr_phantom_rests import _restore_printed_rests
+    # Voice 1: one whole note. Voice 2: quarter rest, C5 eighth, [printed
+    # eighth rest homr skipped], half rest -> voice 2 is half a beat short.
+    def bar(with_rest_glyph=True, recognized_rest=False):
+        # homr interleaves the voices, so the lane's cursor jumps the hole.
+        m = measure(note('q', (90, 120), duration=4, voice='2'),
+                    note('c', (200, 125), 'C', duration=2, voice='2'))
+        if recognized_rest:
+            m.append(note('r', (250, 130), duration=2, voice='2'))
+        m.append(backup(8 if recognized_rest else 6))
+        m.append(note('a', (100, 80), 'A', duration=8))
+        m.append(note('h', (300, 128), duration=8, voice='2'))
+        glyphs = [Glyph(0xe4e6, 245, 255, 125, 135)] if with_rest_glyph else []
+        return m, glyphs
+    m, glyphs = bar()
+    before = events(m)
+    receipt = []
+    _restore_printed_rests(m, 4, F(4), glyphs, [STAFF], (1, 1), receipt)
+    after = events(m)
+    assert receipt == [{'note': 'c-rest', 'reason': 'printed-rest-unread', 'action': 'rest-restored', 'value': '1/2'}]
+    assert ('c-rest', F(3, 2), F(1, 2), 'rest') in after
+    assert [e for e in after if e[0] != 'c-rest'] == before
+    for args in ((False, False), (True, True)):
+        m, glyphs = bar(*args)
+        receipt = []
+        _restore_printed_rests(m, 4, F(4), glyphs, [STAFF], (1, 1), receipt)
+        assert receipt == []
