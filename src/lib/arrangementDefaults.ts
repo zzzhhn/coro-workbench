@@ -100,20 +100,45 @@ export function initialArrangementOptions(
     preset: 'solo-satb', style: 'pop', difficulty: 'medium', percussion: false, transpose: 0,
     leadPartId: recommended?.id,
   };
-  if (!previous) return { ...defaults, ...recommendArrangementMethod(project, recommended) };
+  if (!previous) {
+    const method = recommendArrangementMethod(project, recommended);
+    // A first draft should already be the full one: on three different songs
+    // these three options raised chord-tone coverage and removed every
+    // semitone against the lead (see docs/PIPELINE.md, 2026-12-04). A saved
+    // project keeps its own options — only a new arrangement gets them.
+    return method.engine === 'groove'
+      ? { ...defaults, ...method, harmonyTexture: 'colored', sopranoEnsemble: 'choir', bassContinuity: 'chord' }
+      : { ...defaults, ...method };
+  }
 
   const leadPartId = locked || arrangementLeadChoices(project).some(part => part.id === previous.leadPartId)
     ? previous.leadPartId : previous.leadPartId ? recommended?.id : recommendLeadPart(project)?.id;
   const selection = previous.preset === 'solo-satb' && isSourceChant(previous.engine) && !previous.accompanimentIds?.length
     ? defaultChantSelection(project, leadPartId) : undefined;
-  return { ...defaults, ...previous, ...selection, bassPartId: previous.bassPartId ?? selection?.bassPartId, leadPartId };
+  // Regenerating an older groove arrangement used to inherit its silent
+  // defaults, so the same song kept producing the thin version forever.
+  // An option nobody chose (undefined) now takes the full texture; an explicit
+  // choice — 'plain', 'static', 'source' — is left alone.
+  const inherited = previous.engine === 'groove' && previous.preset === 'solo-satb'
+    ? {
+        harmonyTexture: previous.harmonyTexture ?? 'colored' as const,
+        sopranoEnsemble: previous.sopranoEnsemble ?? 'choir' as const,
+        bassContinuity: previous.bassContinuity ?? 'chord' as const,
+      }
+    : {};
+  return { ...defaults, ...previous, ...inherited, ...selection,
+    bassPartId: previous.bassPartId ?? selection?.bassPartId, leadPartId };
 }
 
 export function changeArrangementMethod(
-  options: ArrangementOptions, method: MethodRecommendation,
+  options: ArrangementOptions, method: MethodRecommendation, full = method.engine === 'groove',
 ): ArrangementOptions {
   return {
     ...options,
+    // Choosing the groove method also selects its full texture; choosing any
+    // other method clears these groove-only options rather than leaking them.
+    ...(full ? { harmonyTexture: 'colored' as const, sopranoEnsemble: 'choir' as const, bassContinuity: 'chord' as const }
+      : { harmonyTexture: undefined, sopranoEnsemble: undefined, bassContinuity: undefined }),
     engine: method.engine,
     accompanimentIds: method.accompanimentIds,
     bassPartId: method.bassPartId,
@@ -129,7 +154,10 @@ export function changeArrangementLead(
   const next = { ...options, formPlan: undefined, leadPartId: lead.id };
   // Solo-specific options can be kept while previewing another ensemble preset.
   if (options.preset !== 'solo-satb') return next;
-  if (followRecommendation) return changeArrangementMethod(next, recommendArrangementMethod(project, lead));
+  if (followRecommendation) {
+    const method = recommendArrangementMethod(project, lead);
+    return changeArrangementMethod(next, method, method.engine === 'groove');
+  }
 
   if (isSourceChant(options.engine)) {
     const sources = chantSourceOptions(project, lead.id);
