@@ -47,6 +47,7 @@ export default function ArrangementVersionBar({
     groove && options.groovePhrasing && '随乐句变化',
     groove && options.sopranoEnsemble === 'choir' && '女高随合唱入拍',
     groove && options.harmonyTexture === 'colored' && '内声部随和弦换字',
+    groove && options.bassContinuity === 'chord' && '低音补满和弦空档',
     options.balladPhrasing && (options.engine === 'jazz-ballad' || options.engine === 'lyrical') && '随伴奏分句',
     sourceChant && options.variant && `变体 ${options.variant}`,
   ].filter(Boolean).join(' · ');

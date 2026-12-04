@@ -124,3 +124,31 @@ it('enters the top voice in a bar whose lead never breathes', () => {
   expect(sung('voice-s', bar, 2 * bar)).toBeGreaterThan(1);
   expect(generateArrangementVersion(project, options({ harmonyTexture: 'colored', sopranoEnsemble: 'choir' }), colored).identical).toBe(true);
 });
+
+it('fills a chord the source bass never touches, and honours bassContinuity', () => {
+  // "Attention" writes 0.375-beat bass notes; strict transfer left most bars
+  // with no floor. A chord that the source bass does not cover gets that
+  // chord's bass note, unless the caller asked to keep the source rests.
+  const project = source();
+  const bass = project.parts[1];
+  bass.notes = bass.notes.filter(note => note.start >= 8 || note.start < 4)
+    .map(note => ({ ...note, duration: .375 }));
+  const withFloor = generateArrangementVersion(project, options()).project;
+  const sourceOnly = generateArrangementVersion(project, options({ bassContinuity: 'source' })).project;
+  const covered = (p: typeof project, from: number, to: number) =>
+    p.parts.find(part => part.id === 'voice-b')!.notes
+      .filter(note => note.midi !== null)
+      .reduce((sum, note) => sum + Math.max(0, Math.min(to, note.start + note.duration) - Math.max(from, note.start)), 0);
+  expect(covered(withFloor, 4, 8)).toBeGreaterThan(covered(sourceOnly, 4, 8));
+  // The fill is the chord's own bass class, never an invented pitch.
+  const filler = withFloor.parts.find(part => part.id === 'voice-b')!.notes
+    .filter(note => note.midi !== null && note.start >= 4 && note.start < 8);
+  const chord = withFloor.chords.find(c => c.start <= 4 + 1e-6 && c.start + c.duration > 4);
+  expect(filler.length).toBeGreaterThan(0);
+  // Every filler is a pitch class the chord actually contains.
+  const classes = new Set((chord?.pitches ?? []).map(p => p % 12));
+  if (chord) expect(filler.every(note => classes.has(note.midi! % 12))).toBe(true);
+  // The melody and chords are untouched by the floor.
+  expect(withFloor.parts[0].notes).toEqual(sourceOnly.parts[0].notes);
+  expect(withFloor.chords).toEqual(sourceOnly.chords);
+});

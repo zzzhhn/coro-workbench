@@ -143,7 +143,16 @@ function phraseBass(source: Pitched[], chords: ChordEvent[], sections: Arrangeme
       + (last ? Math.max(0, Math.abs(m - last.midi) - 7) * .9 : 0);
     const midi = pitchesIn([pc(n.midi + transpose)], BASS.range).sort((a,b) => cost(a) - cost(b))[0];
     const strength = .52 + .16 * lift + (anchor ? .08 : 0) + (n.velocity - .65) * .25;
-    scoreNote(BASS, notes, midi, { start: n.start, end: endOf(n), strength, lyric: !last || n.start - endOf(last) >= bar / 2 ? 'dum' : n.lyric });
+    // A source line of very short threes ("Attention" writes 0.375-beat
+    // notes) leaves the harmony with no floor for most of the bar once it is
+    // sung. Hold the pitch to the next source attack, the next chord, or half
+    // a beat, whichever comes first; the printed rhythm of the choir, not of
+    // the bass sample, is what a singer can follow.
+    const nextStart = next?.start ?? Infinity;
+    const nextChord = chords[chord + 1]?.start ?? Infinity;
+    const floor = Math.min(nextStart, nextChord, n.start + Math.max(n.duration, bar / 8));
+    const end = Math.max(endOf(n), Math.min(floor, n.start + bar / 2));
+    scoreNote(BASS, notes, midi, { start: n.start, end, strength, lyric: !last || n.start - endOf(last) >= bar / 2 ? 'dum' : n.lyric });
   }
   return notes;
 }
@@ -282,20 +291,39 @@ function chooseVoicing(chord: ChordEvent, tasks: (Task | null)[], lead: Pitched[
 }
 
 function upperTasks(section: ArrangementSectionPlan, span: Span, lead: Pitched[], motif: Pitched[], bar: number, introStart: number,
-                    style: ArrangementOptions['style'], lift = .5): (Task | null)[] {
+                    style: ArrangementOptions['style'], lift = .5, sustaining = false): (Task | null)[] {
   const length = span.end - span.start;
   const vocalCoverage = lead.reduce((sum, n) => sum + overlap(n, span), 0) / length;
   const firstBar = section.kind === 'intro' && span.start < introStart + bar - EPS;
   const strength = section.kind === 'chorus' ? .66 : section.kind === 'prechorus' ? .59 : .49;
+  // A bar of two short chords (Gm7 for a dotted quarter, Cm7 for the rest of
+  // the bar) used to be too short for any vowel, so the whole bar went silent
+  // in every voice but the Alto and Tenor's existing notes. A short slot still
+  // gets one syllable when it can hold half a pulse.
+  const minimum = length < .43 ? Math.min(.5, bar / 8) : .43;
   return UPPER.map(({ id }): Task | null => {
-    if (length < .43) return null;
-    if (id === 's' && motif.some(n => overlap(n, span) > EPS)) return null;
+    if (length < minimum - EPS) return null;
+    if (id === 's' && motif.some(n => overlap(n, span) > EPS)) {
+      // An instrumental cue answers in the lead's space, but it does not own
+      // the whole chord: the Soprano still sings the part of the slot the cue
+      // leaves free, instead of sitting out and thinning the harmony.
+      const busy = motif.filter(n => overlap(n, span) > EPS).sort((a, b) => a.start - b.start);
+      const rest = busy.at(-1)!.start + busy.at(-1)!.duration;
+      if (span.end - rest < Math.min(.75, bar / 3)) return null;
+      return { start: Math.max(span.start, rest), end: span.end, strength: strength - .04 };
+    }
     if (firstBar && (id === 'a' || id === 't') && motif.length) return null;
     // The Soprano's harmony vowel is a response, not a shadow of every lead
     // syllable: it waits while the lead sings. A sung verse is not a reason to
     // leave the top voice out for the whole section where a chord sits under it.
-    if (id === 's' && section.kind === 'verse' && vocalCoverage >= .45 && lift < .5) return null;
+    // A verse where the lead sings most of the bar does not need a harmony
+    // vowel under every syllable — but a Soprano that is already sounding must
+    // not vanish at the next chord change, which left whole bars with only
+    // Alto and Tenor. The rule only keeps a *new* entry out.
+    if (id === 's' && section.kind === 'verse' && vocalCoverage >= .45 && lift < .5 && !sustaining) return null;
     const offset = id === 's' && style !== 'choral' && ['chorus', 'prechorus'].includes(section.kind) && length >= 1.5 ? .5 : 0;
+    if (id === 's' && length < 1) return { start: span.start, end: span.end, strength };
+    if (id === 's' && offset && length - offset < minimum - EPS) return { start: span.start, end: span.end, strength };
     return { start: span.start + offset, end: span.end, strength: strength - (id === 'a' ? .04 : 0) };
   });
 }
@@ -496,6 +524,23 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
   }) : chordSpans;
   const bass = levels ? phraseBass(sourceBass, project.chords, sections, levels, bar, transpose)
     : fitMonody(sourceBass, BASS, transpose, 'dum', .69);
+  // A source bass sample can be far sparser than the harmony it sits under
+  // ("Attention": 183 attacks, most 0.375 beats). A singer needs a floor on
+  // every chord, so fill a real hole up to the next attack with the chord's
+  // own bass note instead of leaving the choir unsupported.
+  if (options.bassContinuity !== 'source') {
+    for (const { chord, start, end } of slots) {
+      const sounding = bass.find(n => n.start < end - EPS && endOf(n) > start + EPS);
+      if (sounding) continue;
+      const root = pitchesIn([bassClass(chord)], BASS.range)
+        .sort((a, b) => Math.abs(a - BASS.center) - Math.abs(b - BASS.center))[0];
+      if (root === undefined) continue;
+      const next = bass.filter(n => n.start >= end - EPS).sort((a, b) => a.start - b.start)[0];
+      scoreNote(BASS, bass, root, { start, end: Math.min(next?.start ?? end, end), strength: .6,
+        lyric: bass.length ? undefined : 'dum' });
+    }
+    bass.sort((a, b) => a.start - b.start);
+  }
   if (!bass.length) for (const { chord, start, end } of slots) {
     const notes = pitchesIn([bassClass(chord)], BASS.range);
     const midi = notes.sort((a, b) => Math.abs(a - BASS.center) - Math.abs(b - BASS.center))[0];
@@ -517,10 +562,18 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
     const leadHere = leadNotes.filter(n => overlap(n, slot) > EPS);
     const bassHere = bass.filter(n => overlap(n, slot) > EPS);
     const motif = motifAt(slot);
+    // `slots` are cut at barlines, so the previous note of the same slot still
+    // ends exactly on this one's start. Only a note that began before and
+    // rings through the slot's first beat is "already sounding".
+    const held = drafts[0].at(-1);
+    const sustaining = !!held && held.start < slot.start - EPS && endOf(held) > slot.start + EPS;
     const tasks = upperTasks(section, slot, leadHere, motif, bar, (section.startBar - 1) * bar, options.style,
-      levels?.[Math.floor(slot.start / bar)]);
+      levels?.[Math.floor(slot.start / bar)], sustaining);
     if (levels && leadHere.length && section.kind !== 'intro') {
-      tasks[0] = sopranoResponse(slot, leadHere, motif, levels[Math.floor(slot.start / bar)], section, bar);
+      // The answer replaces the plain vowel only when it finds a place to
+      // breathe; a bar with no room keeps the slot's own task instead of
+      // losing the top voice altogether.
+      tasks[0] = sopranoResponse(slot, leadHere, motif, levels[Math.floor(slot.start / bar)], section, bar) ?? tasks[0];
     }
     const next = chooseVoicing(slot.chord, tasks, leadHere, bassHere, motif, voicing, options.style, refresh);
     if (!next) continue;

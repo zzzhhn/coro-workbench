@@ -269,6 +269,7 @@ export default function ArrangeDialog({
     const next = {
       ...options, preset, formPlan: undefined, divisi: undefined, vpSourceId: undefined,
       balladPhrasing: undefined, percussion: preset !== 'solo-satb' && !soloChoir && options.percussion,
+      harmonyTexture: undefined, bassContinuity: undefined, sopranoEnsemble: undefined,
     };
     setOptions(preset === 'solo-satb' && lead
       ? changeArrangementLead(project, next, lead, followRecommendation)
@@ -483,6 +484,18 @@ export default function ArrangeDialog({
                       }
                     />
                     内声部随和弦换字
+                  </label>
+                  <label className="chant-source">
+                    <input
+                      type="checkbox"
+                      checked={options.bassContinuity === 'chord'}
+                      onChange={(event) =>
+                        customizeMethod({
+                          bassContinuity: event.target.checked ? 'chord' : undefined,
+                        })
+                      }
+                    />
+                    低音补满和弦空档
                   </label>
                   <label className="chant-bass">
                     低音取自
