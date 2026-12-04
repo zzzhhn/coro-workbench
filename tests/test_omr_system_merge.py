@@ -113,6 +113,21 @@ def test_a_page_missing_an_instrument_still_gets_its_bars_as_rests():
     assert drum.find("measure/note/rest") is not None
 
 
+def test_late_staff_enters_in_its_printed_system_not_at_the_start_of_the_page():
+    from xml.etree import ElementTree as ET
+
+    lead_in = score(part('a', 'Voice', [measure(note(10, 20))] * 2))
+    entrance = score(part('a', 'Voice', [measure(note(10, 20))]),
+                     part('b', 'Flute', [measure(note(30, 40))]))
+    merged = merge_systems([(lead_in, 0), (entrance, 0)], {0: (3, 4), 1: (4, 4)},
+                           0, [(0, 0), (0, 400)], order=['Voice', 'Flute'])
+    flute = ET.fromstring(merged).findall('part')[1].findall('measure')
+    assert [m.get('number') for m in flute] == ['1', '2', '3']
+    assert [m.find('note/rest') is not None for m in flute] == [True, True, False]
+    assert [m.findtext('note/duration') for m in flute] == ['12', '12', '4']
+    assert 'imgpos: 30, 440' in merged
+
+
 def test_a_monophonic_instrument_is_not_left_with_an_empty_second_staff():
     from server.omr_system_merge import demote_single_staff_instruments
 
