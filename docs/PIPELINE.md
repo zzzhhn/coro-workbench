@@ -8,6 +8,49 @@ acceptance. Bobby's ear and the human reference score are.
 Legend: solid = runs in production; dashed = in progress on a branch;
 `(eval)` = evaluation only, never feeds inference.
 
+## 2026-12-04 · 三首歌同一个 A/B：补上和声地板，女高不再断
+
+只在《Out of Time》上量容易把「这首歌的特殊性」当成通用收益。这一轮把《空耳》、
+NewJeans《Attention》和《Out of Time》都跑同一组对照：同一源谱、同一 Solo、同样
+速度与编制，只切 `harmonyTexture` 与 `sopranoEnsemble`。
+
+```mermaid
+flowchart TD
+  S[源谱: 主唱 / 低音 / 和弦] --> L[低音落位]
+  L --> G{该和弦有源低音吗?}
+  G -->|有| K[照源低音]
+  G -->|无| F[用该和弦自己的低音补<br/>bassContinuity=chord]
+  S --> U[上三声部选音]
+  U --> V{换和弦?}
+  V -->|是| R[重新落字·允许先前休止的声部进入]
+  V -->|否| H[保持]
+  R --> C[禁止与主唱半音]
+  H --> C
+  K --> C
+  F --> C
+  C --> O[谱面 · 分轨 · 总混]
+```
+
+**两个真实空档**
+
+1. 源低音比它托住的和声稀疏得多：《Attention》的 183 个源低音里绝大多数只有
+   0.375 拍，照搬后 79 个小节有 47 个小节低音覆盖不足 40%，整段合唱没有底。
+2. 「主唱唱得满就不另起女高」这条规则也切断了已经在唱的女高；一小节两个和弦
+   的短槽则完全拿不到任务。
+
+| A → B | 四声部齐发 | 和弦音覆盖 | 与主唱半音 |
+| --- | --- | --- | --- |
+| 《Out of Time》 | 0.784 → 0.784 | 0.819 → **0.829** | 0 → 0 |
+| 《空耳》 | 0.700 → **0.714** | 0.820 → **0.843** | 1 → **0** |
+| 《Attention》 | 0.750 → 0.750 | 0.824 → **0.835** | 2 → **0** |
+
+低音覆盖率：《Attention》0.39 → **0.60**，《Out of Time》不变。两首带半音撞主唱
+的歌都清零了，这是这一轮最实在的一条。
+
+`harmonyTexture`、`sopranoEnsemble`、`bassContinuity` 三项都默认关闭，旧编配逐字节
+不变（有测试守着），界面上分别对应「内声部随和弦换字」「女高随合唱入拍」
+「低音补满和弦空档」。
+
 ## 2026-12-04 · 女高在主唱不换气的小节也进入；指标改用和弦实际音
 
 「女高只答句」还有一个残留：主唱连续短音反复的小节里没有够长的换气空档，
