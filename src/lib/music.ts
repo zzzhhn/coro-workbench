@@ -533,6 +533,7 @@ export function validateProject(project: ScoreProject): string[] {
       (options.variant !== undefined && (!Number.isSafeInteger(options.variant) || options.variant < 0)) ||
       (options.engine !== undefined && !Object.hasOwn(arrangementMethods, options.engine)) ||
       (options.groovePhrasing !== undefined && options.groovePhrasing !== 'responsive' && options.groovePhrasing !== 'pulse') ||
+      (options.grooveHarmony !== undefined && options.grooveHarmony !== 'written-blocks') ||
       (options.sopranoDevelopment !== undefined && options.sopranoDevelopment !== 'whole-song') ||
       (options.sopranoEnsemble !== undefined && !['choir', 'plain'].includes(options.sopranoEnsemble)) ||
       (options.harmonyTexture !== undefined && !['static', 'colored'].includes(options.harmonyTexture)) ||
@@ -1491,7 +1492,9 @@ function xmlHarmony(chord: ChordEvent, offset: number, divisions: number): strin
   // The printed suffix stays in kind@text; the kind value is what other programs play.
   const kind = musicXmlKind(suffix);
   const bass = chord.symbol.match(/\/([A-G])([#b]?)$/);
-  return `<harmony><root><root-step>${match[1]}</root-step>${match[2] ? `<root-alter>${match[2] === '#' ? 1 : -1}</root-alter>` : ''}</root><kind text="${xmlText(suffix)}">${kind}</kind>${bass ? `<bass><bass-step>${bass[1]}</bass-step>${bass[2] ? `<bass-alter>${bass[2] === '#' ? 1 : -1}</bass-alter>` : ''}</bass>` : ''}<offset>${Math.round(offset * divisions)}</offset></harmony>`;
+  const addedNinth = ['add9', 'add2', 'm(add9)'].includes(suffix)
+    ? '<degree><degree-value>9</degree-value><degree-alter>0</degree-alter><degree-type>add</degree-type></degree>' : '';
+  return `<harmony><root><root-step>${match[1]}</root-step>${match[2] ? `<root-alter>${match[2] === '#' ? 1 : -1}</root-alter>` : ''}</root><kind text="${xmlText(suffix)}">${kind}</kind>${bass ? `<bass><bass-step>${bass[1]}</bass-step>${bass[2] ? `<bass-alter>${bass[2] === '#' ? 1 : -1}</bass-alter>` : ''}</bass>` : ''}${addedNinth}<offset>${Math.round(offset * divisions)}</offset></harmony>`;
 }
 
 interface XmlConnections {

@@ -139,6 +139,7 @@ export function changeArrangementMethod(
     // other method clears these groove-only options rather than leaking them.
     ...(full ? { harmonyTexture: 'colored' as const, sopranoEnsemble: 'choir' as const, bassContinuity: 'chord' as const }
       : { harmonyTexture: undefined, sopranoEnsemble: undefined, bassContinuity: undefined }),
+    grooveHarmony: method.engine === 'groove' ? options.grooveHarmony : undefined,
     engine: method.engine,
     accompanimentIds: method.accompanimentIds,
     bassPartId: method.bassPartId,

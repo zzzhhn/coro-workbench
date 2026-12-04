@@ -2,6 +2,7 @@ import { metronomeGrid } from './audio';
 import { frozenFormPlan } from './auditionPlan';
 import { validWrittenSections } from './arrangementEngines';
 import { ensembleSoprano } from './ensembleSoprano';
+import { refineGrooveBlocks } from './grooveWrittenBlocks';
 import { inferChords, inspectArrangement, recommendLeadPart } from './arrange';
 import { beatsPerBar, newId, transposeChordSymbol, transposeKey, validateProject } from './music';
 import type { ArrangementOptions, ArrangementSectionPlan, ChordEvent, NoteEvent, ScorePart, ScoreProject } from './types';
@@ -492,13 +493,17 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
   const sections = frozen?.sections ?? scoreForm(source, lead, bar);
   const leadNotes = lead.map(n => ({ ...n, midi: n.midi + transpose }));
   const writtenChords = source.chords.filter(chord => chord.pitches.length);
-  project.chords = (writtenChords.length ? writtenChords : inferChords(source)).map(chord => ({
+  if (!writtenChords.length && source.source.analysis?.quality?.['harmony.preserveGaps'] === true && options.grooveHarmony === 'written-blocks')
+    throw new Error('源谱只标了 N.C.（无和弦）。请先确认和弦，不会用键盘推断覆盖它。');
+  const bassPart = source.parts.find(p => p.id === options.bassPartId && p.id !== leadPart.id) ??
+    source.parts.find(p => p.role === 'bass' && p.id !== leadPart.id);
+  const harmony = writtenChords.length ? writtenChords : inferChords(source);
+  const useBlocks = !source.chords.length && source.source.kind !== 'audio' && options.grooveHarmony === 'written-blocks';
+  project.chords = (useBlocks ? refineGrooveBlocks(source, harmony, leadPart.id, bassPart) : harmony).map(chord => ({
     ...chord, symbol: transposeChordSymbol(chord.symbol, transpose),
     pitches: chord.pitches.map(n => n + transpose).filter(n => n >= 0 && n <= 127),
   })).filter(chord => chord.pitches.length && chord.start < total - EPS).sort((a, b) => a.start - b.start);
   if (!project.chords.length) throw new Error('律动编配需要可读的和弦或可推断和声的伴奏。');
-  const bassPart = source.parts.find(p => p.id === options.bassPartId && p.id !== leadPart.id) ??
-    source.parts.find(p => p.role === 'bass' && p.id !== leadPart.id);
   const sourceBass = bassPart ? mono(asPitched(bassPart.notes), true) : [];
   const selected = new Set(options.accompanimentIds);
   const cueParts = source.parts.filter(p => selected.has(p.id) && p.role === 'instrument' && p.id !== bassPart?.id && p.id !== leadPart.id);
@@ -646,6 +651,7 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
   if (!writtenChords.length) report.warnings.push('源谱没有可用的和弦标记，伴唱使用推断和弦，请对照原曲。');
   report.changes = [
     `Solo 保留已选主旋律的 ${leadNotes.length} 个发声音符、起拍和时值。`,
+    ...(useBlocks ? [`键盘与低音共同支持 ${project.chords.filter(c => c.start % bar > EPS).length} 次小节内换和弦；其余沿用整小节推断。`] : []),
     ...(choirSoprano ? ['女高在和声不冲撞主唱时补满铺底，答句仍保留在主唱换气处。'] : []),
     ...(colored ? ['内声部在每次换和弦时重新落字；换和弦后仍空闲的声部从和弦起点进入，谐音不和主唱相撞。'] : []),
     sourceBass.length ? (levels ? 'Bass 依乐句保留源轨支点，在收束处留出空间。' : 'Bass 保留独立源轨的起音与音级，移入可唱音区。') : 'Bass 按和弦到点支撑。',
