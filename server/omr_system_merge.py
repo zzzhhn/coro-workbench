@@ -256,10 +256,16 @@ def concatenate_by_name(page_paths, destination) -> None:
     joining by id would move one instrument's bars into another's staff.
     """
     roots = [ET.fromstring(path.read_text(encoding='utf-8')) for path in page_paths]
-    order, parts = [], {}
+    order, parts, printed_kit_headers = [], {}, {}
     offset = 0
     for root in roots:
         headers = {node.get('id'): node.findtext('part-name') for node in root.findall('part-list/score-part')}
+        for header in root.findall('part-list/score-part'):
+            if header.findtext('part-name') == 'Drumset' and header.find('midi-instrument/midi-unpitched') is not None:
+                # The complete printed-kit pass uses the same per-key IDs on
+                # every page; later notes must keep their instrument definitions.
+                printed_kit_headers['Drumset'] = [deepcopy(n) for n in header if n.tag in ('score-instrument', 'midi-instrument')
+                                                  and (n.get('id') or '').startswith('pdf-kit-D')]
         page_bars = max((len(part.findall('measure')) for part in root.findall('part')), default=0)
         for part in root.findall('part'):
             name = headers.get(part.get('id'), '')
@@ -278,6 +284,7 @@ def concatenate_by_name(page_paths, destination) -> None:
     for index, name in enumerate(order):
         entry = ET.SubElement(part_list, 'score-part', id='P%d' % (index + 1))
         ET.SubElement(entry, 'part-name').text = display_name(name)
+        entry.extend(printed_kit_headers.get(name, []))
     for index, name in enumerate(order):
         part = ET.SubElement(score, 'part', id='P%d' % (index + 1))
         part.extend(parts[name])

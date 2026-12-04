@@ -585,6 +585,34 @@ def _homr_attempt(directory: Path, pages: list[Path], status: OmrStatus, text_so
         evidence_path = directory / "text-evidence.json"
         if evidence_path.is_file():
             text_evidence = json.loads(evidence_path.read_text(encoding="utf-8")).get("pages", [])
+    if system_stats and text_source and text_source.suffix.lower() == '.pdf':
+        # Only the per-system join has independently counted bars for the kit.
+        # Rewrite copies before review so its note IDs and the playable XML agree.
+        from .omr_homr_kit import replace_homr_kit
+        try:
+            import pypdfium2
+            from PIL import Image
+            clocks = read_json(directory / 'system-recognition.json')['pages']
+            if len(clocks) == len(inputs) == len(page_xml):
+                pages_for_kit = []
+                for path, image, clock in zip(page_xml, inputs, clocks):
+                    if int(image.stem.split('-')[-1]) != clock['page']:
+                        break
+                    with Image.open(image) as opened:
+                        pages_for_kit.append((clock['page'], opened.size, path.read_text(encoding='utf-8'), clock['systemMeasures']))
+                if len(pages_for_kit) == len(inputs):
+                    with pypdfium2.PdfDocument(text_source) as doc:
+                        kit = replace_homr_kit(doc, pages_for_kit)
+                    if kit:
+                        xmls, receipt = kit
+                        updated = [path.with_suffix('.kit.musicxml') for path in page_xml]
+                        for path, xml in zip(updated, xmls):
+                            path.write_text(xml, encoding='utf-8')
+                        atomic_json(directory / 'printed-kit.json', receipt)
+                        page_xml = updated
+                        notices.append(f"已按印刷鼓谱重建 {receipt['bars']} 个有击打的小节、{receipt['hits']} 个鼓音头；请核对鼓件和节奏。")
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError, ET.ParseError) as error:
+            logging.warning('Printed kit unavailable; keeping original pages: %s', error)
     try:
         stats["review"] = _homr_review(directory, inputs, page_xml, counts, text_evidence)
     except Exception:  # noqa: BLE001 - review geometry is optional; the score must still import
@@ -741,9 +769,8 @@ def _recognize_systems(directory: Path, inputs: list[Path], page_xml: list[Path]
             counts.append(len(__import__('xml.etree.ElementTree', fromlist=['ElementTree'])
                                 .fromstring(merged).findall('part')))
             evidence.append({'page': page['page'], 'systems': len(runs), 'instruments': names,
-                             'systemMeasures': [len(__import__('xml.etree.ElementTree', fromlist=['ElementTree']).fromstring(xml).findall('part/measure')[0])
-                                                if __import__('xml.etree.ElementTree', fromlist=['ElementTree']).fromstring(xml).findall('part/measure') else 0
-                                                for xml, _ in runs]})
+                             'systemMeasures': [max((len(p.findall('measure')) for p in ET.fromstring(xml).findall('part')),
+                                                    default=0) for xml, _ in runs]})
         atomic_json(directory / 'system-recognition.json', {'pages': evidence, 'regroupedSystems': regrouped_systems})
         return merged_paths, {'pages': len(evidence), 'systems': sum(item['systems'] for item in evidence),
                               'partsPerPage': counts, 'regroupedSystems': len(regrouped_systems)}
