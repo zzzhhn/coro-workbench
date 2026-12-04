@@ -149,6 +149,30 @@ def _printed_arcs(document, page_number):
     return out
 
 
+def _ledger_rules(document, page_number):
+    """(left, right, y) of short horizontal stroked rules: ledger lines."""
+    from ctypes import byref, c_int
+
+    from pypdfium2 import raw
+
+    page = document[page_number - 1]
+    try:
+        height = page.get_size()[1]
+        out = []
+        for obj in page.get_objects(filter=[raw.FPDF_PAGEOBJ_PATH], max_depth=1):
+            if raw.FPDFPath_CountSegments(obj) != 2:
+                continue
+            fill, stroke = c_int(), c_int()
+            if not raw.FPDFPath_GetDrawMode(obj, byref(fill), byref(stroke)) or not stroke.value:
+                continue
+            left, bottom, right, top = obj.get_bounds()
+            if 40 < right - left < 300 and top - bottom < 30:
+                out.append((left, right, height - (top + bottom) / 2))
+        return out
+    finally:
+        page.close()
+
+
 def _barlines(stems, staff):
     """x of every barline crossing this staff (wide strokes spanning it)."""
     s = staff.space
@@ -199,6 +223,9 @@ def _tie_ends(document, page_number):
 
 def _whole_tie_carries(records):
     """Propagate an explicit sign only across consecutive, unambiguously joined heads."""
+    import re
+
+    held = {}
     lanes = defaultdict(list)
     for event, staff, explicit, arcs in records:
         lanes[event.part, event.rank, event.step, event.octave].append((event, staff, explicit, arcs))
@@ -218,6 +245,7 @@ def _whole_tie_carries(records):
     for lane in lanes.values():
         before = None
         supported = False
+        prev_bar = None
         for n, staff, explicit, arcs in sorted(lane, key=lambda r: (r[0].page, r[0].system, r[0].x)):
             joined = False
             if before and supported and not explicit and n.length == 4:
@@ -232,7 +260,38 @@ def _whole_tie_carries(records):
                         joined = len(a) == len(b) == 1 and a[0][3]*b[0][3] > 0
                     if joined:
                         n.alter = prev.alter
-            before, supported = (n, staff, arcs), explicit or joined
+            # A sign holds to the barline, so a later head of the same pitch in
+            # the bar is as well supported as the signed one (G-flat chord,
+            # re-struck as a tied half note, then tied over the barline).
+            same_bar = (before is not None and supported and prev_bar == (n.page, n.system, n.measure)
+                        and n.alter == before[0].alter)
+            before, supported = (n, staff, arcs), explicit or joined or same_bar
+            prev_bar = (n.page, n.system, n.measure)
+            held[id(n)] = supported
+
+    # The merge key follows braces, so one printed staff can change its number
+    # at a system break (Synth 4 → Synth 3) while a tie runs across it. Carry
+    # the sign only when both tie halves are found and exactly one source fits.
+    family = lambda name: re.sub(r'\s+\d+$', '', name or '')
+    records = list(records)
+    for n, staff, explicit, arcs in records:
+        if explicit or n.length != 4:
+            continue
+        incoming = [v for v in ends(n, staff, arcs, True) if 0 < (n.x - v[0]) / staff.space < 3.5]
+        if len(incoming) != 1:
+            continue
+        sources = []
+        for prev, old_staff, prev_explicit, old_arcs in records:
+            if (prev is n or prev.part == n.part or family(prev.part) != family(n.part) or prev.rank != n.rank
+                    or (prev.step, prev.octave) != (n.step, n.octave) or prev.measure + 1 != n.measure
+                    or (prev.page, prev.system) == (n.page, n.system) or not held.get(id(prev))
+                    or n.page not in (prev.page, prev.page + 1)):
+                continue
+            outgoing = [v for v in ends(prev, old_staff, old_arcs, False) if abs(v[1] - old_staff.right) < old_staff.space]
+            if len(outgoing) == 1 and outgoing[0][3] * incoming[0][3] > 0:
+                sources.append(prev)
+        if len(sources) == 1 and n.alter != sources[0].alter:
+            n.alter = sources[0].alter
 
 
 def printed_events(document, page_count):
@@ -307,6 +366,7 @@ def printed_events(document, page_count):
                 next_measure += len(edges)
         arcs = _printed_arcs(document, page_number)
         endpoints = _tie_ends(document, page_number)
+        rules = _ledger_rules(document, page_number)
         spelled: list[tuple] = []  # (glyph, alter) of heads already read
         local: dict[tuple, int] = {}
         for glyph in sorted(glyphs, key=lambda g: g.left):
@@ -325,6 +385,24 @@ def printed_events(document, page_count):
                                if stem.top < entry[1].bottom and stem.bottom > entry[1].top]
                     if len(crossed) == 1:
                         owner = crossed[0]
+                else:
+                    # A whole note has no stem. Its ledger lines run from the
+                    # head towards the staff it belongs to.
+                    s = owner[1].space
+                    ledgers = [y for left, right, y in rules if left - 1 <= glyph.x <= right + 1
+                               and .3 * s < abs(y - glyph.y) < 4 * s]
+                    # The ledger nearest a staff sits one space outside its
+                    # edge line; a chord-mate's ledger on the far side does not.
+                    def continues(entry):
+                        staff_ = entry[1]
+                        edge = staff_.top if glyph.y < staff_.top else staff_.bottom if glyph.y > staff_.bottom else None
+                        if edge is None:
+                            return False
+                        between = [y for y in ledgers if min(edge, glyph.y) - .3 * s < y < max(edge, glyph.y) + .3 * s]
+                        return bool(between) and abs(abs(min(between, key=lambda y: abs(y - edge)) - edge) - staff_.space) < .2 * staff_.space
+                    side = [entry for entry in owners if continues(entry)]
+                    if len(side) == 1:
+                        owner = side[0]
             _, staff, clef, fifths, name, (system, rank) = owner
             s = staff.space
             if clef == 'perc' or not staff.top - 5 * s <= glyph.y <= staff.bottom + 5 * s:
@@ -566,14 +644,23 @@ def sequence_accuracy(reference, recognized, space=83.0, *, same_measure=False):
         # A chord with a second puts heads on both sides of the stem, about a
         # head width apart; chain heads into one column within 1.3 spaces.
         ordered = sorted(items, key=lambda item: (item.system, item.x))
-        start = None
+        start, members = None, []
         for item in ordered:
-            if start is None or item.system != start.system or item.x - start.x > 1.3 * space:
-                start = item
+            # A whole-note second has no stem to share: the displaced head sits
+            # a full head width right, a step (half a space) from a chord tone.
+            second = any(abs(item.y - other.y) <= .6 * space and item.x - other.x <= 1.6 * space
+                         and item.kind == other.kind == 'note' for other in members)
+            if start is None or item.system != start.system or (item.x - start.x > 1.3 * space and not second):
+                start, members = item, []
+            members.append(item)
             column[id(item)] = start.x
 
     def printed_order(item):
         # Systems top to bottom, columns left to right, chord tones low to high.
+        # A whole-bar rest is centred in the bar by convention; it still
+        # starts on the downbeat, so it reads before the bar's other columns.
+        if same_measure and item.kind == 'rest' and item.length == 4:
+            return (item.system, -float('inf'), False, -item.y)
         return (item.system, column[id(item)], item.kind != 'rest', -item.y)
 
     def found_order(item):
@@ -582,28 +669,38 @@ def sequence_accuracy(reference, recognized, space=83.0, *, same_measure=False):
     totals = {'notes': 0, 'notesExact': 0, 'notesPitch': 0, 'rests': 0, 'restsExact': 0,
               'recognizedNotes': 0, 'recognizedRests': 0}
     per_part = {}
+    misses = []
     for key, items in printed.items():
         want = _tokens(items, printed_order)
         got = _tokens(found.get(key, []), found_order)
         part = per_part.setdefault(key[1], {'notes': 0, 'notesExact': 0, 'notesPitch': 0, 'rests': 0, 'restsExact': 0})
         # Align on pitch and kind; value is scored on the pairs.
+        # Pitch agreement aligns on kind and pitch. Exactness aligns on the
+        # whole token: identical rests otherwise let an extra rest steal the
+        # pairing of the correct ones and count them wrong.
         matcher = SequenceMatcher(None, [t[:4] for t in want], [t[:4] for t in got], autojunk=False)
         for block in matcher.get_matching_blocks():
             for offset in range(block.size):
-                a, b = want[block.a + offset], got[block.b + offset]
-                same_value = a[4] is not None and a[4] == b[4]
-                if a[0] == 'note':
+                if want[block.a + offset][0] == 'note':
                     totals['notesPitch'] += 1
                     part['notesPitch'] += 1
-                    totals['notesExact'] += same_value
-                    part['notesExact'] += same_value
-                else:
-                    totals['restsExact'] += same_value
-                    part['restsExact'] += same_value
-        for token in want:
+        paired = set()
+        exact = SequenceMatcher(None, [t if t[4] is not None else (*t[:4], 'unknown') for t in want], got, autojunk=False)
+        for block in exact.get_matching_blocks():
+            for offset in range(block.size):
+                a = want[block.a + offset]
+                paired.add(block.a + offset)
+                field = 'notesExact' if a[0] == 'note' else 'restsExact'
+                totals[field] += 1
+                part[field] += 1
+        for index, token in enumerate(want):
             field = 'notes' if token[0] == 'note' else 'rests'
             totals[field] += 1
             part[field] += 1
+            if index not in paired:
+                misses.append({'page': key[0] + 1, 'part': key[1], 'staff': key[2], 'measure': key[3],
+                               'printed': list(map(str, token)),
+                               'recognized': [list(map(str, t)) for t in got]})
     for key, items in found.items():
         for item in items:
             totals['recognizedNotes' if item.kind == 'note' else 'recognizedRests'] += 1
@@ -614,6 +711,7 @@ def sequence_accuracy(reference, recognized, space=83.0, *, same_measure=False):
         'restExactAccuracy': ratio(totals['restsExact'], totals['rests']),
         'symbolExactAccuracy': ratio(totals['notesExact'] + totals['restsExact'], totals['notes'] + totals['rests']),
         'counts': totals,
+        'misses': misses,
         'parts': {name: {'notes': value['notes'], 'pitch': ratio(value['notesPitch'], value['notes']),
                          'exact': ratio(value['notesExact'], value['notes']),
                          'rests': value['rests'], 'restExact': ratio(value['restsExact'], value['rests'])}
