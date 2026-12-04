@@ -74,3 +74,32 @@ it('stays optional on the groove engine and only changes the soprano', () => {
   expect(generateArrangementVersion(source, ensemble, result).identical).toBe(true);
   expect(generateArrangementVersion(source, options, base).identical).toBe(true);
 });
+
+it('fills the soprano under the solo instead of only answering, and adds no foreign tone', () => {
+  const source = createDemoProject();
+  source.timeSignature = [4, 4];
+  source.measures = 6;
+  delete source.source.arrangementSections;
+  const lead = source.parts[0];
+  source.parts = [lead];
+  lead.notes = Array.from({ length: 6 }, (_, i) => [
+    note('lead-a' + i, i * 4 + .5, 62, .75), note('lead-b' + i, i * 4 + 1, 64, 1), note('lead-c' + i, i * 4 + 3, 65, .75),
+  ]).flat();
+  const harmony = [[50, 54, 57], [55, 59, 62], [57, 61, 64]];
+  const symbols = ['D', 'G', 'A'];
+  source.chords = Array.from({ length: 12 }, (_, i) => chord(2 * i, 2, symbols[i % 3], harmony[i % 3]));
+  const options: ArrangementOptions = { preset: 'solo-satb', engine: 'groove', groovePhrasing: 'pulse',
+    style: 'pop', difficulty: 'medium', transpose: 0, leadPartId: lead.id, percussion: false };
+  const answering = generateArrangementVersion(source, options).project;
+  const filling = generateArrangementVersion(source, { ...options, sopranoEnsemble: 'choir' }).project;
+  const sounding = (project: typeof answering) =>
+    project.parts[1].notes.filter((n) => n.midi !== null).reduce((sum, n) => sum + n.duration, 0);
+  expect(sounding(filling)).toBeGreaterThan(sounding(answering));
+  // Every soprano pitch still belongs to the chord sounding under it.
+  const chords = filling.chords.filter((c) => c.pitches.length);
+  for (const n of filling.parts[1].notes) {
+    if (n.midi === null) continue;
+    const under = chords.find((c) => c.start <= n.start + 1e-6 && c.start + c.duration > n.start + 1e-6);
+    if (under) expect(under.pitches.map((p) => ((p % 12) + 12) % 12)).toContain(((n.midi % 12) + 12) % 12);
+  }
+});

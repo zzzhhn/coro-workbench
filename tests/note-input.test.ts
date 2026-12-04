@@ -11,12 +11,14 @@ import {
   nextIssue,
   reviewIssues,
   setNoteDuration,
+  setNoteEntryValue,
   setNotePitch,
   toggleDot,
   toggleTriplet,
 } from '../src/lib/noteInput';
 import { fromMusicXml, toMusicXml, validateProject } from '../src/lib/music';
 import type { NoteEvent } from '../src/lib/types';
+import { createProjectBundle, importProjectBundle } from '../src/lib/projectBundle';
 
 const note = (
   id: string,
@@ -88,6 +90,34 @@ describe('duration edits keep neighbours in place', () => {
         .filter((i) => i.kind === 'overlap')
         .map((i) => i.noteId),
     ).toEqual(['b', 'c']);
+  });
+  it('changes note and rest values atomically and remembers the last pitch in a portable project', async () => {
+    const p = project([
+      note('a', 0, 1, 69, { tieTo: 'b', confidence: 0.5, lyric: '夜', staff: 1, voice: '2' }),
+      note('b', 1, 1, 69, { staff: 1, voice: '2' }),
+    ]);
+    const selection = sel(p, 'a');
+    expect(setNoteEntryValue(p, selection, 1, false).project).toBe(p);
+    const edit = setNoteEntryValue(p, selection, 2, true);
+    const rest = edit.project.parts[0].notes[0];
+    expect(edit.overlaps).toBe(1);
+    expect(rest).toMatchObject({ start: 0, duration: 2, midi: null, restMidi: 69, lyric: '夜', staff: 1, voice: '2' });
+    expect(rest.tieTo).toBeUndefined();
+    expect(rest.confidence).toBeUndefined();
+    expect(p.parts[0].notes[0]).toMatchObject({ midi: 69, tieTo: 'b', duration: 1 });
+    const bundle = await createProjectBundle({ source: edit.project, active: 'source', savedAt: p.updatedAt }, false);
+    const reopened = await importProjectBundle(new File([new Uint8Array(bundle)], 'rest.coro'));
+    const shorter = setNoteEntryValue(reopened.source, selection, 0.125, true).project;
+    const restored = setNoteEntryValue(shorter, selection, 0.25, false).project;
+    expect(restored.parts[0].notes[0]).toMatchObject({ start: 0, duration: 0.25, midi: 69, lyric: '夜', staff: 1, voice: '2' });
+    expect(restored.parts[0].notes[0].restMidi).toBeUndefined();
+    expect(restored.parts[0].notes[1].start).toBe(1);
+  });
+  it('uses the selected staff for a native rest without a remembered pitch', () => {
+    const p = project([note('rest', 0, 1, null, { staff: 2 })]);
+    p.parts[0].staves = [{ number: 1, clef: 'treble' }, { number: 2, clef: 'bass' }];
+    const converted = setNoteEntryValue(p, sel(p, 'rest'), 0.5, false).project;
+    expect(converted.parts[0].notes[0]).toMatchObject({ midi: 48, staff: 2, duration: 0.5 });
   });
   it('dot and triplet toggle round-trip and survive MusicXML export', () => {
     const p = base();

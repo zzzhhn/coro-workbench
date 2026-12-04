@@ -158,3 +158,21 @@ def test_performance_marks_and_ocr_spellings_are_not_lyrics_but_sung_words_are()
         assert is_mark(word), word
     for word in ["Ach", "die", "Lied", "Pferde", "Sonne", "Prima", "Dolor", "Pedro", "Fin", "mit"]:
         assert not is_mark(word), word
+
+
+def test_noncharacters_from_pdf_text_layer_never_break_the_page():
+    # The real "Out of Time" PDF carries U+FFFE between a staff name and its
+    # marker glyph. Writing that into XML made the whole page unparseable and
+    # the homr upload failed after recognition had finished.
+    boxes = [
+        TextBox("Piano \ufffe", (20, 104, 95, 116)),
+        TextBox("la\ufffe", (190, 125, 210, 132)),
+        TextBox("G7\ufffe", (590, 90, 610, 97)),
+    ]
+    new, evidence = apply_text_layer(XML, STAFF, (1000, 1000), boxes)
+    root = ET.fromstring(new)  # must parse
+    assert root.findtext("part-list/score-part/part-name") == "Piano"
+    assert lyrics(new) == [("C", "1", "single", "la")]
+    assert root.findall("part/measure")[1].findtext("harmony/root/root-step") == "G"
+    assert note_signature(XML) == note_signature(new)
+    assert evidence["lyrics"] == 1

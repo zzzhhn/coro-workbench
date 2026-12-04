@@ -484,6 +484,16 @@ def _homr_attempt(directory: Path, pages: list[Path], status: OmrStatus, text_so
     page_xml = [work / (page.stem + ".musicxml") for page in inputs]
     missing = [index + 1 for index, path in enumerate(page_xml) if not path.is_file()]
     stats = {"engineExit": code, "pagesMissing": missing}
+    system_stats = None
+    if not missing:
+        systems = _recognize_systems(directory, inputs, page_xml, text_source, source, local_home, status)
+        # Replace only the pages where homr collapsed several staves into one
+        # part; a page it grouped correctly already reads every instrument and
+        # re-cropping it only risks losing ledger lines.
+        if systems:
+            merged_pages, broken = _replace_broken_pages(directory, inputs, page_xml, systems[0], source, local_home)
+            if broken:
+                page_xml, system_stats = merged_pages, systems[1]
     if missing:
         return None, [], stats
     notices = []
@@ -492,6 +502,8 @@ def _homr_attempt(directory: Path, pages: list[Path], status: OmrStatus, text_so
         root = ET.fromstring(path.read_bytes())
         counts.append(len(root.findall("part")))
     stats["partsPerPage"] = counts
+    if system_stats:
+        stats["systems"] = system_stats
     if len(set(counts)) > 1:
         # homr's page merge pairs parts by order; different counts would drop or
         # misplace music, so name the pages instead of merging silently.
@@ -582,8 +594,165 @@ def _homr_attempt(directory: Path, pages: list[Path], status: OmrStatus, text_so
         return page_xml[0], notices, stats
     merged = work / "merged.musicxml"
     status.update(86, "merging", "按页顺序连接各页小节与声部。", pages=count)
-    _run_logged([str(source / ".venv" / "bin" / "python"), "-c", HOMR_MERGE, str(merged), *map(str, page_xml)], source, _homr_env(local_home), log_path, time.monotonic() + 120, status)
+    if system_stats:
+        # Pages now come from two sources with different part orders, so join
+        # by printed instrument name, not by part id.
+        from .omr_system_merge import concatenate_by_name
+        concatenate_by_name(page_xml, merged)
+    else:
+        _run_logged([str(source / ".venv" / "bin" / "python"), "-c", HOMR_MERGE, str(merged), *map(str, page_xml)], source, _homr_env(local_home), log_path, time.monotonic() + 120, status)
+    if merged.is_file():
+        from .omr_system_merge import demote_single_staff_instruments
+
+        cleaned, demoted = demote_single_staff_instruments(merged.read_text(encoding='utf-8'), [])
+        if demoted:
+            merged.write_text(cleaned, encoding='utf-8')
+            notices.append(f"把 {('、'.join(sorted(set(demoted))))} 的双谱表合回单谱表：它们是单行乐器，原识别出的左手谱表为空。")
     return (merged if merged.is_file() else None), notices, stats
+
+
+def _bars_of(paths: list[Path]) -> list[int]:
+    return [max((len(part.findall('measure')) for part in ET.fromstring(path.read_bytes()).findall('part')), default=0)
+            for path in paths]
+
+
+def _replace_broken_pages(directory: Path, inputs: list[Path], before: list[Path],
+                          after: list[Path], source: Path, local_home: Path):
+    """Swap in per-system pages only where homr collapsed several staves.
+
+    homr writes one part per printed staff when it grouped a page correctly;
+    on a page whose system carries a different instrumentation it folds
+    everything into a single part. Those pages are re-read system by system,
+    the rest keep homr's page result untouched.
+    """
+    expected = _system_part_counts(directory, inputs, source, local_home)
+    if expected is None or len(expected) != len(before):
+        return before, False
+    chosen, changed = [], False
+    for index, (page_before, page_after, want) in enumerate(zip(before, after, expected)):
+        actual = len(ET.fromstring(page_before.read_bytes()).findall('part'))
+        if want and actual < want:
+            chosen.append(page_after)
+            changed = True
+        else:
+            chosen.append(page_before)
+    return chosen, changed
+
+
+def _system_part_counts(directory: Path, inputs: list[Path], source: Path, local_home: Path) -> list[int] | None:
+    """Printed staff count for each page, read from its engraved PDF."""
+    from .omr_systems import system_plan
+
+    document = None
+    try:
+        import pypdfium2
+
+        document = pypdfium2.PdfDocument(directory / 'source.pdf')
+        plan = system_plan(document, list(range(1, len(inputs) + 1)))
+        return [len(page['staves']) for page in plan] if plan else None
+    except Exception:
+        import logging
+
+        logging.exception('Could not read printed staff counts')
+        return None
+    finally:
+        if document is not None:
+            document.close()
+
+
+def _recognize_systems(directory: Path, inputs: list[Path], page_xml: list[Path],
+                       text_source: Path | None, homr_source: Path, local_home: Path,
+                       status: OmrStatus):
+    """Re-recognize engraved pages one system at a time.
+
+    A page whose systems hold different instrumentations (a conductor's score)
+    makes homr's per-page grouping collapse into one part with far too many
+    bars. Cropping each system from the engraved PDF and recognizing it alone
+    keeps the grouping; the runs are then joined by printed instrument name.
+    """
+    if text_source is None or text_source.suffix.lower() != '.pdf':
+        return None
+    try:
+        import pypdfium2
+
+        from .omr_system_merge import merge_systems
+        from .omr_systems import split_page, system_plan
+    except ImportError:
+        return None
+    document = None
+    try:
+        document = pypdfium2.PdfDocument(text_source)
+        numbers = list(range(1, len(inputs) + 1))
+        plan = system_plan(document, numbers)
+        if not plan or sum(len(page['groups']) for page in plan) <= len(plan):
+            return None
+        work = directory / 'recognized-homr' / 'systems'
+        work.mkdir(exist_ok=True)
+        crops_dir = work / 'crops'
+        crops_dir.mkdir(exist_ok=True)
+        merged_paths, evidence, counts, regrouped_systems = [], [], [], []
+        # Every page must carry the full instrument list, or the page join
+        # pairs different parts and the whole score after it shifts.
+        all_names = []
+        for page in plan:
+            for key in page['order']:
+                if key not in all_names:
+                    all_names.append(key)
+        for page, image in zip(plan, inputs):
+            status.check_cancelled()
+            crops = split_page(image, page, crops_dir)
+            runs, names, meters, offsets = [], [], {}, []
+            for crop in crops:
+                command = [str(homr_source / '.venv' / 'bin' / 'homr'), '--no-title', str(crop['path'])]
+                log = work / (crop['path'].stem + '.log')
+                code = _run_logged(command, homr_source, _homr_env(directory / 'runtime-home'),
+                                   log, time.monotonic() + 180, status)
+                xml_path = crop['path'].with_suffix('.musicxml')
+                if code != 0 or not xml_path.is_file():
+                    return None
+                recognized = xml_path.read_text(encoding='utf-8')
+                # homr picks its own grand staves; regroup its staves into the
+                # printed instruments so names land on the right staff. The
+                # raw crop result stays beside the regrouped copy.
+                from .omr_system_merge import regroup_staves
+                recognized, regrouped = regroup_staves(recognized, crop['localSpans'], crop['centres'])
+                if regrouped:
+                    xml_path.with_suffix('.regrouped.musicxml').write_text(recognized, encoding='utf-8')
+                    regrouped_systems.append(f"{page['page']}.{crop['system']}")
+                runs.append((recognized, 0))
+                # homr writes one part per staff, or one part carrying both
+                # staves of a grand staff. Several parts can share a printed
+                # name on one page (three synths), so key by instrument + slot,
+                # and collapse the two staves of a braced keyboard pair.
+                # The per-system plan already assigns a stable key per
+                # instrument (name + ordinal), so the same piano on every
+                # system lands in one part.
+                names.append(list(crop['keys']))
+                meters[len(runs) - 1] = (page['staves'][0]['beats'], page['staves'][0]['beat_type'])
+                # Crop -> page: homr positions are in the rendered crop, which
+                # occupies the full page width and starts at crop y0.
+                offsets.append((0.0, float(crop['y0'])))
+            if not runs:
+                return None
+            merged = merge_systems(runs, meters, page['page'] - 1, offsets, names=names, order=all_names)
+            target = work / f'page-{page["page"]:03d}.systems.musicxml'
+            target.write_text(merged, encoding='utf-8')
+            merged_paths.append(target)
+            counts.append(len(__import__('xml.etree.ElementTree', fromlist=['ElementTree'])
+                                .fromstring(merged).findall('part')))
+            evidence.append({'page': page['page'], 'systems': len(runs), 'instruments': names,
+                             'systemMeasures': [len(__import__('xml.etree.ElementTree', fromlist=['ElementTree']).fromstring(xml).findall('part/measure')[0])
+                                                if __import__('xml.etree.ElementTree', fromlist=['ElementTree']).fromstring(xml).findall('part/measure') else 0
+                                                for xml, _ in runs]})
+        atomic_json(directory / 'system-recognition.json', {'pages': evidence, 'regroupedSystems': regrouped_systems})
+        return merged_paths, {'pages': len(evidence), 'systems': sum(item['systems'] for item in evidence),
+                              'partsPerPage': counts, 'regroupedSystems': len(regrouped_systems)}
+    except Exception:
+        logging.exception('System-by-system recognition failed; keeping the page result')
+        return None
+    finally:
+        if document is not None:
+            document.close()
 
 
 def _homr_review(directory: Path, inputs: list[Path], page_xml: list[Path], parts_per_page: list[int], text_evidence: list[dict]) -> dict:

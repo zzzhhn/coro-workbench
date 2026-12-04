@@ -73,11 +73,16 @@ def select_evaluation_ids(benchmark, protocol, split):
 
 def validate_split_outputs(split, output, private):
     """A holdout evaluation cannot overwrite a pilot summary or private folder."""
-    output, private = output.resolve(), private.resolve()
+    private = private.resolve()
     if not private.is_relative_to(ROOT / "data"):
         raise ValueError("Aligned arrays and matches must stay under ignored data/")
     if split == "holdout":
-        if output in {ROOT / "evidence/phase4/vocadito-evaluation-summary.json", ROOT / "evidence/phase4/vocadito-evaluation-summary.md", ROOT / "evidence/phase4/vocadito-protocol.json", ROOT / "evidence/phase4/vocadito-decoders.json"}:
+        evidence = ROOT / "evidence/phase4"
+        protected = {(evidence / name).resolve() for name in (
+            "vocadito-evaluation-summary.json", "vocadito-evaluation-summary.md",
+            "vocadito-protocol.json", "vocadito-decoders.json",
+        )}
+        if protected.intersection((output.resolve(), output.with_suffix(".md").resolve())):
             raise ValueError("Holdout output would overwrite protected pilot evidence")
         for pilot_private in (ROOT / "data/phase4/vocadito-evaluation", ROOT / "data/phase4/vocadito-pilot"):
             if private == pilot_private or private.is_relative_to(pilot_private) or pilot_private.is_relative_to(private):

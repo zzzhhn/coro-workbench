@@ -1,7 +1,8 @@
+import { engraveStaffSymbols } from './engraveStaffSymbols';
 import abcjs from 'abcjs';
 import type { ScoreProject } from './types';
 import { toAbc } from './music';
-import { alignEngravingArpeggios, alignEngravingStaffNames, fitEngravingSystems, prepareEngravingTune } from './engraving';
+import { alignEngravingArpeggios, alignEngravingNoteMarks, alignEngravingStaffNames, fitEngravingSystems, prepareEngravingTune } from './engraving';
 
 let fontPromise: Promise<string> | undefined;
 async function localFont(): Promise<string> {
@@ -103,6 +104,8 @@ export async function renderScorePdf(project: ScoreProject, partIds?: string[]):
     if (!systems.length) throw new Error('没有可导出的谱面。');
     alignEngravingStaffNames(systems);
     alignEngravingArpeggios(systems, tune, notationResult);
+    alignEngravingNoteMarks(systems, tune, notationResult);
+    engraveStaffSymbols(systems, tune, notationResult, project);
     const boxes = fitEngravingSystems(systems);
     for (const [index, system] of systems.entries()) {
       const { width: originalWidth, height: originalHeight } = boxes[index];
