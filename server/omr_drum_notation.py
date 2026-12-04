@@ -49,6 +49,7 @@ class DrumGroup:
     dots: int
     notes: tuple[tuple[str, int], ...]
     beams: tuple[tuple[int, str], ...] = ()
+    points: tuple[tuple[float, float], ...] = ()
 
 
 def _glyphs(textpage, transform, pdfium):
@@ -232,9 +233,10 @@ def _decode_drum_bar(stack, heads, note_zone, zone, stems, beams, spacing, top):
         for index in ids:
             x1, x2 = sorted((beams[index][0][0], beams[index][1][0]))
             beam_ends.append((index, "forward hook" if x2 - x > x - x1 else "backward hook"))
+        ordered = sorted(chord, key=lambda item: -item[2])
         groups.append(DrumGroup(min(g.center[0] for g, _, _ in chord), direction, base, n_dots,
-                                tuple((shape, row) for _, shape, row in sorted(chord, key=lambda item: -item[2])),
-                                tuple(beam_ends)))
+                                tuple((shape, row) for _, shape, row in ordered),
+                                tuple(beam_ends), tuple(g.center for g, _, _ in ordered)))
     for glyph in note_zone:
         if glyph.char not in RESTS:
             continue
@@ -242,7 +244,7 @@ def _decode_drum_bar(stack, heads, note_zone, zone, stems, beams, spacing, top):
         direction = -1 if y < top + 2.25 * spacing else 1
         n_dots = sum(0 < dot.center[0] - glyph.right < .78 * spacing
                      and abs(dot.center[1] - y) < .62 * spacing for dot in dots)
-        groups.append(DrumGroup(x, direction, RESTS[glyph.char], n_dots, ()))
+        groups.append(DrumGroup(x, direction, RESTS[glyph.char], n_dots, (), points=((x, y),)))
     expected = Fraction(stack.get("expected") or "0") * 4
     voices = []
     for direction in (-1, 1):
