@@ -529,6 +529,7 @@ def _homr_attempt(directory: Path, pages: list[Path], status: OmrStatus, text_so
                 from PIL import Image
                 from .omr_arpeggios import apply_pdf_arpeggios
                 from .omr_double_accidentals import apply_double_accidentals
+                from .omr_phantom_rests import apply_phantom_rests
                 from .omr_polyphonic_clock import apply_polyphonic_clock
                 from .omr_printed_pitch import apply_printed_pitch
                 from .omr_ties import read_engraving
@@ -549,6 +550,7 @@ def _homr_attempt(directory: Path, pages: list[Path], status: OmrStatus, text_so
                     xml, double_signs = apply_double_accidentals(xml, document, page_number, size)
                     mark["pitchCorrections"].extend(double_signs)
                     xml, mark['polyphonicClockCorrections'] = apply_polyphonic_clock(xml, document, page_number, size)
+                    xml, mark['restCorrections'] = apply_phantom_rests(xml, document, page_number, size)
                 except Exception:  # optional optical evidence must not discard the recognized score
                     logging.exception("Could not register PDF music symbols on page %d", page_number)
                     notices.append(f"第 {page_number} 页未能完整核对音高、连音、琶音及延音线，请对照原谱。")
