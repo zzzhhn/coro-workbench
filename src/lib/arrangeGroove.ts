@@ -175,6 +175,14 @@ function sopranoResponse(span: Span, lead: Pitched[], motif: Pitched[], lift: nu
     .sort((a,b) => overlap(b, span) - overlap(a, span))[0];
   if (anchor) return task(Math.max(span.start, anchor.start + .5), span.end);
   if (lift >= .4 && lead.length) return task(Math.max(span.start, endOf(lead[0])), span.end);
+  // A sung bar with no breath at all (a run of short repeated syllables) used
+  // to leave the top voice out entirely, so the choir sounded thin right where
+  // the harmony is fullest. Enter after the lead's quietest opening instead;
+  // the vowel is chosen below to avoid a semitone against the lead.
+  const quietest = lead
+    .map((n, i) => ({ at: endOf(n), weight: (lead[i + 1]?.start ?? endOf(n)) - endOf(n) }))
+    .sort((a, b) => b.weight - a.weight)[0];
+  if (quietest && span.end - quietest.at >= min) return task(quietest.at, span.end);
   return null;
 }
 
