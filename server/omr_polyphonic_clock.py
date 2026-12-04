@@ -36,7 +36,8 @@ def _partition(lanes, rests, meter, space):
         for lane in pair:
             t, clock = Fraction(), []
             for a in sorted(lane, key=lambda a: a.x):
-                clock.append((t, a)); t += a.duration
+                clock.append((t, a))
+                t += a.duration
             clocks.append(clock)
         if any((t == u and abs(a.x-b.x) > 1.4*space) or (t < u and a.x >= b.x-.7*space)
                or (t > u and a.x <= b.x+.7*space) for t, a in clocks[0] for u, b in clocks[1]):
@@ -51,7 +52,7 @@ def _clock(glyphs, stems, beams, staff, edges, notes, clef, meter, scale):
     symbols = [g for g in zone if 0xe0a0 <= g.char <= 0xe0f9 or 0xe4e1 <= g.char <= 0xe4f6]
     if len(symbols) != len(notes) or not symbols or len(symbols) > 96:
         return None
-    if any(g.char in range(0xe880, 0xe88b) or g.char in (0xe500, 0xe501, 0xe502, 0xe503, 0xe504, 0xe505)
+    if any(0xe880 <= g.char <= 0xe88a or 0xe220 <= g.char <= 0xe22f or 0xe500 <= g.char <= 0xe505
            for g in zone):  # printed tuplet numbers or tremolo strokes need another clock
         return None
     if any(g.char not in {0xe0a3, 0xe0a4} and g.char not in RESTS for g in symbols):
@@ -180,11 +181,12 @@ def apply_polyphonic_clock(xml, document, page_number, size):
             if not meter or max((at+d for at, d, _ in events), default=0) <= meter:
                 continue
             ns = m.findall('note')
-            if (len({n.findtext('voice') for n in ns}) != 2 or len({n.findtext('staff', '1') for n in ns}) != 1
+            if (m.get('implicit') == 'yes' or m.get('non-controlling') == 'yes' or div < 1
+                    or len({n.findtext('voice') for n in ns}) != 2 or len({n.findtext('staff', '1') for n in ns}) != 1
                     or any(n.find(k) is not None for n in ns for k in ('grace', 'time-modification','notations/tuplet','unpitched'))
                     or any(el.tag not in ('attributes', 'print','note','backup','forward','barline') for el in m)
                     or any(el.tag in ('attributes','print') for el in list(m)[list(m).index(ns[0])+1:])
-                    or any(el.get('location') != 'right' for el in m.findall('barline'))):
+                    or len(m.findall('barline')) > 1 or any(el.get('location') != 'right' for el in m.findall('barline'))):
                 continue
             candidates[ix].append((headers.get(part.get('id')), m, ns, div, meter))
     if not candidates:
