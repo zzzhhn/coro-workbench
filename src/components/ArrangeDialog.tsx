@@ -270,6 +270,7 @@ export default function ArrangeDialog({
       ...options, preset, formPlan: undefined, divisi: undefined, vpSourceId: undefined,
       balladPhrasing: undefined, percussion: preset !== 'solo-satb' && !soloChoir && options.percussion,
       harmonyTexture: undefined, bassContinuity: undefined, sopranoEnsemble: undefined, grooveHarmony: undefined,
+      harmonyColours: undefined,
     };
     setOptions(preset === 'solo-satb' && lead
       ? changeArrangementLead(project, next, lead, followRecommendation)
@@ -455,11 +456,21 @@ export default function ArrangeDialog({
                     <label className="chant-bass">
                       和声来源
                       <select aria-label="律动和声来源" value={options.grooveHarmony ?? ''}
-                        onChange={e => customizeMethod({ grooveHarmony: (e.target.value || undefined) as ArrangementOptions['grooveHarmony'] })}>
+                        onChange={e => customizeMethod({
+                          grooveHarmony: (e.target.value || undefined) as ArrangementOptions['grooveHarmony'],
+                          ...(e.target.value === 'source-plan' ? {} : { harmonyColours: undefined }),
+                        })}>
                         <option value="">整小节推断</option>
                         <option value="written-blocks">键盘与低音确认小节内换和弦（实验）</option>
                         <option value="source-plan">原谱伴奏逐拍和声（实验）</option>
                       </select>
+                    </label>
+                  )}
+                  {options.grooveHarmony === 'source-plan' && (
+                    <label className="chant-source">
+                      <input type="checkbox" checked={options.harmonyColours === 'printed'}
+                        onChange={e => customizeMethod({ harmonyColours: e.target.checked ? 'printed' : undefined })} />
+                      内声部唱出伴奏写的九音、六音（实验）
                     </label>
                   )}
                   <label className="chant-source">

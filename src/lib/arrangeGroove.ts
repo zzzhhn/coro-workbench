@@ -231,13 +231,16 @@ function pulseEntry(task: Task, slot: Span, pulse: number, midi: number, lead: P
 
 function chooseVoicing(chord: ChordEvent, tasks: (Task | null)[], lead: Pitched[], bass: Pitched[],
                        motif: Pitched[], previous: number[], style: ArrangementOptions['style'],
-                       refresh = false) {
+                       refresh = false, printedColours = false) {
   const classes = [...new Set(chord.pitches.map(pc))];
   const rootName = chord.symbol.match(/^([A-G][b#]?)/)?.[1];
   const root = rootName ? pitchNameClass(rootName) : bassClass(chord);
   const has = (interval: number) => classes.find((p) => p === pc(root + interval));
   const third = has(3) ?? has(4) ?? has(5);
   const seventh = has(10) ?? has(11);
+  // With the source-plan option a chord carries only colours the band holds.
+  // An added ninth or sixth is then part of the written sound, not decoration.
+  const colour = printedColours && seventh === undefined ? has(2) ?? has(9) : undefined;
   // Compute note/voice costs once per slot. The joint loop only weighs spacing and coverage.
   const ranked = UPPER.map((voice, vi) => pitchesIn(classes, voice.range).map(midi => {
     const task = tasks[vi];
@@ -270,6 +273,9 @@ function chooseVoicing(chord: ChordEvent, tasks: (Task | null)[], lead: Pitched[
     const weight = refresh ? 2.2 : 1;
     if (third !== undefined && !members.has(third)) total += 8 * weight;
     if (seventh !== undefined && !members.has(seventh)) total += (style === 'jazz' ? 3 : 1.6) * weight * (refresh ? 4 : 1);
+    // Same weight as a missing seventh: a doubled root or fifth gives way to
+    // the written colour, while third, spacing and the lead still come first.
+    if (colour !== undefined && !members.has(colour)) total += 1.6 * weight * (refresh ? 4 : 1);
     // On a refresh, repeating the whole upper voicing is not a voicing change.
     if (refresh && candidate.every((midi, vi) => midi === previous[vi])) total += 2;
     // Re-voicing is not the only way to colour a chord: a singer holding
@@ -592,7 +598,8 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
       // losing the top voice altogether.
       tasks[0] = sopranoResponse(slot, leadHere, motif, levels[Math.floor(slot.start / bar)], section, bar) ?? tasks[0];
     }
-    const next = chooseVoicing(slot.chord, tasks, leadHere, bassHere, motif, voicing, options.style, refresh);
+    const next = chooseVoicing(slot.chord, tasks, leadHere, bassHere, motif, voicing, options.style, refresh,
+      useSourcePlan && options.harmonyColours === 'printed');
     if (!next) continue;
     voicing = next;
     if (options.groovePhrasing === 'pulse' && tasks[0] && leadHere.length && section.kind !== 'intro' && !motif.length) {
