@@ -452,10 +452,14 @@ export default function ArrangeDialog({
               {options.engine === 'groove' && (
                 <div className="chant-sources">
                   {!project.chords.length && project.source.kind !== 'audio' && (
-                    <label className="chant-source">
-                      <input type="checkbox" checked={options.grooveHarmony === 'written-blocks'}
-                        onChange={e => customizeMethod({ grooveHarmony: e.target.checked ? 'written-blocks' : undefined })} />
-                      跟随键盘与低音在小节内换和弦（实验）
+                    <label className="chant-bass">
+                      和声来源
+                      <select aria-label="律动和声来源" value={options.grooveHarmony ?? ''}
+                        onChange={e => customizeMethod({ grooveHarmony: (e.target.value || undefined) as ArrangementOptions['grooveHarmony'] })}>
+                        <option value="">整小节推断</option>
+                        <option value="written-blocks">键盘与低音确认小节内换和弦（实验）</option>
+                        <option value="source-plan">原谱伴奏逐拍和声（实验）</option>
+                      </select>
                     </label>
                   )}
                   <label className="chant-source">

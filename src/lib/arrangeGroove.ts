@@ -3,6 +3,7 @@ import { frozenFormPlan } from './auditionPlan';
 import { validWrittenSections } from './arrangementEngines';
 import { ensembleSoprano } from './ensembleSoprano';
 import { refineGrooveBlocks } from './grooveWrittenBlocks';
+import { sourcePlanChords } from './grooveSourcePlan';
 import { inferChords, inspectArrangement, recommendLeadPart } from './arrange';
 import { beatsPerBar, newId, transposeChordSymbol, transposeKey, validateProject } from './music';
 import type { ArrangementOptions, ArrangementSectionPlan, ChordEvent, NoteEvent, ScorePart, ScoreProject } from './types';
@@ -278,7 +279,7 @@ function chooseVoicing(chord: ChordEvent, tasks: (Task | null)[], lead: Pitched[
     // dynamic; at a change of harmony choose another chord tone instead.
     if (refresh) candidate.forEach((midi, vi) => {
       if (!tasks[vi]) return;
-      for (const note of lead) if (Math.abs(note.midi - midi) === 1) total += 40 * overlap(note, tasks[vi]!);
+      for (const note of lead) if ([1, 13].includes(Math.abs(note.midi - midi))) total += 40 * overlap(note, tasks[vi]!);
     });
     total += (Math.min(3, heard.length) - new Set(heard.map(pc)).size) * 3.1;
     for (const [vi, vj] of [[0, 1], [1, 2], [0, 2]]) {
@@ -493,13 +494,17 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
   const sections = frozen?.sections ?? scoreForm(source, lead, bar);
   const leadNotes = lead.map(n => ({ ...n, midi: n.midi + transpose }));
   const writtenChords = source.chords.filter(chord => chord.pitches.length);
-  if (!writtenChords.length && source.source.analysis?.quality?.['harmony.preserveGaps'] === true && options.grooveHarmony === 'written-blocks')
+  if (!writtenChords.length && source.source.analysis?.quality?.['harmony.preserveGaps'] === true && options.grooveHarmony)
     throw new Error('源谱只标了 N.C.（无和弦）。请先确认和弦，不会用键盘推断覆盖它。');
   const bassPart = source.parts.find(p => p.id === options.bassPartId && p.id !== leadPart.id) ??
     source.parts.find(p => p.role === 'bass' && p.id !== leadPart.id);
   const harmony = writtenChords.length ? writtenChords : inferChords(source);
-  const useBlocks = !source.chords.length && source.source.kind !== 'audio' && options.grooveHarmony === 'written-blocks';
-  project.chords = (useBlocks ? refineGrooveBlocks(source, harmony, leadPart.id, bassPart) : harmony).map(chord => ({
+  const inferredSource = !source.chords.length && source.source.kind !== 'audio';
+  const useBlocks = inferredSource && options.grooveHarmony === 'written-blocks';
+  const useSourcePlan = inferredSource && options.grooveHarmony === 'source-plan';
+  const groovesHarmony = useSourcePlan ? sourcePlanChords(source, harmony, leadPart.id)
+    : useBlocks ? refineGrooveBlocks(source, harmony, leadPart.id, bassPart) : harmony;
+  project.chords = groovesHarmony.map(chord => ({
     ...chord, symbol: transposeChordSymbol(chord.symbol, transpose),
     pitches: chord.pitches.map(n => n + transpose).filter(n => n >= 0 && n <= 127),
   })).filter(chord => chord.pitches.length && chord.start < total - EPS).sort((a, b) => a.start - b.start);
@@ -533,8 +538,15 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
   // ("Attention": 183 attacks, most 0.375 beats). A singer needs a floor on
   // every chord, so fill a real hole up to the next attack with the chord's
   // own bass note instead of leaving the choir unsupported.
+  // The source-plan option changes what the upper voices sing. Filling bass
+  // holes at every planned beat-level change would also rewrite the Bass
+  // groove, so its gaps are still judged against the bar-level harmony.
+  const bassSlots = useSourcePlan ? harmony.map(chord => ({
+    chord: { ...chord, symbol: transposeChordSymbol(chord.symbol, transpose), pitches: chord.pitches.map(n => n + transpose) },
+    start: chord.start, end: Math.min(chord.start + chord.duration, total),
+  })).filter(slot => slot.end > slot.start + EPS) : slots;
   if (options.bassContinuity !== 'source') {
-    for (const { chord, start, end } of slots) {
+    for (const { chord, start, end } of bassSlots) {
       const sounding = bass.find(n => n.start < end - EPS && endOf(n) > start + EPS);
       if (sounding) continue;
       const root = pitchesIn([bassClass(chord)], BASS.range)
@@ -607,7 +619,7 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
         });
         // If every chord tone at this change would sit a semitone from the
         // moving lead, the singer rests through it instead of colliding.
-        if (refresh && vi > 0 && leadHere.some(n => Math.abs(n.midi - midi) === 1)) notes.pop();
+        if (refresh && vi > 0 && leadHere.some(n => [1, 13].includes(Math.abs(n.midi - midi)))) notes.pop();
       }
     }
   }
@@ -652,6 +664,7 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
   report.changes = [
     `Solo 保留已选主旋律的 ${leadNotes.length} 个发声音符、起拍和时值。`,
     ...(useBlocks ? [`键盘与低音共同支持 ${project.chords.filter(c => c.start % bar > EPS).length} 次小节内换和弦；其余沿用整小节推断。`] : []),
+    ...(useSourcePlan ? [`伴唱和声改用原谱伴奏的逐拍和声计划，共 ${project.chords.length} 段；证据不足处沿用整小节推断。`] : []),
     ...(choirSoprano ? ['女高在和声不冲撞主唱时补满铺底，答句仍保留在主唱换气处。'] : []),
     ...(colored ? ['内声部在每次换和弦时重新落字；换和弦后仍空闲的声部从和弦起点进入，谐音不和主唱相撞。'] : []),
     sourceBass.length ? (levels ? 'Bass 依乐句保留源轨支点，在收束处留出空间。' : 'Bass 保留独立源轨的起音与音级，移入可唱音区。') : 'Bass 按和弦到点支撑。',

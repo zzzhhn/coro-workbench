@@ -115,6 +115,10 @@ function parseKey(key: string): string | undefined {
 
 export const normalizeKey = (key: string): string => parseKey(key) ?? 'C';
 
+/** Pitch names that read naturally in this key: flats in flat keys, sharps otherwise. */
+export const keyPitchNames = (key: string): readonly string[] =>
+  (FIFTHS[normalizeKey(key)] ?? 0) < 0 ? FLAT_NAMES : SHARP_NAMES;
+
 export function transposeKey(key: string, semitones: number): string {
   const normalized = normalizeKey(key);
   const minor = normalized.endsWith('m');
@@ -533,7 +537,7 @@ export function validateProject(project: ScoreProject): string[] {
       (options.variant !== undefined && (!Number.isSafeInteger(options.variant) || options.variant < 0)) ||
       (options.engine !== undefined && !Object.hasOwn(arrangementMethods, options.engine)) ||
       (options.groovePhrasing !== undefined && options.groovePhrasing !== 'responsive' && options.groovePhrasing !== 'pulse') ||
-      (options.grooveHarmony !== undefined && options.grooveHarmony !== 'written-blocks') ||
+      (options.grooveHarmony !== undefined && !['written-blocks', 'source-plan'].includes(options.grooveHarmony)) ||
       (options.sopranoDevelopment !== undefined && options.sopranoDevelopment !== 'whole-song') ||
       (options.sopranoEnsemble !== undefined && !['choir', 'plain'].includes(options.sopranoEnsemble)) ||
       (options.harmonyTexture !== undefined && !['static', 'colored'].includes(options.harmonyTexture)) ||
