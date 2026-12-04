@@ -27,7 +27,7 @@ from xml.etree import ElementTree as ET
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from server.omr_vector import (ACCIDENTALS, CLEF_BASE, CLEFS, RESTS, STEP_GLYPHS, STEPS,
-                               _duration, staff_boxes, read_page)
+                               _duration, _stem_attached, staff_boxes, read_page)
 
 
 @dataclass
@@ -81,6 +81,86 @@ def _alter_for(step, octave, fifths):
     return 0
 
 
+def _accidental_origins(document, page_number):
+    """(left, right) -> baseline y of every Leland accidental on the page.
+
+    A SMuFL accidental is drawn on the baseline of the note it alters; its box
+    centre is not (a flat's bowl hangs below the centre), so the box centre
+    attaches a flat to the head a step above.
+    """
+    from ctypes import byref, c_double, c_int, create_string_buffer
+
+    from pypdfium2 import raw
+
+    page = document[page_number - 1]
+    height = page.get_size()[1]
+    textpage = page.get_textpage()
+    out = {}
+    try:
+        for index in range(textpage.count_chars()):
+            char = raw.FPDFText_GetUnicode(textpage, index)
+            if char not in ACCIDENTALS:
+                continue
+            font, flags = create_string_buffer(72), c_int()
+            if not raw.FPDFText_GetFontInfo(textpage, index, font, len(font), byref(flags)):
+                continue
+            if font.value.split(b'+')[-1] != b'Leland':
+                continue
+            left, _, right, top = textpage.get_charbox(index)
+            x, y = c_double(), c_double()
+            # Key signatures repeat the same x on every staff: key by top too.
+            if raw.FPDFText_GetCharOrigin(textpage, index, byref(x), byref(y)):
+                out[(round(left, 1), round(right, 1), round(height - top, 1))] = height - y.value
+    finally:
+        textpage.close()
+    return out
+
+
+def _printed_arcs(document, page_number):
+    """(left, right, y) of every filled tie or slur outline on the page.
+
+    MuseScore draws a tie as one filled outline of six Bezier curves; its
+    ends sit beside the two heads it joins.
+    """
+    from ctypes import byref, c_int
+
+    from pypdfium2 import raw
+
+    page = document[page_number - 1]
+    height = page.get_size()[1]
+    out = []
+    for obj in page.get_objects(max_depth=1):
+        if obj.type != raw.FPDF_PAGEOBJ_PATH:
+            continue
+        count = raw.FPDFPath_CountSegments(obj)
+        if count not in (7, 8):
+            continue
+        fill, stroke = c_int(), c_int()
+        if not raw.FPDFPath_GetDrawMode(obj, byref(fill), byref(stroke)) or not fill.value:
+            continue
+        kinds = [raw.FPDFPathSegment_GetType(raw.FPDFPath_GetPathSegment(obj, index)) for index in range(count)]
+        if kinds[0] != raw.FPDF_SEGMENT_MOVETO or kinds.count(raw.FPDF_SEGMENT_BEZIERTO) < 6:
+            continue
+        left, bottom, right, top = obj.get_bounds()
+        if right - left < 3 * (top - bottom):
+            continue
+        out.append((left, right, (height - top + height - bottom) / 2))
+    return out
+
+
+def _barlines(stems, staff):
+    """x of every barline crossing this staff (wide strokes spanning it)."""
+    s = staff.space
+    xs = sorted(stroke.x for stroke in stems if stroke.width > .14 * s
+                and stroke.top <= staff.top + .3 * s and stroke.bottom >= staff.bottom - .3 * s
+                and staff.left + 3 * s < stroke.x)
+    columns = []
+    for x in xs:
+        if not columns or x - columns[-1] > 2 * s:
+            columns.append(x)
+    return columns
+
+
 def printed_events(document, page_count):
     """Every printed notehead and rest, with its pitch and owning staff."""
     from server.omr_systems import system_plan
@@ -90,12 +170,15 @@ def printed_events(document, page_count):
     for page_number in range(1, page_count + 1):
         glyphs, rows, stems, beams = read_page(document, page_number)
         staves = staff_boxes(rows)
-        names = plan.get(page_number, {}).get('names') or [''] * len(staves)
+        names = list(plan.get(page_number, {}).get('names') or [''] * len(staves))
         where = {}
-        for system, spans in enumerate(plan.get(page_number, {}).get('spans') or []):
-            for span in spans:
+        page_plan = plan.get(page_number, {})
+        for system, (spans, keys) in enumerate(zip(page_plan.get('spans') or [], page_plan.get('keys') or [])):
+            for span, key in zip(spans, keys):
                 for rank, index in enumerate(span, 1):
                     where[index] = (system, rank)
+                    # The merge key tells repeated labels apart (Synth 1..4).
+                    names[index] = key
         info = []
         for staff in staves:
             clef, glyph = _staff_clef(glyphs, staff)
@@ -103,13 +186,53 @@ def printed_events(document, page_count):
         centres = [((staff.top + staff.bottom) / 2, staff, clef, fifths, names[index] if index < len(names) else '',
                     where.get(index, (0, 1)))
                    for index, (staff, clef, fifths) in enumerate(info)]
-        for glyph in glyphs:
+        origins = _accidental_origins(document, page_number)
+        heads = [g for g in glyphs if g.char in STEP_GLYPHS]
+        marks = []
+        for mark in glyphs:
+            if mark.char in ACCIDENTALS:
+                y = origins.get((round(mark.left, 1), round(mark.right, 1), round(mark.top, 1)), mark.y)
+                marks.append((mark, y))
+        # Per staff: key changes (accidentals that alter no head) and barlines.
+        changes, bars = {}, {}
+        for staff, clef, fifths in info:
+            s = staff.space
+            loose = [mark for mark, y in marks
+                     if staff.left + 14 * s < mark.left <= staff.right
+                     and staff.top - 3 * s <= y <= staff.bottom + 3 * s
+                     and not any(0 < head.left - mark.right <= 2.5 * s and abs(head.y - y) <= .3 * s
+                                 for head in heads)]
+            loose.sort(key=lambda mark: mark.left)
+            clusters = []
+            for mark in loose:
+                if clusters and mark.left - clusters[-1][-1].right <= 1.2 * s:
+                    clusters[-1].append(mark)
+                else:
+                    clusters.append([mark])
+            changes[id(staff)] = [(cluster[-1].right, (min(7, sum(m.char == 0xE262 for m in cluster))
+                                                       or -min(7, sum(m.char in (0xE260, 0xE264) for m in cluster))))
+                                  for cluster in clusters]
+            bars[id(staff)] = _barlines(stems, staff)
+        arcs = _printed_arcs(document, page_number)
+        spelled: list[tuple] = []  # (glyph, alter) of heads already read
+        local: dict[tuple, int] = {}
+        for glyph in sorted(glyphs, key=lambda g: g.left):
             if glyph.char not in STEP_GLYPHS and glyph.char not in (0xE4E3, 0xE4E4, 0xE4E5, 0xE4E6, 0xE4E7):
                 continue
             owners = [entry for entry in centres if entry[1].left <= glyph.left <= entry[1].right]
             if not owners:
                 continue
-            _, staff, clef, fifths, name, (system, rank) = min(owners, key=lambda entry: abs(entry[0] - glyph.y))
+            owner = min(owners, key=lambda entry: abs(entry[0] - glyph.y))
+            if glyph.char in STEP_GLYPHS and not owner[1].top - .3 * owner[1].space <= glyph.y <= owner[1].bottom + .3 * owner[1].space:
+                # A head on ledger lines can sit nearer the neighbouring staff;
+                # its stem runs into the staff it belongs to.
+                stem = _stem_attached(glyph, stems, owner[1].space)
+                if stem is not None:
+                    crossed = [entry for entry in owners
+                               if stem.top < entry[1].bottom and stem.bottom > entry[1].top]
+                    if len(crossed) == 1:
+                        owner = crossed[0]
+            _, staff, clef, fifths, name, (system, rank) = owner
             s = staff.space
             if clef == 'perc' or not staff.top - 5 * s <= glyph.y <= staff.bottom + 5 * s:
                 continue
@@ -119,12 +242,31 @@ def printed_events(document, page_count):
                 index += position
                 octave += index // 7
                 step = STEPS[index % 7]
+                for edge, value in changes.get(id(staff), []):
+                    if edge < glyph.left:
+                        fifths = value
+                measure = sum(1 for x in bars.get(id(staff), []) if x < glyph.x)
                 alter = _alter_for(step, octave, fifths)
-                for mark in glyphs:
-                    if mark.char in ACCIDENTALS and mark.left < glyph.left \
-                            and abs(mark.y - glyph.y) <= .55 * s \
-                            and glyph.left - mark.right <= 1.6 * s:
-                        alter = ACCIDENTALS[mark.char]
+                # An accidental lasts to the barline for that line or space.
+                alter = local.get((id(staff), measure, step, octave), alter)
+                attached = [mark for mark, y in marks if mark.left < glyph.left
+                            and abs(y - glyph.y) <= .3 * s
+                            and glyph.left - mark.right <= 2.5 * s]
+                if attached:
+                    alter = ACCIDENTALS[max(attached, key=lambda mark: mark.left).char]
+                    local[(id(staff), measure, step, octave)] = alter
+                else:
+                    # A tie carries the spelling of the head it comes from,
+                    # also across the barline that would reset it.
+                    for left, right, y in arcs:
+                        if not (-.3 * s < glyph.left - right <= 1.5 * s and abs(y - glyph.y) <= 1.2 * s):
+                            continue
+                        source = [(head, value) for head, value in spelled
+                                  if abs(head.y - glyph.y) <= .3 * s and -.3 * s <= left - head.right <= 1.5 * s]
+                        if source:
+                            alter = source[-1][1]
+                            break
+                spelled.append((glyph, alter))
                 out.append(Printed(page_number - 1, glyph.x, glyph.y, id(staff),
                                    'note', step, octave, alter, name,
                                    _duration(glyph, glyphs, stems, beams, s), system=system, rank=rank))
@@ -229,10 +371,14 @@ def _instrument(name: str) -> str:
     """Printed label or part name -> one comparable instrument family."""
     from server.omr_vector import instrument_name
 
-    base = instrument_name(name or '')
-    # `Crystal Synthesizer 2` and the printed `Synth.` of the second synth both
-    # land on the synth family; the ordinal is checked separately.
-    return base.rstrip(' 0123456789')
+    import re
+
+    # `Crystal Synthesizer 2` keeps its number: it is a different part from
+    # `Crystal Synthesizer 1`, though both are printed as `Synth.`.
+    match = re.fullmatch(r'(.*?)\s+(\d+)', (name or '').strip())
+    if match:
+        return f'{instrument_name(match.group(1))} {match.group(2)}'
+    return instrument_name(name or '')
 
 
 def align(reference, candidate, tolerance):
@@ -318,10 +464,20 @@ def sequence_accuracy(reference, recognized, space=83.0):
         key = (item.page, _instrument(item.part), item.staff % 100)
         found.setdefault(key, []).append(item)
 
+    column = {}
+    for items in printed.values():
+        # A chord with a second puts heads on both sides of the stem, about a
+        # head width apart; chain heads into one column within 1.3 spaces.
+        ordered = sorted(items, key=lambda item: (item.system, item.x))
+        start = None
+        for item in ordered:
+            if start is None or item.system != start.system or item.x - start.x > 1.3 * space:
+                start = item
+            column[id(item)] = start.x
+
     def printed_order(item):
-        # Systems top to bottom; chord tones share a column within half a
-        # space and are read low to high.
-        return (item.system, round(item.x / (space * .6)), item.kind != 'rest', -item.y)
+        # Systems top to bottom, columns left to right, chord tones low to high.
+        return (item.system, column[id(item)], item.kind != 'rest', -item.y)
 
     def found_order(item):
         return (item.measure, item.onset, item.kind != 'rest', STEPS.index(item.step) + 7 * item.octave if item.step else 0)

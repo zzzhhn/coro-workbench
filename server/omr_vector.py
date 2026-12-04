@@ -505,7 +505,14 @@ def _duration(head, glyphs, stems, beams, space):
                 # y grows downwards: a head near the stem's bottom has the stem
                 # up and the flag at its top. SMuFL flags: odd code point
                 # (flag8thDown, 0xE241...) hangs from a down-stem.
-                up = head.y > stem.y
+                # In a chord the stem starts at the head farthest from the
+                # tip, so its midpoint says nothing; the tip is the end with
+                # no head on it.
+                ends = [g.y for g in glyphs if g.char in STEP_GLYPHS
+                        and abs(g.x - stem.x) <= 1.6 * space and stem.top - space <= g.y <= stem.bottom + space]
+                at_top = any(abs(y - stem.top) <= .6 * space for y in ends)
+                at_bottom = any(abs(y - stem.bottom) <= .6 * space for y in ends)
+                up = at_bottom and not at_top if at_top != at_bottom else head.y > stem.y
                 tip = stem.top if up else stem.bottom
                 facing = -1 if up else 1
                 for glyph in glyphs:
