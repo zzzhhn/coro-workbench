@@ -248,6 +248,9 @@ export interface ArrangementOptions {
   /** Groove engine: hold inner voices through chord changes ('static', the
    * old behaviour) or re-voice and re-articulate them so every chord is heard. */
   harmonyTexture?: 'static' | 'colored';
+  /** Groove engine: 'source' keeps the source bass's own rests; unset fills a
+   * chord that the source bass does not cover with that chord's bass note. */
+  bassContinuity?: 'source' | 'chord';
   /** Frozen creative input for a reproducible groove or lyrical pilot. */
   formPlan?: { model: string; inputSHA256: string; sections: ArrangementSectionPlan[] };
   /** Zero (or omitted) uses the original voicing. */
