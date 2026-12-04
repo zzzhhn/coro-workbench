@@ -14,6 +14,7 @@ import type {
 } from './types';
 import {
   beatsPerBar,
+  keyPitchNames,
   newId,
   normalizeKey,
   pitchName,
@@ -249,6 +250,9 @@ export function inferKey(project: ScoreProject): string {
 
 export function inferChords(project: ScoreProject): ChordEvent[] {
   const barLength = beatsPerBar(project);
+  // Flat keys read Db and Gb, not C# and F#. Other keys keep the familiar
+  // mixed spelling (Bb, Eb, Ab with F#, C#) so C major never prints A#.
+  const roots = keyPitchNames(project.key)[1] === 'Db' ? keyPitchNames(project.key) : PITCHES;
   const result: ChordEvent[] = [];
   const templates: Array<{ suffix: string; intervals: number[]; penalty: number }> = [
     { suffix: '', intervals: [0, 4, 7], penalty: 0 },
@@ -302,7 +306,7 @@ export function inferChords(project: ScoreProject): ChordEvent[] {
     result.push({
       start,
       duration: barLength,
-      symbol: PITCHES[best.root] + best.suffix,
+      symbol: roots[best.root] + best.suffix,
       pitches: best.intervals.map((interval) => 48 + best.root + interval),
       confidence: Math.round(certainty * 100) / 100,
     });

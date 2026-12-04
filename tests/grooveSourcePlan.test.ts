@@ -80,3 +80,15 @@ it('sings the band\'s written add9 only when the printed-colours option is on', 
   expect(coloured.parts[4].notes).toEqual(plain.parts[4].notes);
   expect(coloured.chords).toEqual(plain.chords);
 });
+
+it('spells inferred chord roots with flats in flat keys and keeps C major spelling', async () => {
+  const { inferChords } = await import('../src/lib/arrange');
+  const s = source();
+  s.parts = [s.parts[0], { ...s.parts[1], notes: [61, 65, 68].map(m => note(m, 0, 4)) },
+    { ...s.parts[2], notes: [note(37, 0, 4), note(46, 4, 4)] }];
+  s.parts[1].notes.push(...[58, 62, 65].map(m => note(m, 4, 4)));
+  s.key = 'Eb';
+  expect(inferChords(s).map(c => c.symbol)).toEqual(['Db', 'Bb']);
+  s.key = 'C';
+  expect(inferChords(s).map(c => c.symbol)).toEqual(['C#', 'Bb']);
+});
