@@ -60,6 +60,17 @@
 .editing-toolbar button { color: var(--muted); }
 .editing-toolbar button.active-tool, .editing-toolbar button.selected, .editing-toolbar [aria-pressed=true] { color: #fff8ed; background: var(--action); }
 .measure-rail { position: relative; background: var(--canvas); }
+.score-follow { display:inline-flex; flex:none; align-items:center; gap:4px; min-height:27px; padding:3px 7px; color:var(--muted); border:1px solid transparent; border-radius:4px; font-size:11px; white-space:nowrap; }
+.score-follow[aria-pressed=true] { background:var(--panel); border-color:var(--line-strong); color:var(--ink); }
+.score-follow[aria-pressed=true] svg { color:var(--accent); }
+.score-follow:hover { background:var(--panel); }
+.score-playhead-line { stroke:var(--score-selection); stroke-width:2.5px; vector-effect:non-scaling-stroke; pointer-events:none; }
+.score-review-region { fill:var(--warning); fill-opacity:.09; stroke:var(--warning); stroke-width:1.5px; vector-effect:non-scaling-stroke; pointer-events:none; }
+@media screen {
+  .notation .selected-chord.selected-note:not(.sounding-note) path:not(.selected-chord-tone),
+  .notation .selected-chord.selected-note:not(.sounding-note) .coro-tab-digits text:not(.selected-chord-tone) { fill:var(--score-ink) !important; }
+  .notation .selected-chord.selected-note .selected-chord-tone { fill:var(--score-selection) !important; stroke:var(--score-selection); stroke-width:1px; }
+}
 .measure-tools { margin-left:auto; position:relative; z-index: 3; }
 .measure-tools summary { list-style:none; width:32px; height:27px; display:grid; place-items:center; cursor:pointer; border-radius:4px; color:var(--muted); }
 .measure-tools summary::-webkit-details-marker {display:none}
@@ -121,8 +132,6 @@
   .header-import {padding:5px; min-width:29px; min-height:29px; justify-content:center}
   .header-import span{display:none}
   .header-project { min-width:0; }
-  .document-bar.new-arrangement .arrange-cta {display:none}
-  .document-bar.new-arrangement .document-tabs button:last-child {color:var(--accent)}
   .measure-rail {flex-wrap:nowrap;gap:3px; min-height:35px}
   .measure-page-size {max-width:72px}
   .score-scope-select {min-width:0;max-width:72px}
@@ -147,7 +156,12 @@
   .app-shell {min-height:100dvh}
   .score-scroll {min-height:60px}
 }
+@media (max-width:460px) {
+  .score-follow { padding-inline:3px; justify-content:center; }
+  .score-follow > svg, .score-follow .follow-detail { display:none; }
+}
 @media print {
+  .score-playhead-line,.score-review-region { display:none; }
   :root {color-scheme:light}
   .score-paper {border:0;box-shadow:none}
   .paper-folio,.paper-credit {display:none}
@@ -198,4 +212,30 @@
   .playback-settings-trigger:has(.playback-active) {gap:3px}
   .playback-settings-trigger .playback-active {white-space:nowrap;font-size:9px}
   .playback-settings-trigger .playback-active:nth-last-child(3):not(:has(svg)) {display:none}
+}
+
+.document-practice, .transport-compare, .recording-actions, .recording-position {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.document-practice, .transport-compare { min-height: 32px; padding: 4px 8px; white-space: nowrap; }
+.document-practice { color: var(--muted); }
+.transport-compare { min-width: 0; max-width: 10rem; color: var(--dock-muted); border-radius: var(--radius); }
+.transport-compare > svg { flex: none; }
+.transport-compare > span { overflow: hidden; text-overflow: ellipsis; }
+.transport-compare.active { background: #49483d; color: var(--dock-text); }
+.recording-comparison { display: grid; gap: 14px; }
+.recording-comparison fieldset { display: grid; gap: 8px; margin: 0; padding: 10px 14px; border: 1px solid var(--line); }
+.recording-comparison label { display: flex; gap: 8px; align-items: center; overflow-wrap: anywhere; }
+.recording-comparison small { color: var(--muted); }
+.recording-position { justify-content: space-between; font-size: 12px; color: var(--muted); }
+.recording-actions { justify-content: space-between; }
+.app-header .save-error { color: #ffb398; display: inline-flex; align-items: center; gap: 4px; }
+@media (max-width: 760px) {
+  :root { --header-height: 52px; }
+  .app-header { grid-template-rows: 52px; }
+  .document-tools { gap: 3px; }
+  .document-practice { padding-inline: 4px; font-size: 12px; }
+  .transport-compare { grid-row: 2; grid-column: 1; justify-self: start; max-width: 100%; padding-inline: 4px; font-size: 11px; }
 }

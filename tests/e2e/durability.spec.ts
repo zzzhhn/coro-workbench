@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createBlankProject } from '../../src/lib/demo';
+import { exportedProject as exportProject, openDemoWorkspace } from './workspace-helpers';
 test.use({ actionTimeout: 10000 });
 
 test('cached score rhythm opens a new score and keeps the edited project in the library', async ({ page }) => {
@@ -16,17 +17,31 @@ test('cached score rhythm opens a new score and keeps the edited project in the 
   rebuilt.title = '歌曲 · 节奏整理';
   rebuilt.parts[0].notes[0].duration = 1;
   rebuilt.parts[0].notes[0].lyric = undefined;
+  const raw = structuredClone(original);
+  delete raw.parts[0].notes[0].lyric;
+  await page.route(`**/api/projects/${original.id}/raw`, route => route.fulfill({ json: raw }));
   await page.route(`**/api/projects/${original.id}/score-rhythm`, route => route.fulfill({ json: rebuilt }));
   await page.goto('/tests/browser-review.html');
   await page.getByRole('button', { name: '工程库', exact: true }).click();
   await page.getByRole('button', { name: '导入音乐', exact: true }).click();
   await page.getByLabel('选择音乐文件').setInputFiles({ name: 'edited.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(original)) });
   await page.getByRole('button', { name: '导入乐谱', exact: true }).click();
-  await page.getByRole('button', { name: '重新整理总谱节奏', exact: true }).click();
+  const recognition = await openRecognition(page);
+  await recognition.getByRole('button', { name: '重新整理总谱节奏', exact: true }).click();
   await expect(page.getByRole('heading', { name: rebuilt.title, exact: true }).first()).toBeVisible();
   expect((await exportProject(page)).parts[0].notes[0].duration).toBe(1);
   await page.getByRole('button', { name: '工程库', exact: true }).click();
   await page.getByRole('button', { name: /^节奏整理前的编辑稿/ }).click();
+  expect((await exportProject(page)).parts[0].notes[0].lyric).toBe('保留我的修改');
+
+  await openRecognition(page);
+  await recognition.getByRole('button', { name: '打开原始模型副本', exact: true }).click();
+  await expect(page.getByRole('heading', { name: `${raw.title} · 原始模型副本`, level: 1 })).toBeVisible();
+  const copy = await exportProject(page);
+  expect(copy.id).not.toBe(original.id);
+  expect(copy.parts[0].notes).toEqual(raw.parts[0].notes);
+  await page.getByRole('button', { name: '工程库', exact: true }).click();
+  await page.getByRole('button', { name: new RegExp('^' + original.title + ' 待校对') }).click();
   expect((await exportProject(page)).parts[0].notes[0].lyric).toBe('保留我的修改');
 });
 
@@ -51,17 +66,17 @@ for (const id of ['Track00009', 'Track00010']) {
   });
 }
 
-async function exportProject(page: Page) {
-  await page.getByRole('button', { name: '导出', exact: true }).click();
-  await page.getByRole('radio', { name: /^Coro 工程/ }).click();
-  const pending = page.waitForEvent('download');
-  await page.getByRole('button', { name: '导出文件', exact: true }).click();
-  return JSON.parse(await readFile((await (await pending).path())!, 'utf8'));
+async function openRecognition(page: Page) {
+  await page.getByRole('button', { name: '更多乐谱工具', exact: true }).click();
+  await page.getByRole('button', { name: '识别资料', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '识别资料', exact: true });
+  await expect(dialog).toBeVisible();
+  return dialog;
 }
 
 async function openReview(page: Page) {
-  await page.getByRole('button', { name: '转写修正提案' }).click();
-  await page.getByRole('button', { name: /校对原曲主唱音高/ }).click();
+  const recognition = await openRecognition(page);
+  await recognition.getByRole('button', { name: '校对原曲主唱音高', exact: true }).click();
   await expect(page.getByLabel('待听检查点', { exact: true })).toBeVisible();
 }
 async function saved(page: Page) {
@@ -142,10 +157,10 @@ test('whole-song multi import defaults to 600 seconds and clamps other modes', a
 });
 test('a rescued vocal remains reviewable without offering an invalid empty baseline', async ({ page }) => {
   await page.goto('/tests/browser-review.html?rescued=1');
-  await page.getByRole('button', { name: '转写修正提案' }).click();
-  await expect(page.getByRole('button', { name: /打开原始模型副本/ })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: /模型分歧证据/ })).toBeVisible();
-  await page.getByRole('button', { name: /校对原曲主唱音高/ }).click();
+  const recognition = await openRecognition(page);
+  await expect(recognition.getByRole('button', { name: '打开原始模型副本', exact: true })).toHaveCount(0);
+  await expect(recognition.getByRole('button', { name: '模型分歧证据', exact: true })).toBeVisible();
+  await recognition.getByRole('button', { name: '校对原曲主唱音高', exact: true }).click();
   await expect(page.getByLabel('待听检查点', { exact: true })).toBeVisible();
   await page.getByLabel('校对音符', { exact: true }).selectOption('note-a');
   await expect(page.getByLabel('校对音高 MIDI')).toHaveValue('60');
@@ -251,7 +266,7 @@ test('a newer source blocks draft recovery and the old draft remains exportable'
   await page.getByRole('button', { name: '保留草稿并返回' }).click();
   const newer = await exportProject(page);
   newer.parts[0].notes[0].midi = 65;
-  await page.getByRole('button', { name: /^导入音乐/ }).click();
+  await page.getByRole('button', { name: '导入乐谱或音频', exact: true }).click();
   await page
     .locator('input[type=file]')
     .setInputFiles({
@@ -260,7 +275,8 @@ test('a newer source blocks draft recovery and the old draft remains exportable'
       buffer: Buffer.from(JSON.stringify(newer)),
     });
   await page.getByRole('dialog').getByRole('button', { name: /导入乐谱|导入工程|开始导入|打开乐谱/ }).click();
-  await page.getByRole('button', { name: '校对原曲主唱音高', exact: false }).click();
+  const recognition = await openRecognition(page);
+  await recognition.getByRole('button', { name: '校对原曲主唱音高', exact: true }).click();
   await expect(page.getByText('原谱在上次校对后已改变。', { exact: false })).toBeVisible();
   await expect(page.getByRole('button', { name: '应用到原曲', exact: true })).toBeDisabled();
   const pending = page.waitForEvent('download');
@@ -303,10 +319,13 @@ test('failed workspace save keeps completed transcription ready to open again', 
 });
 
 test('library backup opens whole-workspace export and downloads a portable bundle', async ({ page }) => {
-  await page.goto('/');
+  await openDemoWorkspace(page);
+  // The demo adds its rendered recording asynchronously. Export the finished version
+  // so the receipt comparison below is between the same two workspaces.
+  await expect(page.getByRole('button', { name: '原声对照', exact: true })).toBeVisible({ timeout: 30_000 });
   await page.getByRole('button', { name: '工程库', exact: true }).click();
   await page.getByRole('button', { name: '导出备份', exact: true }).click();
-  await expect(page.getByRole('radio', { name: /^便携工程/ })).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByRole('radio', { name: '便携工程 .coro', exact: true })).toBeChecked();
   await expect(page.getByLabel('导出声部')).toBeHidden();
   await expect(page.getByLabel('包含分离音轨', { exact: false })).toBeHidden();
   const download = page.waitForEvent('download');
@@ -335,8 +354,7 @@ test('a score completed during cancellation remains available with a tempo choic
     return route.fulfill({ json: ready ? completed : running });
   });
   await page.goto('/');
-  await page.getByRole('button', { name: '工程库', exact: true }).click();
-  await page.getByRole('button', { name: '导入音乐', exact: true }).click();
+  await page.getByRole('button', { name: '导入乐谱或音频', exact: true }).click();
   await page.getByLabel('选择音乐文件').setInputFiles({
     name: 'score.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 fixture'),
   });

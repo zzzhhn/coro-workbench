@@ -1,12 +1,17 @@
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
+import { openDemoWorkspace } from './workspace-helpers';
 
 // Public fixture (CC BY 4.0, see tests/fixtures/omr-review/README.md), served as a
 // completed OMR job so the test needs neither the OMR engines nor private scores.
 const ID = 'b'.repeat(32);
 const dir = 'tests/fixtures/omr-review/airds-air';
 
-async function importFixture(page: Page) {
+async function importFixture(page: Page, includePageText = false) {
+  const review = JSON.parse(readFileSync(`${dir}/review.json`, 'utf8'));
+  if (includePageText) review.issues.push({
+    kind: 'text-discarded', severity: 'check', page: 0, message: 'Page footer', box: [5, 5, 45, 25],
+  });
   await page.route(`**/api/omr/jobs/${ID}`, (route) =>
     route.fulfill({
       json: {
@@ -18,7 +23,7 @@ async function importFixture(page: Page) {
         musicxml: readFileSync(`${dir}/homr.musicxml`, 'utf8'),
         source: { filename: 'airds-air.png', engine: 'homr' },
         pageUrls: [`/api/omr/jobs/${ID}/pages/1`],
-        review: JSON.parse(readFileSync(`${dir}/review.json`, 'utf8')),
+        review,
       },
     }),
   );
@@ -80,9 +85,45 @@ test('source image review: score <-> page, filtered queue, approximate wording',
 });
 
 test('projects without source pages show no source-review entry', async ({ page }) => {
-  await page.goto('/');
+  await openDemoWorkspace(page);
   await expect(page.getByTestId('score-note').first()).toBeVisible();
   await expect(page.getByRole('button', { name: '原谱对照', exact: true })).toHaveCount(0);
   await page.keyboard.press('o');
   await expect(page.getByRole('complementary', { name: '原谱对照' })).toHaveCount(0);
+});
+
+test('Next reveals the marked bar, and unanchored text opens on its PDF page', async ({ page }) => {
+  await importFixture(page, true);
+  await page.getByLabel('每段显示小节').selectOption('all');
+  const next = page.getByRole('button', { name: '下一处待校对' });
+  await expect(next).toHaveText(/下一处\s*4/);
+  await next.click();
+  await next.click();
+  const marker = page.locator('.score-review-region');
+  await expect(marker).toHaveAttribute('data-measure', '9');
+  await expect(marker).toBeInViewport();
+  await expect(page.getByRole('spinbutton', { name: '跳转小节' })).toHaveValue('9');
+
+  await expect(page.getByRole('button', { name: '整理与批量校正' })).toBeHidden();
+  await page.getByRole('button', { name: '更多乐谱工具' }).click();
+  await expect(page.getByRole('checkbox', { name: '高亮可疑音符' })).toBeChecked();
+  await page.getByRole('button', { name: '原谱对照', exact: true }).click();
+  const panel = page.getByRole('complementary', { name: '原谱对照' });
+  await panel.getByRole('button', { name: /原谱第 1 页 文字未采用 Page footer/ }).click();
+  await expect(panel.getByTestId('source-issue-box')).toBeVisible();
+  await expect(page.getByRole('spinbutton', { name: '跳转小节' })).toHaveValue('9');
+  await panel.getByRole('button', { name: '关闭原谱对照' }).click();
+  await expect(next).toBeVisible();
+
+  const library = page.getByRole('button', { name: 'Coro 合声，打开工程库' });
+  await library.click();
+  const tag = page.getByRole('button', { name: '待校对', exact: true });
+  await expect(tag).toHaveAttribute('aria-pressed', 'true');
+  await tag.click();
+  await expect(tag).toHaveAttribute('aria-pressed', 'false');
+  await page.keyboard.press('Escape');
+  await expect(page.getByText('已保存', { exact: true })).toBeVisible();
+  await page.reload();
+  await library.click();
+  await expect(tag).toHaveAttribute('aria-pressed', 'false');
 });

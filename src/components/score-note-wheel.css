@@ -1,0 +1,115 @@
+.score-split { position: relative; }
+
+.score-note-wheel {
+  position: absolute;
+  z-index: 4;
+  width: 192px;
+  aspect-ratio: 1;
+  pointer-events: none;
+  isolation: isolate;
+}
+
+.score-note-wheel:is(:not([data-positioned]), [inert]) { visibility: hidden; }
+
+.score-note-wheel::before {
+  content: '';
+  position: absolute;
+  inset: 1%;
+  border-radius: 50%;
+  background: var(--line-strong);
+  box-shadow: 0 4px 16px #15191f35;
+}
+
+.score-note-wheel .note-wheel-sector,
+.score-note-wheel .note-wheel-center {
+  position: absolute;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  padding: 0;
+  background: var(--panel);
+  color: var(--ink);
+  border: 0;
+  border-radius: 0;
+  pointer-events: auto;
+  touch-action: manipulation;
+}
+
+.score-note-wheel .note-wheel-sector:hover,
+.score-note-wheel .note-wheel-center:hover {
+  background: var(--soft);
+}
+
+.score-note-wheel .note-wheel-sector:is(:focus-visible, [aria-pressed='true']),
+.score-note-wheel .note-wheel-center:focus-visible {
+  background: var(--accent-soft);
+  color: var(--accent);
+  outline: none;
+}
+
+.note-wheel-sector:focus-visible .note-wheel-caption,
+.note-wheel-center:focus-visible .note-wheel-caption {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.note-wheel-label {
+  position: absolute;
+  display: grid;
+  justify-items: center;
+  align-items: center;
+  gap: 2px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.note-wheel-caption {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.1;
+}
+
+.note-wheel-shortcut {
+  color: var(--muted);
+  font: 9px/1 'DM Mono', monospace;
+}
+
+.note-wheel-glyph {
+  font: 22px/1 Bravura, 'DM Sans', sans-serif;
+}
+
+.note-wheel-glyph-pair {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+}
+
+.note-wheel-glyph-pair .note-wheel-glyph { font-size: 18px; }
+
+.score-note-wheel .entry-duration-glyph {
+  width: 24px;
+  height: 24px;
+}
+
+.score-note-wheel .note-wheel-center {
+  left: 50%;
+  top: 50%;
+  width: 46%;
+  height: 46%;
+  gap: 4px;
+  background: var(--panel);
+  color: var(--accent);
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+}
+
+@media (pointer: coarse) {
+  .score-note-wheel { width: 214px; }
+  .score-note-wheel .note-wheel-shortcut { display: none; }
+}
+
+@media print {
+  .score-note-wheel { display: none; }
+}

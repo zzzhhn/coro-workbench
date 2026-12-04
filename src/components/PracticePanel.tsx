@@ -1,4 +1,4 @@
-import { ArrowUpRight, Check, Headphones, MusicNotes, Repeat } from '@phosphor-icons/react';
+import { Check, Headphones, MusicNotes, Repeat } from '@phosphor-icons/react';
 import type { CSSProperties } from 'react';
 import type { ScoreProject } from '../lib/types';
 import { pitchName } from '../lib/music';
@@ -14,7 +14,6 @@ interface Props {
   onSolo: (partId: string) => void;
   onSection: (start: number, end: number) => void;
   onWhole: () => void;
-  onEdit: () => void;
 }
 
 export default function PracticePanel({
@@ -27,7 +26,6 @@ export default function PracticePanel({
   onSolo,
   onSection,
   onWhole,
-  onEdit,
 }: Props) {
   const focus = project.parts.find((part) => part.id === focusPartId);
   const range = focus ? partRange(focus) : undefined;
@@ -119,9 +117,7 @@ export default function PracticePanel({
               : '可以先分声部熟悉原谱，也可以返回编配生成合唱版本。'}
         </p>
       </div>
-      <button className="return-to-edit" onClick={onEdit}>
-        需要改一个音？返回编配 <ArrowUpRight size={15} />
-      </button>
+
     </section>
   );
 }

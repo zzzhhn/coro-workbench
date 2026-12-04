@@ -16,6 +16,17 @@ const QUALITIES = [
 const CHORDS = QUALITIES.flatMap(q => Array.from({ length: 12 }, (_, root) => ({
   root, symbol: NAMES[root] + q.suffix, pcs: q.intervals.map(i => pc(root + i)),
 })));
+
+/** No missing chord members may be supplied. The bass breaks ties between
+ * enharmonically identical sets (C6 / Am7); leave ambiguous inversions alone. */
+export function exactBlockChord(upper: number[], bassMidi: number) {
+  const bass = pc(bassMidi), classes = new Set([...upper.map(pc), bass]);
+  const matches = CHORDS.filter(c => c.pcs.length === classes.size && c.pcs.every(p => classes.has(p)));
+  const chord = matches.find(c => c.root === bass) ?? (matches.length === 1 ? matches[0] : undefined);
+  if (!chord) return undefined;
+  return { symbol: chord.symbol + (chord.root === bass ? '' : '/' + NAMES[bass]),
+    pitches: chord.pcs.map(p => 48 + (p - chord.root + 12) % 12 + chord.root) };
+}
 export interface HarmonyFrame {
   start: number;
   duration: number;

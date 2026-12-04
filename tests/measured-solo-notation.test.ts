@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { createBlankProject } from '../src/lib/demo';
 import { projectMeasuredSoloNotation } from '../src/lib/midiNotation';
 import { fromMusicXml, toAbc, toMusicXml } from '../src/lib/music';
+import { setNoteEntryValue } from '../src/lib/noteInput';
 import type { NoteEvent } from '../src/lib/types';
 
 type TimedNote = [start: number, duration: number, midi?: number];
@@ -79,6 +80,19 @@ describe('Measured MIDI Solo notation', () => {
     const xml = toMusicXml(projected, ['solo']);
     expect(xml).not.toContain('<time-modification>');
     expect(timed(fromMusicXml(xml).parts[0].notes)).toEqual(timed(projected.parts[0].notes));
+  });
+
+  it('retains projected neighbours when a written opening rest is confirmed', () => {
+    const attacks = Array.from({ length: 12 }, (_, index): TimedNote => [4 + index / 2, 0.44]);
+    const raw = measuredSolo(attacks, 1 / 240);
+    const writtenBefore = projectMeasuredSoloNotation(raw).parts[0].notes;
+    expect(writtenBefore[0].start).toBe(4);
+    const opening = Object.values(toAbc(raw, ['solo']).writtenRests ?? {}).find(rest => rest.writtenRest.start === 0)!;
+    const change = setNoteEntryValue(raw, opening, 1, true);
+    const writtenAfter = projectMeasuredSoloNotation(change.project).parts[0].notes;
+    expect(writtenAfter[0]).toMatchObject({ id: change.selection?.noteId, start: 0, duration: 1, midi: null });
+    expect(writtenAfter.slice(1)).toEqual(writtenBefore);
+    expect(change.project.parts[0].notes.slice(1)).toEqual(raw.parts[0].notes);
   });
 
   it('interprets an isolated measured release in the surrounding straight pulse', () => {

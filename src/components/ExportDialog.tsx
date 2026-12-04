@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import {
   ArrowDown,
+  CaretDown,
   Check,
   FileCode,
   FilePdf,
@@ -20,32 +21,31 @@ import { createProjectBundle } from '../lib/projectBundle';
 import { recordBundleExport } from '../lib/library';
 import type { VideoJob } from '../lib/video';
 import './workflows.css';
+import './export-dialog.css';
 
 const formats = {
   musicxml: { label: 'MusicXML', detail: '可在 MuseScore、Dorico 或 Sibelius 中继续编辑。', Icon: FileCode },
   midi: { label: 'MIDI', detail: '包含多轨音符、速度和乐器程序。', Icon: MusicNotes },
   pdf: { label: 'PDF 乐谱', detail: '分页矢量乐谱，内嵌中文字体。', Icon: FilePdf },
-  abc: { label: 'ABC 乐谱源码', detail: 'ChordHold 沿用的可读记谱格式。', Icon: FileCode },
-  wav: { label: '排练音频 WAV', detail: '用乐谱渲染所选声部的排练音频。', Icon: SpeakerHigh },
+  abc: { label: 'ABC 乐谱源码', detail: '以可读的文本格式保存乐谱。', Icon: FileCode },
+  wav: { label: '练习音频 WAV', detail: '按所选范围从乐谱合成练习音频。', Icon: SpeakerHigh },
   mp4: { label: '排练视频 MP4', detail: '1080p 谱面与排练音轨，由本机编码。', Icon: VideoCamera },
   bundle: {
     label: '便携工程 .coro',
-    detail: '包含原曲、编配和可用的原音频或原谱页，可在另一台电脑继续编辑。',
+    detail: '保存整个工程，包括原谱、编配和可用的原音频或原谱页。',
     Icon: Package,
   },
-  json: { label: 'Coro 工程 JSON', detail: '保留当前谱的编辑数据。原音频与原谱页需另存。', Icon: FloppyDisk },
+  json: { label: 'Coro 工程 JSON', detail: '保留当前乐谱的全部声部和编辑数据。原音频与原谱页需另存。', Icon: FloppyDisk },
 };
 type ExportFormat = keyof typeof formats;
-const groups = [
-  { label: '乐谱', ids: ['musicxml', 'pdf', 'midi', 'abc'] },
-  { label: '排练', ids: ['wav', 'mp4'] },
-  { label: '工程', ids: ['bundle', 'json'] },
-] as const;
+const commonFormats: ExportFormat[] = ['pdf', 'musicxml', 'wav', 'bundle'];
+const moreFormats: ExportFormat[] = ['midi', 'abc', 'mp4', 'json'];
 
 export default function ExportDialog({
   project,
   workspace,
   initialFormat = 'musicxml',
+  initialPartId,
   recordInLibrary = true,
   onClose,
   onDone,
@@ -53,12 +53,16 @@ export default function ExportDialog({
   project: ScoreProject;
   workspace?: WorkspaceState;
   initialFormat?: ExportFormat;
+  initialPartId?: string;
   recordInLibrary?: boolean;
   onClose: () => void;
   onDone: (message: string) => void;
 }) {
+  const formatGroupId = useId();
+  const extraFormatsId = useId();
   const [format, setFormat] = useState<ExportFormat>(initialFormat);
-  const [partId, setPartId] = useState('all');
+  const [showMore, setShowMore] = useState(moreFormats.includes(initialFormat));
+  const [partId, setPartId] = useState(initialPartId === 'all' ? '' : (initialPartId ?? ''));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [progress, setProgress] = useState('');
@@ -67,6 +71,8 @@ export default function ExportDialog({
   const [stopping, setStopping] = useState(false);
   const [notice, setNotice] = useState('');
   const wholeProject = format === 'bundle' || format === 'json';
+  const selectedPart = project.parts.find((part) => part.id === partId);
+  const exportOptionsDisabled = busy || stopping || Boolean(videoJob);
   const hasStems = [workspace?.source ?? project, workspace?.arrangement, workspace?.comparison].some(
     (score) =>
       score &&
@@ -87,7 +93,7 @@ export default function ExportDialog({
       (format === 'bundle' ? (workspace?.source.title ?? project.title) : project.title)
         .replace(/[\\/:*?"<>|]/g, '-')
         .slice(0, 100) || 'Coro';
-    const part = project.parts.find((candidate) => candidate.id === partId);
+    const part = wholeProject ? undefined : selectedPart;
     const ids = part ? [part.id] : undefined;
     const suffix = part ? `-${part.shortName.replace(/[\\/:*?"<>|]/g, '-') || 'part'}` : '';
     let activeVideo = videoJob;
@@ -119,7 +125,7 @@ export default function ExportDialog({
       } else if (format === 'abc')
         downloadFile(toAbc(project, ids).abc, `${name}${suffix}.abc`, 'text/vnd.abc');
       else if (format === 'wav') {
-        setProgress('正在合成排练音频…');
+        setProgress('正在合成练习音频…');
         const rendered = await renderProjectAudio(project, ids);
         downloadFile(rendered.bytes, `${name}${suffix}-rehearsal.wav`, 'audio/wav');
       } else if (format === 'pdf') {
@@ -181,57 +187,66 @@ export default function ExportDialog({
     }
   };
   const encoding = videoJob?.status === 'queued' || videoJob?.status === 'running';
+  const formatChoices = (ids: ExportFormat[]) => ids.map((id) => {
+    const { label, Icon } = formats[id];
+    const selected = format === id;
+    return (
+      <label className={`export-format${selected ? ' selected' : ''}`} key={id}>
+        <input
+          type="radio"
+          name={formatGroupId}
+          value={id}
+          checked={selected}
+          disabled={exportOptionsDisabled}
+          onChange={() => {
+            setFormat(id);
+            setError('');
+            setNotice('');
+          }}
+        />
+        <Icon size={19} aria-hidden="true" />
+        <strong>{label}</strong>
+        {selected && <Check size={16} aria-hidden="true" />}
+      </label>
+    );
+  });
   const content = (
     <>
       <div className="export-groups" role="radiogroup" aria-label="导出格式">
-        {groups.map(({ label, ids }) => (
-          <div className="export-group" key={label}>
-            <h3>{label}</h3>
-            <div className="export-formats">
-              {ids.map((id) => {
-                const { label: formatLabel, detail, Icon } = formats[id];
-                return (
-                  <button
-                    key={id}
-                    className={`export-format ${format === id ? 'selected' : ''}`}
-                    role="radio"
-                    aria-label={`${formatLabel} ${detail}`}
-                    aria-checked={format === id}
-                    onClick={() => {
-                      setFormat(id);
-                      setError('');
-                      setNotice('');
-                    }}
-                    disabled={busy || stopping || Boolean(videoJob)}
-                  >
-                    <Icon size={19} />
-                    <strong>{formatLabel}</strong>
-                    {format === id && <Check size={16} />}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        ))}
+        <div className="export-formats">{formatChoices(commonFormats)}</div>
+        <div className="export-disclosure">
+          <button
+            className="text-button export-more"
+            type="button"
+            aria-expanded={showMore}
+            aria-controls={extraFormatsId}
+            onClick={() => setShowMore((current) => !current)}
+          >
+            <CaretDown size={14} aria-hidden="true" /> 更多格式
+          </button>
+          {!showMore && moreFormats.includes(format) && <span>{formats[format].label}</span>}
+        </div>
+        <div id={extraFormatsId} hidden={!showMore}>
+          {showMore && <div className="export-formats">{formatChoices(moreFormats)}</div>}
+        </div>
       </div>
       <p className="subtle-note">{formats[format].detail}</p>
-      {!wholeProject && project.parts.length > 1 && (
+      {!wholeProject && (
         <label className="field-label">
           导出范围
           <select
             aria-label="导出声部"
-            value={partId}
-            disabled={busy || stopping || Boolean(videoJob)}
+            value={selectedPart?.id ?? ''}
+            disabled={exportOptionsDisabled}
             onChange={(event) => setPartId(event.target.value)}
           >
-            <option value="all">完整总谱 · {project.parts.length} 个声部</option>
+            <option value="">完整总谱 · {project.parts.length} 个声部</option>
             {project.parts.map((part) => (
               <option key={part.id} value={part.id}>
                 {part.name}
               </option>
             ))}
           </select>
-          <small>导出按这里选择的声部生成，不受播放时的静音或独奏影响。</small>
         </label>
       )}
       {format === 'bundle' && hasStems && (
@@ -245,7 +260,7 @@ export default function ExportDialog({
           包含分离音轨（会增加文件大小）
         </label>
       )}
-      {format === 'bundle' && <p className="subtle-note">模型证据仍留在原工作台。请确认下载文件已保存。</p>}
+      {format === 'bundle' && <p className="subtle-note">模型证据需在原工作台查看。</p>}
       {error && (
         <div className="error-message" role="alert">
           <WarningCircle size={19} />

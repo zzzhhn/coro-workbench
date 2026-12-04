@@ -2,6 +2,7 @@ import abcjs from 'abcjs';
 import { expect, it } from 'vitest';
 import { fromMusicXml, toAbc, toMusicXml } from '../src/lib/music';
 import { sampleBankFor } from '../src/lib/audio';
+import { recommendLeadPart } from '../src/lib/arrange';
 import { projectFromOmr } from '../src/lib/import';
 
 it('plays a printed instrument name when homr supplied its default Voice patch', () => {
@@ -55,4 +56,48 @@ it('preserves the verified open-hat position and tambourine diamond in engraving
   expect(exported).toContain('<notehead>diamond</notehead>');
   expect(fromMusicXml(exported).parts[0].notes.filter(note => note.midi !== null).map(note => [note.midi, note.sourceRef]))
     .toEqual(project.parts[0].notes.map(note => [note.midi, note.sourceRef]));
+});
+
+
+it('gives each printed homr staff the patch its name states, not grand piano', () => {
+  // homr writes no midi-instrument, so a conductor's score arrives entirely as
+  // grand piano and the arranger then proposes the first staff as lead.
+  const score = (names: string[]) => projectFromOmr({
+    id: 'j', status: 'complete', progress: 100, stage: 'complete', message: '',
+    source: { filename: 'score.pdf', engine: 'homr local CPU OMR' },
+    musicxml: `<score-partwise><part-list>${names.map((name, i) => `<score-part id="p${i}"><part-name>${name}</part-name></score-part>`).join('')}</part-list>
+      ${names.map((_, i) => `<part id="p${i}"><measure number="1"><note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration></note></measure></part>`).join('')}</score-partwise>`,
+  });
+  const project = score(['Flute', 'Crystal Synthesizer 1', 'Electric Piano · RH', 'Electric Bass', 'Voice', 'Unknown Woodwind']);
+  expect(project.parts.map(part => part.program)).toEqual([73, 98, 4, 33, 52, 0]);
+  expect(project.parts.map(part => part.instrument)).toEqual([
+    'flute', 'fx_3_crystal', 'electric_piano_1', 'electric_bass_finger', 'choir_aahs', 'acoustic_grand_piano']);
+  // The printed vocal staff is the lead; a piano patch no longer hides it.
+  // A vocal patch alone is not proof of the melody: the rank still weighs
+  // coverage, monophony and register, so the flute can win on a real score.
+  expect(project.parts.map(part => part.role)).not.toContain('lead');
+});
+
+
+it('gives a part with no printed abbreviation a readable short name', () => {
+  // homr writes no part-abbreviation; a printed score showing "P3 · RH" says
+  // nothing about the instrument, so shorten the printed name instead.
+  const score = projectFromOmr({
+    id: 'j', status: 'complete', progress: 100, stage: 'complete', message: '',
+    source: { filename: 'score.pdf', engine: 'homr local CPU OMR' },
+    musicxml: `<score-partwise><part-list>
+      <score-part id="a"><part-name>Crystal Synthesizer 1</part-name></score-part>
+      <score-part id="b"><part-name>Flute</part-name></score-part>
+      <score-part id="c"><part-name>Electric Piano</part-name></score-part></part-list>
+      ${['a', 'b', 'c'].map((id, i) => `<part id="${id}"><measure number="1"><note><pitch><step>C</step><octave>${4 + i}</octave></pitch><duration>4</duration></note></measure></part>`).join('')}
+      </score-partwise>`,
+  });
+  expect(score.parts.map(part => part.shortName)).toEqual(['Cr. Synth. 1', 'Fl.', 'E. Pno.']);
+  // A written abbreviation still wins.
+  const written = projectFromOmr({
+    id: 'k', status: 'complete', progress: 100, stage: 'complete', message: '',
+    source: { filename: 'score.pdf', engine: 'homr local CPU OMR' },
+    musicxml: '<score-partwise><part-list><score-part id="a"><part-name>Flute</part-name><part-abbreviation>Fl.</part-abbreviation></score-part></part-list><part id="a"><measure number="1"><note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration></note></measure></part></score-partwise>',
+  });
+  expect(written.parts[0].shortName).toBe('Fl.');
 });

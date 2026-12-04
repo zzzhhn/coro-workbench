@@ -37,7 +37,36 @@ export function projectFromOmr(job: OmrJob, confirmedTempo?: number): ScoreProje
         part.instrument = sound.bank;
       }
     }
-    if ((counts.get(part.name) ?? 0) > 1 || /^voice$/i.test(part.name)) {
+    // homr writes no <midi-instrument>, so every printed staff arrives as
+    // grand piano. The printed name is the only instrument evidence: use it for
+    // playback and for the arranger's lead choice. A name with no match keeps
+    // the engine default rather than pretending to a wrong patch.
+    if (isHomr) {
+      const name = part.name.normalize('NFKC').trim().toLowerCase()
+        .replace(/\s*·\s*(rh|lh|\d+)$/i, '');
+      // Printed English names from an engraver; the sound bank is the one
+      // vocabulary that survives both an English label and a Chinese one.
+      const aliases: Record<string, string> = {
+        'voice': 'choir_aahs', 'soprano': 'choir_aahs', 'alto': 'choir_aahs',
+        'tenor': 'choir_aahs', 'choir': 'choir_aahs',
+        'flute': 'flute', 'electric piano': 'electric_piano_1', 'crystal synthesizer': 'fx_3_crystal',
+        'crystal synth': 'fx_3_crystal', 'electric guitar': 'electric_guitar_clean',
+        'electric bass': 'electric_bass_finger', 'violin': 'violin', 'cello': 'cello',
+        'string ensemble': 'string_ensemble_1', 'strings': 'string_ensemble_1',
+      };
+      const bank = aliases[name.replace(/\s+\d+$/, '')] ?? (name.startsWith('crystal synth') ? 'fx_3_crystal' : undefined);
+      const sound = playbackInstruments.find((candidate) => candidate.bank === bank
+        || candidate.label.toLowerCase() === name || candidate.bank.replaceAll('_', ' ') === name);
+      // Only the engine's default patch is replaced: a written midi-program or
+      // a vector drum map is real evidence and outranks a printed label.
+      if (sound && part.program === 0 && part.instrument === 'acoustic_grand_piano') {
+        part.program = sound.program;
+        part.instrument = sound.bank;
+      }
+    }
+    // A printed name identifies the instrument; only a generic engine label
+    // that repeats is meaningless. "Voice" is a printed part name here.
+    if (/^voice$/i.test(part.name) && !isHomr) {
       part.name = `识谱声部 ${index + 1}`;
       part.shortName = `P${index + 1}`;
     }

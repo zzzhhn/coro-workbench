@@ -557,9 +557,6 @@
   color: var(--quiet);
   white-space: nowrap;
 }
-.source-badge.needs-review {
-  color: var(--warning);
-}
 .arrange-cta {
   display: flex;
   align-items: center;
@@ -640,9 +637,6 @@
     23px Georgia,
     serif;
 }
-.toolbar-spacer {
-  flex: 1;
-}
 .score-scope-select {
   font-size: 11px;
   border: 0;
@@ -651,27 +645,6 @@
   padding: 5px 2px;
   max-width: min(180px, 28vw);
   min-width: 70px;
-}
-.confidence-toggle {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 10px;
-  padding: 4px 3px;
-  color: var(--quiet);
-  white-space: nowrap;
-}
-.confidence-toggle > span {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: #b4b8c0;
-}
-.confidence-toggle.on {
-  color: var(--warning);
-}
-.confidence-toggle.on > span {
-  background: #b78946;
 }
 .zoom-value {
   font:
@@ -797,17 +770,17 @@
 .notation svg text {
   fill: #3e434a;
 }
-.notation [data-note-id] {
+.notation :is([data-note-id], [data-written-rest-id]) {
   cursor: pointer;
 }
-.notation [data-note-id] .abcjs-notehead {
-  /* Hollow heads must remain selectable through their unpainted centre. */
+.notation :is([data-note-id], [data-written-rest-id]) :is(.abcjs-notehead, path[data-name^='rests.']) {
+  /* Select the glyph across its full printed footprint. */
   pointer-events: bounding-box;
 }
-.notation [data-note-id]:hover {
+.notation :is([data-note-id], [data-written-rest-id]):hover {
   fill: var(--score-selection);
 }
-.notation [data-note-id]:focus-visible {
+.notation :is([data-note-id], [data-written-rest-id]):focus-visible {
   outline: 2px solid var(--score-selection);
   outline-offset: 3px;
   border-radius: 3px;
@@ -2754,9 +2727,6 @@
   .duration-button {
     width: 25px;
   }
-  .confidence-toggle {
-    display: none;
-  }
   .transport {
     gap: 16px;
   }
@@ -3012,9 +2982,6 @@
   }
   .editing-toolbar .icon-button {
     width: 27px;
-  }
-  .toolbar-spacer {
-    display: none;
   }
   .duration-button {
     width: 26px;

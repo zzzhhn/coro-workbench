@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { openDemoWorkspace } from './workspace-helpers';
 
 // The toolbar duration buttons are Bravura (SMuFL) glyphs. If the font file is not
 // served (e.g. a linked node_modules outside Vite's allow list returns 403), the
@@ -9,9 +10,9 @@ test('duration toolbar glyphs render with the loaded Bravura font', async ({ pag
     if (/\.(woff2?|otf|ttf)(\?|$)/.test(response.url()) && response.status() >= 400)
       failedFonts.push(`${response.status()} ${response.url()}`);
   });
-  await page.goto('/');
-  const buttons = page.locator('.duration-button');
-  await expect(buttons).toHaveCount(5);
+  await openDemoWorkspace(page);
+  const buttons = page.locator('.entry-grid .duration-button, .entry-grid .rest-button');
+  await expect(buttons).toHaveCount(14);
   await page.evaluate(() => document.fonts.ready);
 
   const fonts = await page.evaluate(async () => {
@@ -48,7 +49,7 @@ test('duration toolbar glyphs render with the loaded Bravura font', async ({ pag
       for (let i = 3; i < data.length; i += 4) if (data[i] > 128) painted++;
       return { painted, data: canvas.toDataURL() };
     };
-    return [...document.querySelectorAll<HTMLButtonElement>('.duration-button')].map((button) => {
+    return [...document.querySelectorAll<HTMLButtonElement>('.entry-grid .duration-button, .entry-grid .rest-button')].map((button) => {
       const glyph = button.textContent ?? '';
       return {
         glyph: glyph.codePointAt(0)?.toString(16),
@@ -63,6 +64,6 @@ test('duration toolbar glyphs render with the loaded Bravura font', async ({ pag
     expect(item.music, `${item.glyph} drawn with the fallback font`).not.toBe(item.fallback);
   }
   await page
-    .locator('.editing-toolbar .entry-tools')
+    .getByRole('group', { name: '音符输入工具', exact: true })
     .screenshot({ path: test.info().outputPath('duration-tools.png') });
 });

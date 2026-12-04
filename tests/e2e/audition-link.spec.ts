@@ -118,7 +118,7 @@ test('verified portable audition opens the requested document, edits a copy, and
   await expect(page.getByRole('tab', { name: /阿卡贝拉/ })).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByLabel('每段显示小节')).toHaveValue('all');
   await expect(page.getByLabel('背景试听音色')).toHaveValue('original');
-  await page.getByRole('button', { name: /^重新编配 保留原谱/ }).click();
+  await page.getByRole('button', { name: '重新编配', exact: true }).click();
   await expect(page.getByRole('button', { name: '重新生成编配', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: '关闭对话框' }).click();
   await expect(page.getByText('固定试听 · 已核验', { exact: true })).toBeVisible();
@@ -132,7 +132,7 @@ test('verified portable audition opens the requested document, edits a copy, and
   await expect(page.getByText('试听副本 · 已修改', { exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: '导出', exact: true }).click();
-  await page.getByRole('radio', { name: /^便携工程/ }).click();
+  await page.getByRole('radio', { name: '便携工程 .coro', exact: true }).check();
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: '导出文件', exact: true }).click();
   const entries = await unpackProjectArchive(await readFile((await (await download).path())!));
@@ -189,6 +189,16 @@ test('an unreadable regular workspace remains isolated during audition and on re
   expect(new URL(page.url()).searchParams.has('audition')).toBe(false);
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
   expect(await page.evaluate(() => localStorage.getItem('coro.session.v1'))).toBe(raw);
+});
+
+test('returning from an audition without a saved workspace opens the import entry', async ({ page }) => {
+  await page.goto(url());
+  await expect(page.getByText('固定试听 · 已核验', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '回到工程', exact: true }).click();
+  await expect(page.getByRole('button', { name: '导入乐谱或音频', exact: true })).toBeVisible();
+  expect(new URL(page.url()).searchParams.has('audition')).toBe(false);
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
+  expect(await page.evaluate(() => localStorage.getItem('coro.session.v1'))).toBeNull();
 });
 
 test('a local audition rejects external URLs and does not follow file redirects', async ({ page }) => {

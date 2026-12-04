@@ -344,6 +344,7 @@ export default function Inspector({
                       <option value="staccato">断奏</option>
                       <option value="tenuto">保持音</option>
                       <option value="accent">重音</option>
+                      <option value="marcato">强重音</option>
                     </select>
                   </label>
                 </div>
@@ -487,7 +488,7 @@ export default function Inspector({
                 </label>
                 <p className="editor-hint">
                   <NotePencil size={17} />
-                  点击谱面的音符，即可修改音高、时值和歌词。使用工具栏的「添加音符」开始写谱。
+                  点击音符可改音高、时值和歌词。写新音符时，打开「音符输入」。
                 </p>
               </>
             )}

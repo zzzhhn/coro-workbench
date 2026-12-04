@@ -59,6 +59,7 @@ test('switching pages and score versions replaces the playback glyphs', async ({
 
     window.setFixturePlayback({ beat: 16.1, playing: true, measureRange: { start: 1, end: 4 } });
     const beforePage = soundingParts();
+    const outsideCursor = document.querySelector('.score-playhead-line') !== null;
     window.setFixturePlayback({ measureRange: { start: 5, end: 8 } });
     const afterPage = soundingParts();
     const removedGlyph = noteElements().find((node) => node.classList.contains('sounding-note'))!;
@@ -66,13 +67,19 @@ test('switching pages and score versions replaces the playback glyphs', async ({
     const afterVersion = soundingParts();
     window.setFixturePlayback({ beat: 18.3 });
     const duringRest = soundingParts();
-    return { beforePage, afterPage, afterVersion, duringRest, oldGlyphConnected: removedGlyph.isConnected };
+    const cursor = document.querySelector('.score-playhead-line')!;
+    const firstX = Number(cursor.getAttribute('x1'));
+    window.setFixturePlayback({ beat: 18.4, playing: false });
+    const silentMovement = Number(cursor.getAttribute('x1')) - firstX;
+    return { beforePage, afterPage, afterVersion, duringRest, outsideCursor, silentMovement, oldGlyphConnected: removedGlyph.isConnected };
   });
 
   expect(result.beforePage).toEqual([]);
+  expect(result.outsideCursor).toBe(false);
   expect(result.afterPage).toHaveLength(4);
   expect(result.afterVersion).toEqual(['piano', 'cello']);
   expect(result.duringRest).toEqual([]);
+  expect(result.silentMovement).toBeGreaterThan(0);
   expect(result.oldGlyphConnected).toBe(false);
 });
 
@@ -114,11 +121,12 @@ test('workspace mode preserves full-score SVGs, the current system and keyboard 
   const initialSystem = await page.getByTestId('score').locator('svg').first().elementHandle();
 
   const practice = page.getByRole('button', { name: '排练室', exact: true });
-  const workbench = page.getByRole('button', { name: '编配工作台', exact: true });
+  const workbench = page.getByRole('button', { name: '返回编辑', exact: true });
   for (const mode of [practice, workbench]) {
     await mode.press('Enter');
-    await expect(mode).toBeFocused();
-    await expect(mode).toHaveAttribute('aria-current', 'page');
+    const returnAction = mode === practice ? workbench : practice;
+    await expect(returnAction).toBeFocused();
+    await expect(page.getByRole('main', { name: mode === practice ? '排练阅谱' : '编配乐谱' })).toBeVisible();
     await expect(pageSize).toHaveValue('all');
     await expect(currentSystem).toBeInViewport();
     const offset = await currentSystem.evaluate((svg) => {

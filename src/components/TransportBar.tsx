@@ -3,7 +3,6 @@ import {
   CircleNotch,
   Headphones,
   Metronome,
-  MusicNotes,
   Pause,
   Play,
   Repeat,
@@ -101,14 +100,13 @@ interface Props {
   state: PlaybackState;
   mode: PlaybackMode;
   busy: boolean;
-  audioReady: boolean;
+  onCompare?: () => void;
   stemName?: string;
   loop: boolean;
   loopStart: number;
   loopEnd: number;
   metronome: boolean;
   countIn: boolean;
-  onMode: (mode: PlaybackMode) => void;
   onPlay: (shouldPlay: boolean) => void;
   onStop: () => void;
   onPrevious: () => void;
@@ -127,14 +125,13 @@ export default function TransportBar({
   state,
   mode,
   busy,
-  audioReady,
+  onCompare,
   stemName,
   loop,
   loopStart,
   loopEnd,
   metronome,
   countIn,
-  onMode,
   onPlay,
   onStop,
   onPrevious,
@@ -240,27 +237,11 @@ export default function TransportBar({
         elapsed={timeLabel(currentSeconds)}
         duration={timeLabel(mode === 'source' ? (project.originalAudio?.duration ?? scoreSeconds) : scoreSeconds)}
       />
-      <div className="transport-mode" aria-label="试听来源">
-        <button
-          aria-label="选择谱曲播放"
-          aria-pressed={mode === 'score'}
-          className={mode === 'score' ? 'selected' : ''}
-          onClick={() => onMode('score')}
-        >
-          <MusicNotes size={15} />
-          <span>谱曲</span>
-        </button>
-        <button
-          aria-label="选择原音频播放"
-          aria-pressed={mode === 'source'}
-          className={mode === 'source' ? 'selected' : ''}
-          disabled={!audioReady}
-          onClick={() => onMode('source')}
-        >
-          <Headphones size={15} />
-          <span>{stemName && mode === 'source' ? '分轨' : '原音频'}</span>
-        </button>
-      </div>
+      {onCompare && <button className={`transport-compare${mode === 'source' ? ' active' : ''}`}
+        aria-label="原声对照" aria-haspopup="dialog" onClick={onCompare}
+        title={mode === 'source' ? `正在试听${stemName ?? '原录音'}` : '对照当前小节的原录音与谱面'}>
+        <Headphones size={16} /><span>{mode === 'source' ? stemName ?? '原录音' : '原声对照'}</span>
+      </button>}
       <div className="transport-tempo">
         <label className="tempo-control">
           <span>速度</span>

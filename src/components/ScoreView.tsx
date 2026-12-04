@@ -1,22 +1,39 @@
+import { guitarStringAtY, openGuitarStrings } from '../lib/guitarTab';
+import { signatureAt, lookupSymbol } from '../lib/staffSymbols';
+import { engraveStaffSymbols } from '../lib/engraveStaffSymbols';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import abcjs from 'abcjs';
-import type { TuneObject } from 'abcjs';
+import type { AbcVisualParams, TuneObject } from 'abcjs';
 import type { ScoreProject } from '../lib/types';
 import type { Selection } from '../lib/editor';
 import { beatsPerBar, pitchName, toAbc } from '../lib/music';
 import { layoutOf } from '../lib/layout';
 import { beatAtX, pitchAtStep, stepAtY, type BeatAnchor } from '../lib/mouseEntry';
 import type { Clef } from '../lib/types';
-import { alignEngravingArpeggios, alignEngravingStaffNames, fitEngravingSystems, prepareEngravingTune } from '../lib/engraving';
+import { alignEngravingArpeggios, alignEngravingNoteMarks, alignEngravingStaffNames, fitEngravingSystems, prepareEngravingTune } from '../lib/engraving';
+import { readScoreSystems, scorePlayhead, type ScoreSystem } from '../lib/scorePlayhead';
 import type { MeasureRange } from '../lib/scoreWindow';
 import { overlapsUncertainSource } from './workspaceView';
+import { showEntryPreview, type EntryPreview } from './scoreEntryPreview';
+import { chordHeadSelector, markSelectedChordTone, tagChordHeads } from './scoreChordHeads';
+
+/** An explicit navigation gesture, independent of the continuously moving transport. */
+export interface ScoreFocus {
+  measure: number;
+  partId?: string;
+  noteId?: string;
+  review?: boolean;
+}
 
 interface Props {
   project: ScoreProject;
   visiblePartIds?: string[];
   selection?: Selection;
+  entryPreview?: EntryPreview;
   beat: number;
   playing: boolean;
+  followPlayback?: boolean;
+  focus?: ScoreFocus;
   zoom: number;
   showConfidence: boolean;
   readingMode?: boolean;
@@ -33,6 +50,7 @@ interface Props {
   /** Click-to-place entry: when set, clicks on empty staff space place a note there. */
   placement?: {
     grid: number;
+    kind?: 'barline' | 'symbol';
     onPlace: (target: { partId: string; staffNumber: number; clef: Clef; midi: number; beat: number }) => void;
   };
 }
@@ -42,6 +60,7 @@ export interface StaffHit {
   staffNumber: number;
   clef: Clef;
   step: number;
+  tabString?: number;
   midi: number;
   beat: number;
   /** Ghost marker position in surface pixels. */
@@ -64,6 +83,46 @@ interface GlyphSpanIndex {
 
 const mobileScoreQuery = '(max-width: 760px)';
 
+const scoreAbcLayout = (mobile: boolean, measureRange?: MeasureRange) =>
+  ({ barsPerSystem: mobile ? 2 : 4, staffSep: 37, systemSep: 34, measureRange });
+
+function scoreVisualOptions(notation: HTMLElement, staffWidth: number): AbcVisualParams {
+  return {
+    add_classes: true,
+    responsive: 'resize',
+    staffwidth: staffWidth,
+    paddingtop: 0,
+    paddingbottom: 30,
+    paddingleft: 10,
+    paddingright: 16,
+    scale: 1,
+    oneSvgPerLine: true,
+    selectionColor: getComputedStyle(notation).getPropertyValue('--score-selection').trim() || '#b45a39',
+    selectTypes: ['note'],
+    format: {
+      titlefont: 'Newsreader 27',
+      composerfont: 'DM Sans 11',
+      voicefont: 'DM Sans 11',
+      gchordfont: 'DM Sans 12',
+      vocalfont: 'DM Sans 12',
+      measurefont: 'DM Mono 9',
+    },
+  };
+}
+
+function revealInScore(scroll: HTMLElement, area: DOMRect, bounds: DOMRect, fixedTop?: number) {
+  const margin = 14;
+  const delta = (start: number, end: number, near: number, far: number) => {
+    if (start < near + margin || end - start > far - near - 2 * margin) return start - near - margin;
+    return Math.max(0, end - far + margin);
+  };
+  scroll.scrollTo({
+    top: fixedTop ?? scroll.scrollTop + delta(bounds.top, bounds.bottom, area.top, area.bottom),
+    left: scroll.scrollLeft + delta(bounds.left, bounds.right, area.left, area.right),
+    behavior: 'instant',
+  });
+}
+
 // A balanced tree ordered by start beat can skip both future notes and entire
 // branches whose notes have already ended. Forward playback and seeks use the same lookup.
 function indexGlyphSpans(spans: GlyphSpan[], first = 0, end = spans.length): GlyphSpanIndex | undefined {
@@ -83,23 +142,23 @@ function collectSoundingGlyphs(index: GlyphSpanIndex | undefined, beat: number, 
   collectSoundingGlyphs(index.right, beat, sounding);
 }
 
-function systemAtMeasure(starts: number[], measure: number) {
-  let first = 0;
-  let end = starts.length;
-  while (first < end) {
-    const middle = Math.floor((first + end) / 2);
-    if (starts[middle] <= measure) first = middle + 1;
-    else end = middle;
-  }
-  return Math.max(0, first - 1);
+interface PlaybackViewport {
+  system: ScoreSystem;
+  scroll: HTMLElement;
+  originX: number;
+  scaleX: number;
+  width: number;
 }
 
 export default function ScoreView({
   project,
   visiblePartIds,
   selection,
+  entryPreview,
   beat,
   playing,
+  followPlayback = true,
+  focus,
   zoom,
   showConfidence,
   readingMode = false,
@@ -124,12 +183,13 @@ export default function ScoreView({
   const chordPress = useRef<{ el: SVGElement; x: number; y: number }>(undefined);
   const [error, setError] = useState('');
   const [renderVersion, setRenderVersion] = useState(0);
-  const lastScrolledSystem = useRef(-1);
-  const previousReadingMode = useRef(readingMode);
+  const playbackViewport = useRef<PlaybackViewport>(undefined);
   const playbackNotation = useRef<{
     glyphs?: GlyphSpanIndex;
     sounding: Set<SVGElement>;
-    systems: SVGSVGElement[];
+    systems: ScoreSystem[];
+    line: SVGLineElement;
+    active?: ScoreSystem;
   }>(undefined);
   const [width, setWidth] = useState(1000);
   const [engravedWidth, setEngravedWidth] = useState(0);
@@ -165,7 +225,7 @@ export default function ScoreView({
         result: toAbc(
           notationProject,
           visiblePartIds?.filter((id) => project.parts.some((part) => part.id === id)),
-          { barsPerSystem: mobile ? 2 : 4, staffSep: 37, systemSep: 34, measureRange },
+          scoreAbcLayout(mobile, measureRange),
         ),
         error: '',
       };
@@ -222,9 +282,19 @@ export default function ScoreView({
   }, [project.id, firstMeasure]);
 
   useLayoutEffect(() => {
+    const notation = container.current;
+    const scroll = notation?.closest<HTMLElement>('.score-scroll');
+    if (!notation || !scroll) return;
+    const observer = new ResizeObserver(() => { playbackViewport.current = undefined; });
+    observer.observe(notation);
+    observer.observe(scroll);
+    return () => observer.disconnect();
+  }, []);
+
+  useLayoutEffect(() => {
     // A preview uses coordinates from one engraving and one placement grid.
     setGhost(undefined);
-  }, [project.id, abcResult, staffWidth, placement?.grid]);
+  }, [project.id, abcResult, staffWidth, placement?.grid, placement?.kind]);
 
   useLayoutEffect(() => {
     const notation = container.current;
@@ -238,34 +308,19 @@ export default function ScoreView({
     try {
       setError('');
       const rendered = abcjs.renderAbc(notation, abcResult.abc, {
-        add_classes: true,
-        responsive: 'resize',
-        staffwidth: staffWidth,
-        paddingtop: 0,
-        paddingbottom: 30,
-        paddingleft: 10,
-        paddingright: 16,
-        scale: 1,
-        oneSvgPerLine: true,
+        ...scoreVisualOptions(notation, staffWidth),
         afterParsing: (tune) => prepareEngravingTune(tune, abcResult),
-        selectionColor:
-          getComputedStyle(notation).getPropertyValue('--score-selection').trim() || '#b45a39',
-        selectTypes: ['note'],
-        format: {
-          titlefont: 'Newsreader 27',
-          composerfont: 'DM Sans 11',
-          voicefont: 'DM Sans 11',
-          gchordfont: 'DM Sans 12',
-          vocalfont: 'DM Sans 12',
-          measurefont: 'DM Mono 9',
-        },
-        clickListener: (element, _tune, _classes, _analysis, _drag, mouseEvent?: MouseEvent) => {
+        clickListener: (element, _tune, _classes, analysis, _drag, mouseEvent?: MouseEvent) => {
           if (element.startChar === undefined) return;
-          const mapped = abcResult.noteMap[element.startChar];
+          const mapped = abcResult.noteMap[element.startChar] ?? abcResult.writtenRests?.[element.startChar];
           const extend = Boolean(mouseEvent?.shiftKey ?? shiftDown.current);
           const span = Boolean(mouseEvent?.altKey ?? altDown.current);
           const segment = abcResult.noteSegments?.[element.startChar];
-          if (mapped) onSelectRef.current(mapped, segment?.measured?.start ?? segment?.start, extend, span);
+          const head = mouseEvent?.target instanceof Element
+            ? mouseEvent.target.closest<SVGElement>('[data-chord-note-id]') : undefined;
+          const noteId = head && analysis.selectableElement.contains(head) ? head.dataset.chordNoteId : undefined;
+          if (mapped) onSelectRef.current(noteId && segment?.noteIds.includes(noteId) ? { ...mapped, noteId } : mapped,
+            segment?.measured?.start ?? segment?.start ?? abcResult.writtenRests?.[element.startChar]?.writtenRest.start, extend, span);
         },
         ariaLabel: `${project.title}，可交互五线谱。点击音符编辑，键盘上下键改变音高。`,
       });
@@ -273,7 +328,9 @@ export default function ScoreView({
       const systems = [...notation.querySelectorAll<SVGSVGElement>('svg')];
       // abcjs places multi-voice staff names above their staff; recentre on the staff itself.
       alignEngravingStaffNames(systems);
-      alignEngravingArpeggios(systems, tune.current, abcResult ?? undefined);
+      alignEngravingArpeggios(systems, tune.current, abcResult);
+      alignEngravingNoteMarks(systems, tune.current, abcResult);
+      engraveStaffSymbols(systems, tune.current, abcResult, project, measureRange);
       const boxes = fitEngravingSystems(systems);
       setEngravedWidth(Math.ceil(Math.max(0, ...boxes.map((box) => box.width))));
       // Mark systems that start because of a forced line or page break.
@@ -294,12 +351,23 @@ export default function ScoreView({
       const selectableByNode = new Map(selectables.map((item) => [item.svgEl, item.absEl]));
       for (const item of selectables) {
         const character = item.absEl?.abcelem?.startChar;
-        const mapped = character === undefined ? undefined : abcResult.noteMap[character];
+        if (character === undefined || !item.svgEl) continue;
+        const generated = abcResult.writtenRests?.[character];
+        if (generated) {
+          const { writtenRest } = generated;
+          item.svgEl.dataset.writtenRestId = generated.noteId;
+          item.svgEl.dataset.partId = generated.partId;
+          item.svgEl.dataset.start = String(writtenRest.start);
+          item.svgEl.dataset.end = String(writtenRest.start + writtenRest.duration);
+          item.svgEl.setAttribute('data-testid', 'score-written-rest');
+          continue;
+        }
+        const mapped = abcResult.noteMap[character];
         if (!mapped || !item.svgEl) continue;
         item.svgEl.dataset.noteId = mapped.noteId;
         item.svgEl.dataset.partId = mapped.partId;
         const found = noteLookup.get(`${mapped.partId}\0${mapped.noteId}`);
-        const segment = character === undefined ? undefined : abcResult.noteSegments?.[character];
+        const segment = abcResult.noteSegments?.[character];
         if (found) {
           item.svgEl.dataset.start = String(segment?.start ?? found.note.start);
           item.svgEl.dataset.end = String(
@@ -308,6 +376,7 @@ export default function ScoreView({
           if (segment) {
             item.svgEl.dataset.noteIds = JSON.stringify(segment.noteIds);
             item.svgEl.dataset.exactSegment = 'true';
+            tagChordHeads(item.svgEl, item.absEl.abcelem.pitches, segment.noteIds);
             if (segment.measured) {
               item.svgEl.dataset.playbackStart = String(segment.measured.start);
               item.svgEl.dataset.playbackEnd = String(segment.measured.start + segment.measured.duration);
@@ -392,46 +461,134 @@ export default function ScoreView({
         if (Number.isFinite(start) && Number.isFinite(end) && start < end) spans.push({ node, start, end });
       }
       spans.sort((a, b) => a.start - b.start);
-      playbackNotation.current = { glyphs: indexGlyphSpans(spans), sounding: new Set(), systems };
-      // A new part/layout changes scroll coordinates even at the same beat.
-      lastScrolledSystem.current = -1;
+      const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+      line.classList.add('score-playhead-line');
+      line.setAttribute('aria-hidden', 'true');
+      line.setAttribute('data-testid', 'score-playhead');
+      playbackNotation.current = {
+        glyphs: indexGlyphSpans(spans),
+        sounding: new Set(),
+        systems: readScoreSystems(systems, tune.current, abcResult, project, measureRange),
+        line,
+      };
       setRenderVersion((value) => value + 1);
     } catch (cause) {
       if (import.meta.env.DEV) console.error('Score engraving failed', cause);
       setError(cause instanceof Error ? cause.message : '乐谱渲染失败，请检查音符数据。');
     }
     return () => {
+      const playback = playbackNotation.current;
+      playback?.active?.svg.removeAttribute('data-playing-system');
+      playback?.line.remove();
+      for (const glyph of playback?.sounding ?? []) glyph.classList.remove('sounding-note');
+      playbackViewport.current = undefined;
       playbackNotation.current = undefined;
       tune.current = null;
     };
   }, [abcResult, staffWidth, mobile, firstMeasure]);
 
+  useLayoutEffect(() => {
+    const notation = container.current;
+    const systems = playbackNotation.current?.systems;
+    if (!entryPreview || !notation || !systems) return;
+    let restore: (() => void) | undefined;
+    const frame = requestAnimationFrame(() => {
+      try {
+        restore = showEntryPreview(entryPreview, {
+          notation,
+          systems,
+          project: notationProject,
+          partIds: visiblePartIds?.filter(id => project.parts.some(part => part.id === id)),
+          layout: scoreAbcLayout(mobile, measureRange),
+          visual: scoreVisualOptions(notation, staffWidth),
+        });
+      } catch (cause) {
+        if (import.meta.env.DEV) console.warn('Score entry preview could not be engraved', cause);
+      }
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      restore?.();
+    };
+  }, [entryPreview, notationProject, renderVersion, staffWidth, mobile, visibleSignature, firstMeasure, lastMeasure]);
+
   useEffect(() => {
-    const nodes = container.current?.querySelectorAll<SVGElement>('[data-note-id]');
+    const nodes = container.current?.querySelectorAll<SVGElement>('[data-note-id], [data-written-rest-id]');
     let selectedGlyph: SVGElement | undefined;
     nodes?.forEach((node) => {
       const selected =
         node.dataset.partId === selection?.partId &&
-        (node.dataset.noteId === selection?.noteId ||
+        ((node.dataset.noteId ?? node.dataset.writtenRestId) === selection?.noteId ||
           Boolean(
             selection &&
             node.dataset.noteIds &&
             (JSON.parse(node.dataset.noteIds) as string[]).includes(selection.noteId),
           ));
       node.classList.toggle('selected-note', selected);
+      if (selected || node.classList.contains('selected-chord')) markSelectedChordTone(node, selected ? selection?.noteId : undefined);
       if (selected && (!selectedGlyph || (beat >= Number(node.dataset.start) && beat < Number(node.dataset.end))))
         selectedGlyph = node;
     });
     // Keep keyboard selection visible on a low staff when it crosses into a new window.
     const scroll = container.current?.closest<HTMLElement>('.score-scroll');
-    if (!scroll || !selectedGlyph || playing) return;
-    const bounds = selectedGlyph.getBoundingClientRect();
+    if (!scroll || !selectedGlyph || playing || focus) return;
+    const bounds = (selectedGlyph.querySelector('.selected-chord-tone') ?? selectedGlyph).getBoundingClientRect();
     const area = scroll.getBoundingClientRect();
-    if (bounds.top < area.top || bounds.bottom > area.bottom) {
-      const offset = bounds.top < area.top ? bounds.top - area.top - 14 : bounds.bottom - area.bottom + 14;
-      scroll.scrollTo({ top: scroll.scrollTop + offset, behavior: 'instant' });
-    }
+    revealInScore(scroll, area, bounds);
   }, [selection, renderVersion]);
+
+  useEffect(() => {
+    if (!focus) return;
+    const system = playbackNotation.current?.systems.find(item => item.firstBar <= focus.measure && focus.measure <= item.lastBar);
+    const scroll = container.current?.closest<HTMLElement>('.score-scroll');
+    if (!system || !scroll) return;
+    const area = scroll.getBoundingClientRect();
+    const anchors = system.anchors[focus.measure - system.firstBar];
+    const x = anchors[0].x;
+    const end = anchors[anchors.length - 1].x;
+    const owners = abcResult?.staffMap?.flatMap(staff => staff.voiceIds.map(() => staff.partId)) ?? [];
+    const staves = [...system.svg.querySelectorAll<SVGGElement>('g.abcjs-staff')].filter(staff => {
+      const voice = Number(/\babcjs-v(\d+)/.exec(staff.getAttribute('class') ?? '')?.[1]);
+      return owners[voice] === focus.partId;
+    });
+    const boxes = staves.map(staff => staff.getBBox());
+    const y = boxes.length ? Math.min(...boxes.map(b => b.y)) - 8 : system.top;
+    const bottom = boxes.length ? Math.max(...boxes.map(b => b.y + b.height)) + 8 : system.bottom;
+    const svg = system.svg;
+    const marker = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    marker.setAttribute('x', String(x - 3));
+    marker.setAttribute('y', String(y));
+    marker.setAttribute('width', String(Math.max(1, end - x + 2)));
+    marker.setAttribute('height', String(bottom - y));
+    marker.setAttribute('aria-hidden', 'true');
+    marker.classList.add('score-review-region');
+    marker.dataset.measure = String(focus.measure);
+    if (focus.partId) marker.dataset.partId = focus.partId;
+    if (!focus.review) marker.style.visibility = 'hidden';
+    svg.prepend(marker);
+    const bar = beatsPerBar(project);
+    const start = (focus.measure - 1) * bar;
+    const glyph = focus.noteId ? [...svg.querySelectorAll<SVGElement>('.selected-note')].find(node =>
+      Number(node.dataset.end) > start + 0.000001 && Number(node.dataset.start) < start + bar - 0.000001,
+    ) : undefined;
+    const head = focus.noteId ? glyph?.querySelector(chordHeadSelector(focus.noteId)) : undefined;
+    const bounds = (head || glyph || marker).getBoundingClientRect();
+    if (focus.review) {
+      const margin = 30;
+      const offscreen = bounds.top < area.top + margin || bounds.bottom > area.bottom - margin;
+      const centered = scroll.scrollTop + (bounds.top + bounds.bottom - area.top - area.bottom) / 2;
+      revealInScore(scroll, area, bounds, offscreen ? centered : undefined);
+    }
+    else {
+      // An explicit bar jump also works with playback paused or Follow switched off.
+      const systemTop = focus.measure === 1 ? 0 : scroll.scrollTop + svg.getBoundingClientRect().top - area.top - 20;
+      revealInScore(scroll, area, bounds, systemTop);
+      marker.remove();
+    }
+    return () => {
+      marker.remove();
+    };
+  }, [focus, renderVersion, abcResult]);
 
   useEffect(() => {
     container.current?.querySelectorAll<SVGElement>('[data-note-id]').forEach((node) => {
@@ -463,30 +620,56 @@ export default function ScoreView({
     const voiceOwner: Array<{ partId: string; staffNumber: number; clef: Clef }> = [];
     for (const staff of abcResult.staffMap)
       for (const _ of staff.voiceIds) voiceOwner.push({ partId: staff.partId, staffNumber: staff.staffNumber, clef: staff.clef });
-    const systems = [...container.current.querySelectorAll<SVGSVGElement>('svg')];
+    const systems = [...container.current.querySelectorAll<SVGSVGElement>(':scope > div > svg')];
     let best: { distance: number; svg: SVGSVGElement; index: number; top: number; bottom: number; owner: (typeof voiceOwner)[number] } | undefined;
     systems.forEach((svg, index) => {
       for (const staff of svg.querySelectorAll<SVGGElement>('.abcjs-staff')) {
         const voice = Number(/abcjs-v(\d+)/.exec(staff.getAttribute('class') ?? '')?.[1]);
         const owner = voiceOwner[voice];
-        const lines = [...staff.querySelectorAll('path')].map((line) => line.getBoundingClientRect());
+        const lines = [...staff.querySelectorAll('path:not([data-tab-sixth])')].map((line) => line.getBoundingClientRect());
         if (!owner || lines.length < 2) continue;
+        const sixthString = [...staff.querySelectorAll('[data-tab-sixth]')]
+          .map(line => line.getBoundingClientRect()).find(box => clientX >= box.left && clientX <= box.right);
         const top = lines[0].top + lines[0].height / 2;
-        const bottom = lines.at(-1)!.top + lines.at(-1)!.height / 2;
+        const base = sixthString ?? lines.at(-1)!;
+        const bottom = base.top + base.height / 2;
         const left = Math.min(...lines.map((line) => line.left));
         const right = Math.max(...lines.map((line) => line.right));
         const reach = ((bottom - top) / 8) * 7; // up to three ledger lines
-        if (clientX < left || clientX > right || clientY < top - reach || clientY > bottom + reach) continue;
+        const horizontalMargin = placement.kind === 'barline' ? 5 : 0;
+        if (clientX < left - horizontalMargin || clientX > right + horizontalMargin ||
+            clientY < top - reach || clientY > bottom + reach) continue;
         const distance = clientY < top ? top - clientY : clientY > bottom ? clientY - bottom : 0;
         if (!best || distance < best.distance) best = { distance, svg, index, top, bottom, owner };
       }
     });
-    if (!best || best.owner.clef === 'percussion') return undefined;
+    if (!best) return undefined;
     const bar = beatsPerBar(project);
-    const firstBar = (abcResult.systemMeasures?.[best.index] ?? (firstMeasure ?? 1) + best.index * (mobile ? 2 : 4)) - 1;
+    const hitSvg = best.svg;
+    const scoreSystem = playbackNotation.current?.systems.find(system => system.svg === hitSvg);
+    const firstBar = (scoreSystem?.firstBar ?? abcResult.systemMeasures?.[best.index] ??
+      (firstMeasure ?? 1) + best.index * (mobile ? 2 : 4)) - 1;
+    if (placement.kind === 'barline') {
+      // A fixed meter supports an insertion on the printed boundary. Rhythmic snapping
+      // inside a measure would silently insert a full measure at a different time.
+      let closest: { measure: number; x: number; distance: number } | undefined;
+      for (const stroke of best.svg.querySelectorAll<SVGPathElement>('.abcjs-bar path[data-name="bar"]')) {
+        const group = stroke.closest('.abcjs-bar');
+        const index = Number(/\babcjs-m(\d+)\b/.exec(group?.getAttribute('class') ?? '')?.[1]);
+        if (!Number.isFinite(index)) continue;
+        const bounds = stroke.getBoundingClientRect();
+        const x = bounds.left + bounds.width / 2;
+        const distance = Math.abs(clientX - x);
+        if (bounds.height < 5 || distance > 5 || clientY < bounds.top - 3 || clientY > bounds.bottom + 3) continue;
+        if (!closest || distance < closest.distance) closest = { measure: firstBar + index + 1, x, distance };
+      }
+      if (!closest || closest.measure > project.measures) return undefined;
+      return { ...best.owner, step: 0, midi: 60, beat: closest.measure * bar,
+        x: closest.x - surface.left, y: (best.top + best.bottom) / 2 - surface.top };
+    }
     const anchors: BeatAnchor[] = [];
     for (const node of best.svg.querySelectorAll<SVGElement>('[data-note-id]')) {
-      const head = node.querySelector('.abcjs-notehead, .abcjs-rest') ?? node;
+      const head = node.querySelector('[data-tab-fret]') ?? node.querySelector('.abcjs-notehead, .abcjs-rest') ?? node;
       const r = head.getBoundingClientRect();
       if (r.width) anchors.push({ x: r.left + r.width / 2, beat: Number(node.dataset.start) });
     }
@@ -496,19 +679,31 @@ export default function ScoreView({
       if (Number.isFinite(m) && r.height) anchors.push({ x: r.left + r.width / 2, beat: (firstBar + m + 1) * bar });
     }
     // System start: after the clef / key / time signature (abcjs "staff-extra"), at the first bar's start.
-    const extras = [...best.svg.querySelectorAll<SVGElement>('.abcjs-staff-extra')].map((item) => item.getBoundingClientRect().right);
-    if (extras.length) anchors.push({ x: Math.max(...extras) + 4, beat: firstBar * bar });
+    const extras = [...best.svg.querySelectorAll<SVGElement>('.abcjs-staff-extra')]
+      .filter(item => !/\babcjs-m[1-9]\d*\b/.test(item.getAttribute('class') ?? ''))
+      .map(item => item.getBoundingClientRect().right);
+    const initialStaff = best.svg.querySelector('.abcjs-staff')?.getBoundingClientRect();
+    if (extras.length || initialStaff)
+      anchors.push({ x: extras.length ? Math.max(...extras) + 4 : initialStaff!.left + 12, beat: firstBar * bar });
     const beat = beatAtX(anchors, clientX, placement.grid);
     if (beat === undefined) return undefined;
-    const step = stepAtY(clientY, best.top, best.bottom);
-    const half = (best.bottom - best.top) / 8;
+    const owner = best.owner;
+    const ownerPart = project.parts.find(p => p.id === owner.partId);
+    const staffMark = ownerPart && signatureAt(ownerPart, best.owner.staffNumber, beat, 'clefs');
+    const keyMark = ownerPart && signatureAt(ownerPart, best.owner.staffNumber, beat, 'key-signatures');
+    const key = keyMark ? lookupSymbol(keyMark.tool)!.notation : project.key;
+    const clef = staffMark ? lookupSymbol(staffMark.tool)!.notation : best.owner.clef;
+    if (clef === 'percussion' && !placement.kind) return undefined;
+    const tabString = clef === 'tab' ? guitarStringAtY(clientY, best.top, best.bottom) : undefined;
+    const step = tabString ?? stepAtY(clientY, best.top, best.bottom);
     return {
       ...best.owner,
       step,
-      midi: pitchAtStep(best.owner.clef, step, project.key),
+      tabString,
+      midi: tabString === undefined ? pitchAtStep(clef as Clef | 'tenor', step, key) : openGuitarStrings[tabString],
       beat,
       x: clientX - surface.left,
-      y: best.top + step * half - surface.top,
+      y: best.top + step * (best.bottom - best.top) / (tabString === undefined ? 8 : 5) - surface.top,
     };
   };
 
@@ -527,7 +722,7 @@ export default function ScoreView({
         return;
       }
     }
-    if (!onRubberBand || event.button !== 0 || (event.target as Element).closest('[data-note-id]')) return;
+    if (!onRubberBand || event.button !== 0 || (event.target as Element).closest('[data-note-id], [data-written-rest-id]')) return;
     const box = event.currentTarget.getBoundingClientRect();
     bandStart.current = { x: event.clientX - box.left, y: event.clientY - box.top, active: false };
   };
@@ -571,28 +766,37 @@ export default function ScoreView({
   };
 
   useEffect(() => {
-    if (document.fonts.status === 'loaded') return;
+    const playback = playbackNotation.current;
+    const engravedTune = tune.current;
+    if (!abcResult || !playback || !engravedTune || document.fonts.status === 'loaded') return;
     let live = true;
     void document.fonts.ready.then(() => {
-      if (!live || !container.current) return;
-      const systems = [...container.current.querySelectorAll<SVGSVGElement>('svg')];
+      if (!live || !container.current || playbackNotation.current !== playback) return;
+      const systems = [...container.current.querySelectorAll<SVGSVGElement>(':scope > div > svg')];
       alignEngravingStaffNames(systems);
-      alignEngravingArpeggios(systems, tune.current, abcResult ?? undefined);
+      alignEngravingArpeggios(systems, engravedTune, abcResult);
+      alignEngravingNoteMarks(systems, engravedTune, abcResult);
+      engraveStaffSymbols(systems, engravedTune, abcResult, project, measureRange);
+      // Keep the cursor out of the ink bounds used to fit the SVGs.
+      playback.line.remove();
       const boxes = fitEngravingSystems(systems);
       setEngravedWidth(Math.ceil(Math.max(0, ...boxes.map((box) => box.width))));
-      lastScrolledSystem.current = -1;
+      playback.systems = readScoreSystems(systems, engravedTune, abcResult, project, measureRange);
+      playbackViewport.current = undefined;
       setRenderVersion((value) => value + 1);
     });
     return () => {
       live = false;
     };
-  }, [abcResult]);
+  }, [abcResult, staffWidth]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    playbackViewport.current = undefined;
+  }, [readingMode, zoom, renderVersion]);
+
+  useLayoutEffect(() => {
     const notation = playbackNotation.current;
     if (!notation) return;
-    const modeChanged = previousReadingMode.current !== readingMode;
-    previousReadingMode.current = readingMode;
     const sounding = new Set<SVGElement>();
     if (playing && Number.isFinite(beat)) collectSoundingGlyphs(notation.glyphs, beat, sounding);
     for (const node of notation.sounding) {
@@ -602,28 +806,69 @@ export default function ScoreView({
       if (!notation.sounding.has(node)) node.classList.add('sounding-note');
     }
     notation.sounding = sounding;
-    const currentBar = Math.max(0, Math.min(project.measures - 1, Math.floor(beat / beatsPerBar(project))));
-    const systemIndex = abcResult?.systemMeasures?.length
-      ? systemAtMeasure(abcResult.systemMeasures, currentBar + 1)
-      : Math.floor(currentBar / (mobile ? 2 : 4));
-    if (!modeChanged && lastScrolledSystem.current === systemIndex) return;
-    const system = notation.systems[systemIndex];
-    const scroll = container.current?.closest<HTMLElement>('.score-scroll');
-    if (scroll && system) {
-      const bounds = system.getBoundingClientRect();
-      const area = scroll.getBoundingClientRect();
-      const atStart = beat < 0.05;
-      if (atStart && !selection) scroll.scrollTo({ top: 0, left: 0, behavior: 'instant' });
-      else if (modeChanged || bounds.bottom < area.top + 20 || bounds.top > area.bottom - 100) {
-        scroll.scrollTo({
-          top: scroll.scrollTop + bounds.top - area.top - 20,
-          behavior:
-            !modeChanged && playing && !window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant',
-        });
-      }
-      lastScrolledSystem.current = systemIndex;
+    const position = scorePlayhead(notation.systems, beat, project);
+    const system = position?.system;
+    if (notation.active !== system) {
+      notation.active?.svg.removeAttribute('data-playing-system');
+      notation.active = system;
     }
-  }, [beat, playing, renderVersion, project.id, mobile, abcResult, readingMode]);
+    if (!position || !system || !system.svg.isConnected) {
+      notation.line.remove();
+      playbackViewport.current = undefined;
+      return;
+    }
+    if (notation.line.parentNode !== system.svg) {
+      system.svg.dataset.playingSystem = 'true';
+      notation.line.setAttribute('y1', String(system.top));
+      notation.line.setAttribute('y2', String(system.bottom));
+      system.svg.appendChild(notation.line);
+    }
+    const x = String(position.x);
+    if (notation.line.getAttribute('x1') !== x) {
+      notation.line.setAttribute('x1', x);
+      notation.line.setAttribute('x2', x);
+    }
+    if (!playing || !followPlayback) {
+      playbackViewport.current = undefined;
+      return;
+    }
+
+    // Read only the active system when playback reaches it or the viewport is
+    // resized. The cached SVG transform also handles horizontally panned paper.
+    let viewport = playbackViewport.current;
+    let top: number | undefined;
+    if (viewport?.system !== system) {
+      const scroll = system.svg.closest<HTMLElement>('.score-scroll');
+      const view = system.svg.viewBox.baseVal;
+      if (!scroll?.clientWidth || !scroll.clientHeight || !view.width || !view.height) return;
+      const area = scroll.getBoundingClientRect();
+      const bounds = system.svg.getBoundingClientRect();
+      const scaleY = bounds.height / view.height;
+      const staffTop = bounds.top - area.top - scroll.clientTop + (system.top - view.y) * scaleY;
+      const staffBottom = staffTop + (system.bottom - system.top) * scaleY;
+      const margin = 16;
+      const staffFits = staffBottom - staffTop <= scroll.clientHeight - margin * 2;
+      if (staffTop < margin || staffTop >= scroll.clientHeight - margin || (staffFits && staffBottom > scroll.clientHeight - margin)) {
+        top = scroll.scrollTop + staffTop - margin;
+      }
+      const scaleX = bounds.width / view.width;
+      viewport = {
+        system,
+        scroll,
+        width: scroll.clientWidth,
+        scaleX,
+        originX: bounds.left - area.left - scroll.clientLeft + scroll.scrollLeft - view.x * scaleX,
+      };
+      playbackViewport.current = viewport;
+    }
+    const { scroll, width, originX, scaleX } = viewport;
+    let left: number | undefined;
+    const cursorX = originX + position.x * scaleX - scroll.scrollLeft;
+    if (cursorX < 0 || cursorX > width) {
+      left = scroll.scrollLeft + cursorX - Math.min(100, width / 4);
+    }
+    if (top !== undefined || left !== undefined) scroll.scrollTo({ top, left, behavior: 'instant' });
+  }, [beat, playing, followPlayback, renderVersion, project, abcResult, readingMode, zoom]);
 
   const measure = Math.min(project.measures, Math.floor(beat / beatsPerBar(project)) + 1);
   // Dense systems can exceed the requested staff width on any screen. Pan the
@@ -699,10 +944,11 @@ export default function ScoreView({
             style={{ left: ghost.x, top: ghost.y }}
             aria-hidden="true"
           >
-            <i />
+            <i className={placement.kind ? 'symbol-placement-marker' : undefined} />
             <span>
-              {pitchName(ghost.midi)} · 第 {Math.floor(ghost.beat / beatsPerBar(project)) + 1} 小节第{' '}
-              {+((ghost.beat % beatsPerBar(project)) + 1).toFixed(2)} 拍
+              {placement.kind === 'barline'
+                ? `在第 ${Math.round(ghost.beat / beatsPerBar(project))} 小节后插入空小节`
+                : `${placement.kind === 'symbol' ? '' : ghost.tabString === undefined ? `${pitchName(ghost.midi)} · ` : `${ghost.tabString + 1} 弦 0 品 · `}第 ${Math.floor(ghost.beat / beatsPerBar(project)) + 1} 小节第 ${+((ghost.beat % beatsPerBar(project)) + 1).toFixed(2)} 拍`}
             </span>
           </div>
         )}
@@ -715,15 +961,9 @@ export default function ScoreView({
           />
         )}
       </div>
-      <div className="paper-foot">
-        <span>
-          {project.arrangement
-            ? '合唱采样用于音高排练，非真人演唱。'
-            : project.source.kind === 'demo'
-              ? '原创合成示例 · 非音频识别结果'
-              : '自动转谱请先校对，再交给歌者。'}
-        </span>
-      </div>
+      {project.source.kind === 'demo' && !project.arrangement && (
+        <div className="paper-foot">原创合成示例</div>
+      )}
       <div className="sr-only" aria-live="off">
         当前第 {measure} 小节
       </div>

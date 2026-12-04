@@ -1,0 +1,37 @@
+.arrange-method {
+  display: grid;
+  grid-template-columns: minmax(10rem, 1fr) minmax(0, 2fr);
+  align-items: center;
+  gap: 12px;
+}
+
+.arrange-method-help {
+  display: grid;
+  gap: 3px;
+  overflow-wrap: anywhere;
+}
+
+.arrange-method-help > :empty {
+  display: none;
+}
+
+.arrange-method-help .text-button {
+  padding: 2px 0;
+}
+
+.arrange-method-settings {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.arrange-method-settings > .secondary-button {
+  justify-self: start;
+}
+
+@media (max-width: 520px) {
+  .arrange-method {
+    grid-template-columns: 1fr;
+    gap: 5px;
+  }
+}

@@ -1,4 +1,4 @@
-import { Eye, Headphones, Plus } from '@phosphor-icons/react';
+import { Eye, Plus } from '@phosphor-icons/react';
 import { useMemo } from 'react';
 import type { CSSProperties } from 'react';
 import type { ScorePart, ScoreProject } from '../lib/types';
@@ -13,7 +13,6 @@ interface Props {
   onSelect: (partId: string) => void;
   onMix: (partId: string, patch: Partial<ScorePart>) => void;
   onView: (partId: string) => void;
-  onStem: (part: ScorePart) => void;
   onAdd: () => void;
 }
 
@@ -25,7 +24,6 @@ export default function EnsemblePanel({
   onSelect,
   onMix,
   onView,
-  onStem,
   onAdd,
 }: Props) {
   const activity = useMemo(
@@ -116,13 +114,7 @@ export default function EnsemblePanel({
                 <Eye size={15} />
               </button>
             </div>
-            {part.stemUrl && (
-              <button className="stem-button" onClick={() => onStem(part)}
-                title="播放从原录音分出的音频，可能漏音或串音。试听识别乐谱请使用底部的谱曲播放。">
-                <Headphones size={13} />
-                原声分离试听
-              </button>
-            )}
+
           </div>
         ))}
       </div>

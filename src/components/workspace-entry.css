@@ -1,0 +1,59 @@
+.workspace-entry {
+  display: grid;
+  align-items: center;
+  justify-items: center;
+  height: 100%;
+  padding: 24px;
+  overflow: auto;
+  background: var(--page);
+}
+
+.workspace-entry-content {
+  width: min(100%, 460px);
+  padding: clamp(24px, 6vw, 44px);
+  border: 1px solid var(--line);
+  border-radius: calc(var(--radius) * 2);
+  background: var(--paper);
+}
+
+.workspace-entry h1 {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 28px;
+}
+
+.workspace-entry .brand-mark {
+  width: 36px;
+  height: 36px;
+  font-size: 39px;
+}
+
+.workspace-entry .brand-word {
+  font-size: 34px;
+}
+
+.workspace-entry .brand-chinese {
+  color: var(--muted);
+}
+
+.workspace-entry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.workspace-entry-resume {
+  margin-top: 12px;
+}
+
+.workspace-entry-content > p {
+  margin: 14px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.workspace-entry-content > .error-message {
+  color: var(--danger);
+}

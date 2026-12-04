@@ -190,9 +190,12 @@ export function projectMeasuredSoloNotation(project: ScoreProject): ScoreProject
 }
 
 export function projectMeasuredLeadPart(solo: ScorePart, barLength: number, scoreEnd: number): ScorePart {
-  if (solo.notes.length < 8 || solo.staves?.length || solo.pedals?.length || solo.pedalSustain?.length ||
-    solo.notes.some((note) => note.midi === null || note.voice || note.staff || note.arpeggio)) return solo;
-  const notes = [...solo.notes].sort((a, b) => a.start - b.start);
+  if (solo.staves?.length || solo.pedals?.length || solo.pedalSustain?.length) return solo;
+  // Confirmed edits already use the written clock. They don't participate in
+  // measuring the performance's phase or the duration of its surrounding notes.
+  const performed = solo.notes.filter(note => note.origin !== 'manual');
+  if (performed.length < 8 || performed.some(note => note.midi === null || note.voice || note.staff || note.arpeggio)) return solo;
+  const notes = performed.sort((a, b) => a.start - b.start);
   const phase = measuredPhase(notes);
   if (phase === undefined) return solo;
   const gridAttacks = notes.map(({ start }) => {

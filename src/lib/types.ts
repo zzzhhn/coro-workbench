@@ -2,6 +2,16 @@ import type { ArrangementEngine } from './arrangementEngines';
 export type PartRole = 'lead' | 'harmony' | 'bass' | 'percussion' | 'instrument';
 export type Clef = 'treble' | 'treble8' | 'bass' | 'alto' | 'percussion';
 export type NoteOrigin = 'transcribed' | 'arranged' | 'manual' | 'demo';
+export type NoteArticulation = 'staccato' | 'accent' | 'tenuto' | 'marcato';
+export type NoteOrnament = 'trill' | 'upper-mordent' | 'lower-mordent' | 'turn' | 'inverted-turn';
+
+/** The diatonic spelling and optional visible accidental of a MIDI pitch. */
+export interface WrittenPitch {
+  step: 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G';
+  octave: number;
+  alter: -2 | -1 | 0 | 1 | 2;
+  explicit?: boolean;
+}
 
 /** Written rhythm of a MusicXML tuplet. The note's own time remains the playback clock. */
 export interface SourceTuplet {
@@ -18,13 +28,22 @@ export interface SourceTuplet {
 export interface NoteEvent {
   id: string;
   midi: number | null;
+  writtenPitch?: WrittenPitch;
+  /** Last pitch of a manually converted rest, restored when it becomes a note. */
+  restMidi?: number;
   start: number;
   duration: number;
   velocity: number;
   lyric?: string;
   confidence?: number;
   origin?: NoteOrigin;
-  articulation?: 'staccato' | 'accent' | 'tenuto';
+  articulation?: NoteArticulation;
+  ornament?: NoteOrnament;
+  fermata?: boolean;
+  /** End note ID of a phrase slur in this part. */
+  slurTo?: string;
+  /** Adjacent same-pitch continuation note ID in this part; one sustained attack. */
+  tieTo?: string;
   arpeggio?: boolean;
   /** A printed arrow on the arpeggio. An unmarked direction plays upwards. */
   arpeggioDirection?: 'up' | 'down';
@@ -44,7 +63,17 @@ export interface NoteEvent {
   sourceRef?: string;
 }
 
+/** A symbol placed on a specific staff, in quarter-note beats. */
+export interface StaffSymbol {
+  tool: string;
+  staff: number;
+  beat: number;
+  endBeat?: number;
+  text?: string;
+  frets?: number[];
+}
 export interface ScorePart {
+  symbols?: StaffSymbol[];
   id: string;
   sourceId?: string;
   name: string;
@@ -130,6 +159,8 @@ export interface OmrReview {
 }
 
 export interface SourceInfo {
+  /** Library tag. Older audio and OMR drafts start pending until the musician clears it. */
+  reviewPending?: boolean;
   /** Optional marked form of this written score, on its current measure clock. */
   arrangementSections?: ArrangementSectionPlan[];
   kind: 'demo' | 'audio' | 'midi' | 'musicxml' | 'manual' | 'omr';
@@ -208,12 +239,23 @@ export interface ArrangementOptions {
   sourceInterludes?: 'preserve' | 'compact';
   /** Opt into phrase-responsive Soprano and Bass writing on the groove engine. */
   groovePhrasing?: 'responsive' | 'pulse';
+  /** Opt in to corroborated keyboard/bass changes in scores without chord symbols. */
+  grooveHarmony?: 'written-blocks' | 'source-plan';
+  /** With source-plan harmony, let the inner voices sing the band's written add9/6 colour;
+   * 'open' skips a colour a semitone from the chord's third (minor add9). */
+  harmonyColours?: 'printed' | 'open';
   /** Revoice one selected soprano phrase of the pulse arrangement. */
   sopranoPhrase?: MeasureLock;
   /** Extend the selected soprano writing to phrases separated by lead breaths. */
   sopranoDevelopment?: 'whole-song';
   /** Groove engine: move Soprano entries and releases onto nearby choir entries. */
-  sopranoEnsemble?: 'choir';
+  sopranoEnsemble?: 'choir' | 'plain';
+  /** Groove engine: hold inner voices through chord changes ('static', the
+   * old behaviour) or re-voice and re-articulate them so every chord is heard. */
+  harmonyTexture?: 'static' | 'colored';
+  /** Groove engine: 'source' keeps the source bass's own rests; unset fills a
+   * chord that the source bass does not cover with that chord's bass note. */
+  bassContinuity?: 'source' | 'chord';
   /** Frozen creative input for a reproducible groove or lyrical pilot. */
   formPlan?: { model: string; inputSHA256: string; sections: ArrangementSectionPlan[] };
   /** Zero (or omitted) uses the original voicing. */
@@ -270,6 +312,7 @@ export interface ScoreProject {
   composer: string;
   tempo: number;
   timeSignature: [number, number];
+  meterDisplay?: 'common' | 'cut' | 'hidden';
   key: string;
   measures: number;
   parts: ScorePart[];
@@ -301,9 +344,21 @@ export interface ScoreProject {
   };
 }
 
+/** A visible rest supplied by engraving for an unfilled interval. */
+export interface WrittenRest {
+  start: number;
+  duration: number;
+  clef: Clef | 'tab';
+  staff?: number;
+  voice?: string;
+}
+
 export interface AbcRenderResult {
   abc: string;
   noteMap: Record<number, { partId: string; noteId: string }>;
+  writtenRests?: Record<number, { partId: string; noteId: string; writtenRest: WrittenRest }>;
+  /** Explicit event connections, separate from automatic duration-splitting ties. */
+  connections?: Array<{ partId: string; fromId: string; toId: string; kind: 'tie' | 'slur' }>;
   /** Silent, timed chord-annotation lane, included in staffMap for ABC track mapping. */
   harmonyVoiceId?: string;
   staffMap?: Array<{ partId: string; staffNumber: number; clef: Clef; voiceIds: string[] }>;
@@ -322,6 +377,7 @@ export interface AbcRenderResult {
       start: number;
       duration: number;
       midiPitches?: number[];
+      marks?: Array<{ noteId: string; articulation?: NoteArticulation; ornament?: NoteOrnament }>;
       arpeggioDirection?: NoteEvent['arpeggioDirection'];
       /** The original playback span when this glyph uses an inferred rhythm. */
       measured?: { start: number; duration: number };
