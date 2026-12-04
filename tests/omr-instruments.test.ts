@@ -77,3 +77,27 @@ it('gives each printed homr staff the patch its name states, not grand piano', (
   // coverage, monophony and register, so the flute can win on a real score.
   expect(project.parts.map(part => part.role)).not.toContain('lead');
 });
+
+
+it('gives a part with no printed abbreviation a readable short name', () => {
+  // homr writes no part-abbreviation; a printed score showing "P3 · RH" says
+  // nothing about the instrument, so shorten the printed name instead.
+  const score = projectFromOmr({
+    id: 'j', status: 'complete', progress: 100, stage: 'complete', message: '',
+    source: { filename: 'score.pdf', engine: 'homr local CPU OMR' },
+    musicxml: `<score-partwise><part-list>
+      <score-part id="a"><part-name>Crystal Synthesizer 1</part-name></score-part>
+      <score-part id="b"><part-name>Flute</part-name></score-part>
+      <score-part id="c"><part-name>Electric Piano</part-name></score-part></part-list>
+      ${['a', 'b', 'c'].map((id, i) => `<part id="${id}"><measure number="1"><note><pitch><step>C</step><octave>${4 + i}</octave></pitch><duration>4</duration></note></measure></part>`).join('')}
+      </score-partwise>`,
+  });
+  expect(score.parts.map(part => part.shortName)).toEqual(['Cr. Synth. 1', 'Fl.', 'E. Pno.']);
+  // A written abbreviation still wins.
+  const written = projectFromOmr({
+    id: 'k', status: 'complete', progress: 100, stage: 'complete', message: '',
+    source: { filename: 'score.pdf', engine: 'homr local CPU OMR' },
+    musicxml: '<score-partwise><part-list><score-part id="a"><part-name>Flute</part-name><part-abbreviation>Fl.</part-abbreviation></score-part></part-list><part id="a"><measure number="1"><note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration></note></measure></part></score-partwise>',
+  });
+  expect(written.parts[0].shortName).toBe('Fl.');
+});
