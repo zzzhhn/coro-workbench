@@ -239,6 +239,8 @@ export interface ArrangementOptions {
   sourceInterludes?: 'preserve' | 'compact';
   /** Opt into phrase-responsive Soprano and Bass writing on the groove engine. */
   groovePhrasing?: 'responsive' | 'pulse';
+  /** Opt in to corroborated keyboard/bass changes in scores without chord symbols. */
+  grooveHarmony?: 'written-blocks';
   /** Revoice one selected soprano phrase of the pulse arrangement. */
   sopranoPhrase?: MeasureLock;
   /** Extend the selected soprano writing to phrases separated by lead breaths. */

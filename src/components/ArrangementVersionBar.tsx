@@ -45,6 +45,7 @@ export default function ArrangementVersionBar({
   const method = [
     arrangementMethods[options.engine ?? 'v2'],
     groove && options.groovePhrasing && '随乐句变化',
+    groove && options.grooveHarmony === 'written-blocks' && '键盘与低音确认小节内换和弦',
     groove && options.sopranoEnsemble === 'choir' && '女高随合唱入拍',
     groove && options.harmonyTexture === 'colored' && '内声部随和弦换字',
     groove && options.bassContinuity === 'chord' && '低音补满和弦空档',

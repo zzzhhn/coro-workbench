@@ -269,7 +269,7 @@ export default function ArrangeDialog({
     const next = {
       ...options, preset, formPlan: undefined, divisi: undefined, vpSourceId: undefined,
       balladPhrasing: undefined, percussion: preset !== 'solo-satb' && !soloChoir && options.percussion,
-      harmonyTexture: undefined, bassContinuity: undefined, sopranoEnsemble: undefined,
+      harmonyTexture: undefined, bassContinuity: undefined, sopranoEnsemble: undefined, grooveHarmony: undefined,
     };
     setOptions(preset === 'solo-satb' && lead
       ? changeArrangementLead(project, next, lead, followRecommendation)
@@ -451,6 +451,13 @@ export default function ArrangeDialog({
               )}
               {options.engine === 'groove' && (
                 <div className="chant-sources">
+                  {!project.chords.length && project.source.kind !== 'audio' && (
+                    <label className="chant-source">
+                      <input type="checkbox" checked={options.grooveHarmony === 'written-blocks'}
+                        onChange={e => customizeMethod({ grooveHarmony: e.target.checked ? 'written-blocks' : undefined })} />
+                      跟随键盘与低音在小节内换和弦（实验）
+                    </label>
+                  )}
                   <label className="chant-source">
                     <input
                       type="checkbox"
