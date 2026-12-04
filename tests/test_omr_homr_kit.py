@@ -54,3 +54,9 @@ def test_one_unresolved_page_or_unconfirmed_kit_prevents_partial_conversion(monk
     # A bar with no decoded hits may not erase pitched attacks from homr.
     monkeypatch.setattr(kit, '_decode_page', lambda *args: ([None], Counter({('x', 1): 4, ('diamond', 2): 4})))
     assert kit.replace_homr_kit([Page()], pages[:1]) is None
+
+
+def test_marked_strokes_are_not_silently_replaced_with_plain_hits():
+    xml = raw().replace('<duration>16</duration></note>',
+                        '<duration>16</duration><notations><articulations><accent/></articulations></notations></note>')
+    assert kit.replace_homr_kit([Page()], [(1, (100, 200), xml, [1])]) is None

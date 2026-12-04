@@ -34,14 +34,18 @@ def _decode_page(document, page_no, measures, system_lengths):
         named = [s for s, name in zip(group, names) if instrument_name(name) == 'Drumset']
         if kits != named or len(kits) > 1 or count < 1:
             return None
-        edges = _edges(strokes, kits[0] if kits else group[0]); stacks = []
+        edges = _edges(strokes, kits[0] if kits else group[0])
+        stacks = []
         if len(edges) != count:
             return None
         left = (kits or group)[0].left
         for idx, right in enumerate(edges):
             m = measures[len(bars) + idx]
             for time in m.findall('attributes/time'):
-                meter = Fraction(int(time.findtext('beats')), int(time.findtext('beat-type')))
+                beats, unit = time.findtext('beats', ''), time.findtext('beat-type', '')
+                if not beats.isdigit() or not unit.isdigit() or not (int(beats) and int(unit)):
+                    return None
+                meter = Fraction(int(beats), int(unit))
             if meter is None:
                 return None
             stacks.append(ET.Element('stack', left=str(left), right=str(right), expected=str(meter)))
@@ -52,7 +56,8 @@ def _decode_page(document, page_no, measures, system_lengths):
         staff = kits[0]
         if vector is None:
             vector = read_vector_drums(document, page_no, document[page_no - 1].get_size())
-        lines = ET.Element('staff'); row = ET.SubElement(lines, 'lines')
+        lines = ET.Element('staff')
+        row = ET.SubElement(lines, 'lines')
         for i in range(5):
             ET.SubElement(ET.SubElement(row, 'line'), 'point', y=str(staff.top + i * staff.space))
         decoded, seen = decode_drum_system(lines, stacks, vector)
@@ -71,14 +76,16 @@ def _decode_page(document, page_no, measures, system_lengths):
 
 def replace_homr_kit(document, pages):
     """Return all page copies and a receipt, or None; a partial GM kit would misplay the untouched bars."""
-    staged, signature, keys = [], Counter(), set()
+    staged, signature = [], Counter()
     for page_no, size, xml, system_lengths in pages:
         root = parse_keep_comments(xml)
         defs = [d for d in root.findall('part-list/score-part') if d.findtext('part-name') == 'Drumset']
         if len(defs) != 1 or defs[0].find('midi-instrument') is not None:
             return None
         part = root.find(f"part[@id='{defs[0].get('id')}']")
-        if part is None or part.find('.//unpitched') is not None:
+        if part is None or part.find('.//unpitched') is not None or any(
+                part.find('.//note/' + tag) is not None for tag in ('lyric', 'grace', 'time-modification', 'ornaments',
+                        'notations/ornaments', 'notations/articulations', 'notations/fermata', 'notations/technical')):
             return None
         result = _decode_page(document, page_no, part.findall('measure'), system_lengths)
         if result is None:
@@ -86,12 +93,12 @@ def replace_homr_kit(document, pages):
         bars, seen = result
         if not seen.keys() <= LEGACY_KEYS.keys():
             return None
-        signature.update(seen); keys.update(LEGACY_KEYS[k] for k in seen)
+        signature.update(seen)
         staged.append((page_no, size, root, defs[0], part, bars))
     if not has_legacy_layout(signature):
         return None
-    ids = {k: f'pdf-kit-D{k}' for k in sorted(keys)}
-    rewritten, hits = [], Counter()
+    ids = {k: f'pdf-kit-D{k}' for k in sorted({LEGACY_KEYS[k] for k in signature})}
+    rewritten, replaced_bars = [], 0
     for page_no, size, root, definition, part, bars in staged:
         for k, instrument in ids.items():
             tag = ET.SubElement(definition, 'score-instrument', id=instrument)
@@ -105,14 +112,18 @@ def replace_homr_kit(document, pages):
         for i, (m, voices) in enumerate(zip(part.findall('measure'), bars)):
             for a in m.findall('attributes'):
                 divisions = int(a.findtext('divisions', str(divisions)))
+                if divisions < 1:
+                    return None
                 for item in list(a):
                     if item.tag in ('key', 'staves', 'clef'):
                         a.remove(item)
             if i == 0:
                 attrs = m.find('attributes')
                 if attrs is None:
-                    attrs = ET.Element('attributes'); m.insert(0, attrs)
-                clef = ET.SubElement(attrs, 'clef'); ET.SubElement(clef, 'sign').text = 'percussion'
+                    attrs = ET.Element('attributes')
+                    m.insert(0, attrs)
+                clef = ET.SubElement(attrs, 'clef')
+                ET.SubElement(clef, 'sign').text = 'percussion'
             if voices is None:
                 if m.find('note/pitch') is not None or any(n.find('rest') is None for n in m.findall('note')):
                     return None
@@ -128,6 +139,6 @@ def replace_homr_kit(document, pages):
                 if not n.get('id'):
                     n.set('id', f'{ref}-R{j}')
                 n.append(ET.Comment(f' imgpos: {round(x*size[0]/w)}, {round(y*size[1]/h)} '))
-            hits['bars'] += 1
+            replaced_bars += 1
         rewritten.append(ET.tostring(root, encoding='unicode'))
-    return rewritten, {'bars': hits['bars'], 'hits': sum(signature.values()), 'keys': sorted(keys)}
+    return rewritten, {'bars': replaced_bars, 'hits': sum(signature.values()), 'keys': sorted(ids)}
