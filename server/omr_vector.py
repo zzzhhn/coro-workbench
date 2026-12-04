@@ -11,7 +11,7 @@ Page coordinates are PDF points with y increasing downwards.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from ctypes import byref, c_float, c_int, create_string_buffer
+from ctypes import byref, c_double, c_float, c_int, create_string_buffer
 from dataclasses import dataclass, field
 from fractions import Fraction
 
@@ -48,6 +48,7 @@ class Glyph:
     right: float
     top: float
     bottom: float
+    origin_y: float | None = None
 
     @property
     def x(self):
@@ -335,7 +336,12 @@ def read_page(document, page_number: int):
         if font.value.split(b'+')[-1] != b'Leland':
             continue
         left, bottom, right, top = textpage.get_charbox(index)
-        glyphs.append(Glyph(char, left, right, height - top, height - bottom))
+        origin_y = None
+        if char in ACCIDENTALS:
+            x, y = c_double(), c_double()
+            if raw.FPDFText_GetCharOrigin(textpage, index, byref(x), byref(y)):
+                origin_y = height - y.value
+        glyphs.append(Glyph(char, left, right, height - top, height - bottom, origin_y))
     textpage.close()
 
     rows, stems, beams = defaultdict(list), [], []
