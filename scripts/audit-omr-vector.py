@@ -17,6 +17,7 @@ pair to be in the same independently located printed measure.
 from __future__ import annotations
 
 import argparse
+from collections import defaultdict
 import json
 import sys
 from dataclasses import dataclass
@@ -161,12 +162,86 @@ def _barlines(stems, staff):
     return columns
 
 
+def _tie_ends(document, page_number):
+    """Read the endpoints, not the bounding-box centre of a bowed tie."""
+    from ctypes import byref, c_float, c_int
+    from pypdfium2 import raw
+
+    page = document[page_number - 1]
+    try:
+        height = page.get_size()[1]
+        arcs = []
+        for path in page.get_objects(filter=[raw.FPDF_PAGEOBJ_PATH], max_depth=1):
+            if raw.FPDFPath_CountSegments(path) != 7:
+                continue
+            fill, stroke = c_int(), c_int()
+            if not raw.FPDFPath_GetDrawMode(path, byref(fill), byref(stroke)) or not fill.value or stroke.value:
+                continue
+            seg = [raw.FPDFPath_GetPathSegment(path, i) for i in range(7)]
+            if [raw.FPDFPathSegment_GetType(k) for k in seg] != [raw.FPDF_SEGMENT_MOVETO] + 6*[raw.FPDF_SEGMENT_BEZIERTO]:
+                continue
+            points = []
+            for k in seg:
+                x, y = c_float(), c_float()
+                raw.FPDFPathSegment_GetPoint(k, byref(x), byref(y))
+                px, py = path.get_matrix().on_point(x.value, y.value)
+                points.append((px, height - py))
+            (x, y), (b, by), (c, cy), (end, ey), (f, fy), (g, gy), last = points
+            bow = (by + cy)/2 - y
+            if (end > x and last == (x, y) and x < b < c < end and abs(ey-y) < abs(bow)*.1
+                    and abs(cy-by) < abs(bow)*.1 and abs(gy-fy) < abs(bow)*.1
+                    and abs(g-b) < (end-x)*.05 and abs(f-c) < (end-x)*.05 and (fy+gy-2*y)*bow > 0):
+                arcs.append((x, end, y, bow))
+        return arcs
+    finally:
+        page.close()
+
+
+def _whole_tie_carries(records):
+    """Propagate an explicit sign only across consecutive, unambiguously joined heads."""
+    lanes = defaultdict(list)
+    for event, staff, explicit, arcs in records:
+        lanes[event.part, event.rank, event.step, event.octave].append((event, staff, explicit, arcs))
+
+    def ends(n, s, arcs, incoming):
+        found = []
+        for arc in arcs:
+            left, right, y, bow = arc
+            dx = ((n.x - right) if incoming else (left - n.x)) / s.space
+            dy = (y - n.y) / s.space
+            if not .20 < abs(bow)/s.space < 3 or not -.15 < dx < 1.2:
+                continue
+            if (abs(dy) < .28 and dx > .3) or (.43 < abs(dy) < .99 and dy*bow > 0 and dx < .65):
+                found.append(arc)
+        return found
+
+    for lane in lanes.values():
+        before = None
+        supported = False
+        for n, staff, explicit, arcs in sorted(lane, key=lambda r: (r[0].page, r[0].system, r[0].x)):
+            joined = False
+            if before and supported and not explicit and n.length == 4:
+                prev, old_staff, old_arcs = before
+                if prev.measure > 0 and prev.measure + 1 == n.measure:
+                    a, b = ends(prev, old_staff, old_arcs, False), ends(n, staff, arcs, True)
+                    if prev.page == n.page and prev.system == n.system:
+                        joined = len(set(a) & set(b)) == 1
+                    elif n.page in (prev.page, prev.page + 1):
+                        a = [v for v in a if abs(v[1] - old_staff.right) < old_staff.space]
+                        b = [v for v in b if 0 < (n.x-v[0])/staff.space < 3.5]
+                        joined = len(a) == len(b) == 1 and a[0][3]*b[0][3] > 0
+                    if joined:
+                        n.alter = prev.alter
+            before, supported = (n, staff, arcs), explicit or joined
+
+
 def printed_events(document, page_count):
     """Every printed notehead and rest, with its pitch and owning staff."""
     from server.omr_systems import system_plan
 
     plan = {page['page']: page for page in (system_plan(document, list(range(1, page_count + 1))) or [])}
     out = []
+    tie_records = []
     next_measure = 1
     for page_number in range(1, page_count + 1):
         glyphs, rows, stems, beams = read_page(document, page_number)
@@ -231,10 +306,11 @@ def printed_events(document, page_count):
                 starts[system] = next_measure
                 next_measure += len(edges)
         arcs = _printed_arcs(document, page_number)
+        endpoints = _tie_ends(document, page_number)
         spelled: list[tuple] = []  # (glyph, alter) of heads already read
         local: dict[tuple, int] = {}
         for glyph in sorted(glyphs, key=lambda g: g.left):
-            if glyph.char not in STEP_GLYPHS and glyph.char not in (0xE4E3, 0xE4E4, 0xE4E5, 0xE4E6, 0xE4E7):
+            if glyph.char not in STEP_GLYPHS and glyph.char not in RESTS:
                 continue
             owners = [entry for entry in centres if entry[1].left <= glyph.left <= entry[1].right]
             if not owners:
@@ -288,6 +364,8 @@ def printed_events(document, page_count):
                 out.append(Printed(page_number - 1, glyph.x, glyph.y, id(staff),
                                    'note', step, octave, alter, name,
                                    _duration(glyph, glyphs, stems, beams, s), measure=number, system=system, rank=rank))
+                if name:
+                    tie_records.append((out[-1], staff, bool(attached), endpoints))
             else:
                 value = RESTS[glyph.char]
                 if any(mark.char == 0xE1E7 and 0 < mark.left - glyph.right <= .9 * s
@@ -295,6 +373,7 @@ def printed_events(document, page_count):
                     value += value / 2  # a dotted rest; double-dotted rests are not used here
                 out.append(Printed(page_number - 1, glyph.x, glyph.y, id(staff),
                                    'rest', None, None, 0, name, value, measure=number, system=system, rank=rank))
+    _whole_tie_carries(tie_records)
     return out
 
 

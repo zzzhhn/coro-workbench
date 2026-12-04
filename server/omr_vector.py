@@ -11,7 +11,7 @@ Page coordinates are PDF points with y increasing downwards.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from ctypes import byref, c_float, c_int, create_string_buffer
+from ctypes import byref, c_double, c_float, c_int, create_string_buffer
 from dataclasses import dataclass, field
 from fractions import Fraction
 
@@ -20,7 +20,8 @@ STEP_GLYPHS = {0xE0A2: 'whole', 0xE0A3: 'half', 0xE0A4: 'black',
                0xE0D8: 'diamondwhole', 0xE0D9: 'diamondhalf', 0xE0DB: 'diamond'}
 RESTS = {0xE4E3: Fraction(4), 0xE4E4: Fraction(2), 0xE4E5: Fraction(1),
          0xE4E6: Fraction(1, 2), 0xE4E7: Fraction(1, 4), 0xE4E8: Fraction(1, 8),
-         0xE4E9: Fraction(1, 16)}
+         0xE4E9: Fraction(1, 16),
+         0xE4F4: Fraction(4), 0xE4F5: Fraction(2)}  # restWholeLegerLine / restHalfLegerLine
 # 0xE069 is MuseScore's unpitched percussion clef, not an alto clef.
 # U+E084 is timeSig4, not a clef: MuseScore draws 4/4 as two stacked 4s.
 # SMuFL: U+E052 is gClef8vb (guitar, tenor) and U+E062 is fClef; U+E064 is
@@ -48,6 +49,7 @@ class Glyph:
     right: float
     top: float
     bottom: float
+    origin_y: float | None = None
 
     @property
     def x(self):
@@ -335,7 +337,12 @@ def read_page(document, page_number: int):
         if font.value.split(b'+')[-1] != b'Leland':
             continue
         left, bottom, right, top = textpage.get_charbox(index)
-        glyphs.append(Glyph(char, left, right, height - top, height - bottom))
+        origin_y = None
+        if char in ACCIDENTALS:
+            x, y = c_double(), c_double()
+            if raw.FPDFText_GetCharOrigin(textpage, index, byref(x), byref(y)):
+                origin_y = height - y.value
+        glyphs.append(Glyph(char, left, right, height - top, height - bottom, origin_y))
     textpage.close()
 
     rows, stems, beams = defaultdict(list), [], []

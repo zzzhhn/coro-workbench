@@ -528,6 +528,7 @@ def _homr_attempt(directory: Path, pages: list[Path], status: OmrStatus, text_so
             if document is not None:
                 from PIL import Image
                 from .omr_arpeggios import apply_pdf_arpeggios
+                from .omr_double_accidentals import apply_double_accidentals
                 from .omr_printed_pitch import apply_printed_pitch
                 from .omr_ties import read_engraving
                 from .omr_tuplets import apply_pdf_tuplets
@@ -544,6 +545,8 @@ def _homr_attempt(directory: Path, pages: list[Path], status: OmrStatus, text_so
                     marks.append(mark)
                     geometry = read_engraving(document, page_number, size)
                     xml, mark["pitchCorrections"] = apply_printed_pitch(xml, document, page_number, size, geometry)
+                    xml, double_signs = apply_double_accidentals(xml, document, page_number, size)
+                    mark["pitchCorrections"].extend(double_signs)
                 except Exception:  # optional optical evidence must not discard the recognized score
                     logging.exception("Could not register PDF music symbols on page %d", page_number)
                     notices.append(f"第 {page_number} 页未能完整核对音高、连音、琶音及延音线，请对照原谱。")

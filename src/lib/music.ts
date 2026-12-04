@@ -2267,7 +2267,13 @@ export function fromMusicXml(xml: string): ScoreProject {
           ].map((tie) => attrs(tie)['@_type']);
           const tiedFrom = tieTypes.includes('stop');
           const tiedTo = tieTypes.includes('start');
-          const tieKey = `${voice}:${staff}:${midi}`;
+          // Only a geometrically paired printed tie can bridge a voice number
+          // change. Unrelated same-pitch notes on this staff keep their lanes.
+          const opticalTie = allNamed(notations, 'tied').map(mark => {
+            const m = /^coro-optical-(omr-\d+-\d+)-(start|stop)$/.exec(String(attrs(mark)['@_id'] ?? ''));
+            return m && m[2] === attrs(mark)['@_type'] ? m[1] : undefined;
+          }).find(Boolean);
+          const tieKey = opticalTie ? `optical:${opticalTie}:${staff}:${midi}` : `${voice}:${staff}:${midi}`;
           const existing = openTies.get(tieKey);
           const explicitStop = allNamed(notations, 'tied').some(mark => attrs(mark)['@_type'] === 'stop'
             && String(attrs(mark)['@_id'] ?? '').startsWith('coro-explicit-tie-'));
