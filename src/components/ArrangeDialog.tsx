@@ -467,10 +467,14 @@ export default function ArrangeDialog({
                     </label>
                   )}
                   {options.grooveHarmony === 'source-plan' && (
-                    <label className="chant-source">
-                      <input type="checkbox" checked={options.harmonyColours === 'printed'}
-                        onChange={e => customizeMethod({ harmonyColours: e.target.checked ? 'printed' : undefined })} />
-                      内声部唱出伴奏写的九音、六音（实验）
+                    <label className="chant-bass">
+                      伴奏色彩音
+                      <select aria-label="伴奏色彩音" value={options.harmonyColours ?? ''}
+                        onChange={e => customizeMethod({ harmonyColours: (e.target.value || undefined) as ArrangementOptions['harmonyColours'] })}>
+                        <option value="">不加</option>
+                        <option value="printed">内声部唱出九音、六音（实验）</option>
+                        <option value="open">唱出，但不加与三音成半音的九音（实验）</option>
+                      </select>
                     </label>
                   )}
                   <label className="chant-source">

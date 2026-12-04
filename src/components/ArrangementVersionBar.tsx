@@ -48,6 +48,7 @@ export default function ArrangementVersionBar({
     groove && options.grooveHarmony === 'written-blocks' && '键盘与低音确认小节内换和弦',
     groove && options.grooveHarmony === 'source-plan' && '原谱伴奏逐拍和声',
     groove && options.harmonyColours === 'printed' && '内声部唱出伴奏色彩音',
+    groove && options.harmonyColours === 'open' && '色彩音避开与三音成半音',
     groove && options.sopranoEnsemble === 'choir' && '女高随合唱入拍',
     groove && options.harmonyTexture === 'colored' && '内声部随和弦换字',
     groove && options.bassContinuity === 'chord' && '低音补满和弦空档',
