@@ -9,8 +9,8 @@ an exact position, so the page itself is the reference. This compares:
   * pitch agreement      of the matched notes, same step/octave/accidental
   * rest recall          printed rests that a recognized rest covers
 
-Positions are compared on the page, not by measure number, because a wrong
-bar split is itself one of the errors under test.
+The page sequence score tolerates bar shifts; a second score requires each
+pair to be in the same independently located printed measure.
 
     python scripts/audit-omr-vector.py --pdf score.pdf --job data/omr/<id>
 """
@@ -167,6 +167,7 @@ def printed_events(document, page_count):
 
     plan = {page['page']: page for page in (system_plan(document, list(range(1, page_count + 1))) or [])}
     out = []
+    next_measure = 1
     for page_number in range(1, page_count + 1):
         glyphs, rows, stems, beams = read_page(document, page_number)
         staves = staff_boxes(rows)
@@ -213,6 +214,22 @@ def printed_events(document, page_count):
                                                        or -min(7, sum(m.char in (0xE260, 0xE264) for m in cluster))))
                                   for cluster in clusters]
             bars[id(staff)] = _barlines(stems, staff)
+        starts = {}
+        groups = page_plan.get('groups') or []
+        if not groups:
+            next_measure = None
+        for system, group in enumerate(groups):
+            ordered = [bars[id(staves[index])] for index in group]
+            edges = ordered[0]
+            # Only trust the bar clock when the staves agree through the
+            # closing barline, including the thick stroke of a final repeat.
+            if not edges or any(len(row) != len(edges) or abs(row[-1] - staves[index].right) > 2 * staves[index].space
+                                or any(abs(x - y) > .5 * staves[index].space for x, y in zip(row, edges))
+                                for row, index in zip(ordered, group)):
+                next_measure = None
+            if next_measure is not None:
+                starts[system] = next_measure
+                next_measure += len(edges)
         arcs = _printed_arcs(document, page_number)
         spelled: list[tuple] = []  # (glyph, alter) of heads already read
         local: dict[tuple, int] = {}
@@ -236,6 +253,8 @@ def printed_events(document, page_count):
             s = staff.space
             if clef == 'perc' or not staff.top - 5 * s <= glyph.y <= staff.bottom + 5 * s:
                 continue
+            measure = sum(1 for x in bars[id(staff)] if x < glyph.x)
+            number = starts[system] + measure if system in starts else 0
             if glyph.char in STEP_GLYPHS:
                 position = round((staff.bottom - glyph.y) / (s / 2))
                 octave, index = CLEF_BASE[clef]
@@ -245,7 +264,6 @@ def printed_events(document, page_count):
                 for edge, value in changes.get(id(staff), []):
                     if edge < glyph.left:
                         fifths = value
-                measure = sum(1 for x in bars.get(id(staff), []) if x < glyph.x)
                 alter = _alter_for(step, octave, fifths)
                 # An accidental lasts to the barline for that line or space.
                 alter = local.get((id(staff), measure, step, octave), alter)
@@ -269,14 +287,14 @@ def printed_events(document, page_count):
                 spelled.append((glyph, alter))
                 out.append(Printed(page_number - 1, glyph.x, glyph.y, id(staff),
                                    'note', step, octave, alter, name,
-                                   _duration(glyph, glyphs, stems, beams, s), system=system, rank=rank))
+                                   _duration(glyph, glyphs, stems, beams, s), measure=number, system=system, rank=rank))
             else:
                 value = RESTS[glyph.char]
                 if any(mark.char == 0xE1E7 and 0 < mark.left - glyph.right <= .9 * s
                        and abs(mark.y - glyph.y) <= 1.2 * s for mark in glyphs):
                     value += value / 2  # a dotted rest; double-dotted rests are not used here
                 out.append(Printed(page_number - 1, glyph.x, glyph.y, id(staff),
-                                   'rest', None, None, 0, name, value, system=system, rank=rank))
+                                   'rest', None, None, 0, name, value, measure=number, system=system, rank=rank))
     return out
 
 
@@ -443,7 +461,7 @@ def _tokens(items, ordered_key):
     return out
 
 
-def sequence_accuracy(reference, recognized, space=83.0):
+def sequence_accuracy(reference, recognized, space=83.0, *, same_measure=False):
     """Note-by-note and rest-by-rest accuracy along each printed staff.
 
     Each staff of each instrument on each page is read left to right (chord
@@ -457,11 +475,11 @@ def sequence_accuracy(reference, recognized, space=83.0):
 
     printed = {}
     for item in reference:
-        key = (item.page, _instrument(item.part), item.rank)
+        key = (item.page, _instrument(item.part), item.rank, item.measure if same_measure else 0)
         printed.setdefault(key, []).append(item)
     found = {}
     for item in recognized:
-        key = (item.page, _instrument(item.part), item.staff % 100)
+        key = (item.page, _instrument(item.part), item.staff % 100, item.measure if same_measure else 0)
         found.setdefault(key, []).append(item)
 
     column = {}
@@ -592,7 +610,7 @@ def main():
         'recognizedNotes': sum(1 for item in recognized if item.kind == 'note'),
         'recognizedRests': sum(1 for item in recognized if item.kind == 'rest'),
         'noteRecall': round(note_match / max(1, len(note_ref)), 4),
-        'notePrecision': round(1 - note_extra / max(1, len(recognized)), 4),
+        'notePrecision': round(note_match / max(1, note_match + note_extra), 4),
         'pitchAgreement': round(note_pitch / max(1, note_match), 4),
         # Of the notes found on the page, how many landed in the instrument
         # printed at that position. Position recall cannot see a part shift,
@@ -608,6 +626,8 @@ def main():
         'pitchMultiset': pitch_multiset(reference=note_ref, recognized=recognized),
         'pitchMultisetByPart': pitch_multiset(reference=note_ref, recognized=recognized, by_part=True),
         'sequence': sequence_accuracy(printed, recognized),
+        'sameMeasureSequence': sequence_accuracy(printed, recognized, same_measure=True)
+            if printed and all(item.measure > 0 for item in printed) else None,
         'skipped': sorted(skipped),
     }
     print(json.dumps(result, ensure_ascii=False) if args.json else
