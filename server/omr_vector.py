@@ -20,7 +20,8 @@ STEP_GLYPHS = {0xE0A2: 'whole', 0xE0A3: 'half', 0xE0A4: 'black',
                0xE0D8: 'diamondwhole', 0xE0D9: 'diamondhalf', 0xE0DB: 'diamond'}
 RESTS = {0xE4E3: Fraction(4), 0xE4E4: Fraction(2), 0xE4E5: Fraction(1),
          0xE4E6: Fraction(1, 2), 0xE4E7: Fraction(1, 4), 0xE4E8: Fraction(1, 8),
-         0xE4E9: Fraction(1, 16)}
+         0xE4E9: Fraction(1, 16),
+         0xE4F4: Fraction(4), 0xE4F5: Fraction(2)}  # restWholeLegerLine / restHalfLegerLine
 # 0xE069 is MuseScore's unpitched percussion clef, not an alto clef.
 # U+E084 is timeSig4, not a clef: MuseScore draws 4/4 as two stacked 4s.
 # SMuFL: U+E052 is gClef8vb (guitar, tenor) and U+E062 is fClef; U+E064 is

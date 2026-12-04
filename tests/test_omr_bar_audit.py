@@ -3,6 +3,22 @@ from fractions import Fraction
 from pathlib import Path
 
 
+def test_rests_with_a_printed_ledger_have_the_same_value_as_regular_rests(monkeypatch):
+    from server import omr_systems
+    from server.omr_vector import Glyph, Staff
+
+    audit = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'scripts/audit-omr-vector.py'))
+    reader = audit['printed_events']
+    glyphs = [Glyph(0xe4f4, 70, 80, 110, 118), Glyph(0xe4f5, 190, 200, 110, 118)]
+    monkeypatch.setitem(reader.__globals__, 'read_page', lambda *a: (glyphs, {}, [], []))
+    monkeypatch.setitem(reader.__globals__, 'staff_boxes', lambda rows: [Staff(60, 100, 10, 0, 300)])
+    monkeypatch.setitem(reader.__globals__, '_accidental_origins', lambda *a: {})
+    for name in ('_printed_arcs', '_tie_ends'):
+        monkeypatch.setitem(reader.__globals__, name, lambda *a: [])
+    monkeypatch.setattr(omr_systems, 'system_plan', lambda *a: [])
+    assert [(n.kind, n.length) for n in reader(None, 1)] == [('rest', 4), ('rest', 2)]
+
+
 def test_shifted_note_and_rest_are_not_correct_in_the_same_measure():
     audit = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'scripts/audit-omr-vector.py'))
     event, score = audit['Printed'], audit['sequence_accuracy']

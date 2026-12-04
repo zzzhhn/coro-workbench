@@ -310,7 +310,7 @@ def printed_events(document, page_count):
         spelled: list[tuple] = []  # (glyph, alter) of heads already read
         local: dict[tuple, int] = {}
         for glyph in sorted(glyphs, key=lambda g: g.left):
-            if glyph.char not in STEP_GLYPHS and glyph.char not in (0xE4E3, 0xE4E4, 0xE4E5, 0xE4E6, 0xE4E7):
+            if glyph.char not in STEP_GLYPHS and glyph.char not in RESTS:
                 continue
             owners = [entry for entry in centres if entry[1].left <= glyph.left <= entry[1].right]
             if not owners:
