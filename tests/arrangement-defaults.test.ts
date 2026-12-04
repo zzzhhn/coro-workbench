@@ -133,3 +133,34 @@ it.runIf(Boolean(bundle))('recommends piano staves and the lower-staff bass in a
   expect(dialog(source)).toContain('<option value="source-chant" selected="">源谱吟唱（推荐）</option>');
   expect(generateArrangementVersion(source, options).project.arrangement?.options).toMatchObject(options);
 });
+
+it('a new groove draft is the full texture, and an explicit choice is kept', async () => {
+  const source = score();
+  source.source.kind = 'omr';
+  source.tempo = 120;
+  source.chords = [{ start: 0, duration: 16, symbol: 'C', pitches: [48, 52, 55] }];
+  // The written voice in this fixture is a generic staff, not a role; name it
+  // so the recommend step sees the same evidence a proofread score gives it.
+  source.parts[1] = { ...source.parts[1], id: 'voice', role: 'lead', roleSource: 'manual' };
+  // A conductor's score has a bottom line; the groove method needs it.
+  source.parts.push({ ...source.parts[0], id: 'cello', name: '大提琴', role: 'bass',
+    notes: [0, 4, 8, 12].map(start => note(`cello-${start}`, 43, start)) });
+  const options = initialArrangementOptions(source, source.parts[1]);
+  // The proof reading of a score names a real melody and a bass, so a first
+  // draft should already be the version that filled the harmony.
+  expect(options.harmonyTexture).toBe('colored');
+  expect(options.sopranoEnsemble).toBe('choir');
+  expect(options.bassContinuity).toBe('chord');
+  // Regenerating an older groove project inherits the full texture...
+  expect(options.engine).toBe('groove');
+  const reopened = initialArrangementOptions(source, source.parts[1], {
+    ...options, harmonyTexture: undefined, sopranoEnsemble: undefined, bassContinuity: undefined });
+  expect(reopened.harmonyTexture).toBe('colored');
+  // ...but a choice the user made is never overwritten.
+  const chosen = initialArrangementOptions(source, source.parts[1], {
+    ...options, harmonyTexture: 'static', sopranoEnsemble: 'plain', bassContinuity: 'source' });
+  expect([chosen.harmonyTexture, chosen.sopranoEnsemble, chosen.bassContinuity]).toEqual(['static', 'plain', 'source']);
+  // Choosing a non-groove method clears the groove-only options.
+  const v2 = changeArrangementMethod({ ...options }, {});
+  expect([v2.harmonyTexture, v2.sopranoEnsemble, v2.bassContinuity]).toEqual([undefined, undefined, undefined]);
+});
