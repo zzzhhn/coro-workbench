@@ -1922,6 +1922,32 @@ function xmlChord(node: XmlNode, start: number, divisions: number): ChordEvent |
   return { start: onset, duration: 4, symbol, pitches: parseChord(symbol)?.pitches ?? pitches };
 }
 
+// Conventional engraving abbreviations for instrument words a score prints.
+const PART_WORD_ABBREVIATIONS: Record<string, string> = {
+  flute: 'Fl.', piccolo: 'Picc.', oboe: 'Ob.', clarinet: 'Cl.', bassoon: 'Bsn.',
+  saxophone: 'Sax.', sax: 'Sax.', trumpet: 'Tpt.', trombone: 'Tbn.', horn: 'Hn.', tuba: 'Tba.',
+  violin: 'Vln.', viola: 'Vla.', cello: 'Vc.', violoncello: 'Vc.', contrabass: 'Cb.',
+  piano: 'Pno.', keyboard: 'Kbd.', organ: 'Org.', synthesizer: 'Synth.', synth: 'Synth.',
+  guitar: 'Gtr.', bass: 'Bass', electric: 'E.', acoustic: 'Ac.', drums: 'Dr.', drum: 'Dr.',
+  percussion: 'Perc.', voice: 'Vo.', vocal: 'Vo.', vocals: 'Vo.', soprano: 'S.', alto: 'A.',
+  tenor: 'T.', baritone: 'Bar.', strings: 'Str.', harp: 'Hp.',
+};
+
+/** A printed short name: "Crystal Synthesizer 1" -> "Cr. Synth. 1", "Flute" -> "Fl.". */
+export function abbreviatePartName(name: string): string {
+  const trimmed = name.normalize('NFKC').trim();
+  if (!trimmed) return '';
+  const words = trimmed.split(/\s+/);
+  const numbered = words.length > 1 && /^\d+$/.test(words[words.length - 1]) ? words.pop()! : '';
+  const head = words.map(word => {
+    const known = PART_WORD_ABBREVIATIONS[word.toLowerCase().replace(/[^a-z]/g, '')];
+    if (known) return known;
+    // Unknown words keep enough letters to stay recognisable.
+    return word.length <= 4 ? word : `${word.slice(0, 2)}.`;
+  }).join(' ');
+  return (numbered ? `${head} ${numbered}` : head).slice(0, 20);
+}
+
 export function fromMusicXml(xml: string): ScoreProject {
   if (xml.length > 20_000_000) throw new Error('MusicXML 文件超过 20 MB 的安全上限。');
   if (/<!ENTITY/i.test(xml)) throw new Error('不接受含自定义 XML 实体的文件。');
@@ -1979,7 +2005,10 @@ export function fromMusicXml(xml: string): ScoreProject {
     const part: ScorePart = {
       id: newId('part'),
       name: childText(definition, 'part-name') || `声部 ${partIndex + 1}`,
-      shortName: childText(definition, 'part-abbreviation') || `P${partIndex + 1}`,
+      // homr writes no abbreviation, and "P1" in a printed score tells a
+      // singer nothing. Derive one from the printed instrument name instead.
+      shortName: childText(definition, 'part-abbreviation') ||
+        abbreviatePartName(childText(definition, 'part-name') || '') || `P${partIndex + 1}`,
       instrument:
         childText(named(kids(definition), 'score-instrument'), 'instrument-name') || 'acoustic_grand_piano',
       role: percussion ? 'percussion' : 'instrument',
