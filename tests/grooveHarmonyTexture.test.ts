@@ -93,3 +93,34 @@ describe('harmony texture', () => {
     expect(first.arrangement!.report.changes.some(text => text.includes('换和弦'))).toBe(true);
   });
 });
+
+it('enters the top voice in a bar whose lead never breathes', () => {
+  // A run of short repeated syllables leaves no gap long enough for the old
+  // answer rule, and the top voice used to sit out the whole bar — exactly
+  // where the harmony is fullest. It now enters after the quietest opening.
+  const project = source();
+  const bar = 4;
+  const lead = project.parts[0];
+  lead.notes = [];
+  for (let i = 0; i < 4; i++) for (const beat of [0, 1, 2, 3])
+    lead.notes.push({ id: `run-${i}-${beat}`, midi: 62, start: i * bar + beat, duration: .5, velocity: .7, origin: 'manual' });
+  const colored = generateArrangementVersion(project, options({ harmonyTexture: 'colored', sopranoEnsemble: 'choir' })).project;
+  const plain = generateArrangementVersion(project, options()).project;
+  const sung = (id: string, from: number, to: number) => colored.parts.find(part => part.id === id)!.notes
+    .filter(note => note.midi !== null && note.start < to && note.start + note.duration > from)
+    .reduce((sum, note) => sum + Math.min(to, note.start + note.duration) - Math.max(from, note.start), 0);
+  expect(sung('voice-a', bar, 2 * bar)).toBeGreaterThan(0);
+  expect(sung('voice-t', bar, 2 * bar)).toBeGreaterThan(0);
+  // The top voice now covers the bar instead of dropping out of it.
+  expect(sung('voice-s', bar, 2 * bar)).toBeGreaterThan(1);
+  for (let beat = 0; beat < colored.measures * 4; beat += .25) {
+    const pitches = ['voice-s', 'voice-a', 'voice-t', 'voice-b']
+      .flatMap(id => colored.parts.find(part => part.id === id)!.notes
+        .filter(note => note.midi !== null && note.start <= beat + 1e-6 && note.start + note.duration > beat + 1e-6)
+        .map(note => note.midi!));
+    for (const solo of lead.notes.filter(n => n.start <= beat + 1e-6 && n.start + n.duration > beat + 1e-6))
+      for (const pitch of pitches) expect(Math.abs(pitch - solo.midi!)).not.toBe(1);
+  }
+  expect(sung('voice-s', bar, 2 * bar)).toBeGreaterThan(1);
+  expect(generateArrangementVersion(project, options({ harmonyTexture: 'colored', sopranoEnsemble: 'choir' }), colored).identical).toBe(true);
+});
