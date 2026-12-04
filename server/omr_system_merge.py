@@ -175,6 +175,7 @@ def merge_systems(runs, meters, page: int, page_offsets, divisions: int = 4, nam
     headers: dict[str, ET.Element] = {}
     order: list[str] = []
     bodies: dict[str, list[ET.Element]] = {}
+    past_meters = []
     number = 0
     for index, (xml, _offset) in enumerate(runs):
         root = parse_keep_comments(xml)
@@ -198,7 +199,8 @@ def merge_systems(runs, meters, page: int, page_offsets, divisions: int = 4, nam
                 ET.SubElement(headers[name], 'part-name').text = display_name(name)
                 ET.SubElement(headers[name], 'part-instrument')
                 order.append(name)
-                bodies[name] = []
+                # A hidden staff's rests precede its first printed system.
+                bodies[name] = [_rest_measure(i, m, divisions) for i, m in enumerate(past_meters, 1)]
             present[name] = measures
         # Every part known so far occupies these bars, resting when absent.
         for name in order:
@@ -225,19 +227,16 @@ def merge_systems(runs, meters, page: int, page_offsets, divisions: int = 4, nam
                 measure.set('number', str(number + measure_index + 1))
             bodies[name].extend(kept)
         number += system_measures
+        past_meters.extend([meter] * system_measures)
     # A page that is missing an instrument still needs its bars, or the page
     # join pairs different parts and everything after shifts.
-    wanted = [name for name in (order or []) if name]
     for name in (order_arg or []):
         if name and name not in headers:
             headers[name] = ET.Element('score-part', id='P%d' % (len(order) + 1))
             ET.SubElement(headers[name], 'part-name').text = display_name(name)
             ET.SubElement(headers[name], 'part-instrument')
             order.append(name)
-            bodies[name] = []
-    for name in order:
-        for offset in range(len(bodies[name]), number):
-            bodies[name].append(_rest_measure(offset + 1, meters.get(0, (4, 4)), divisions))
+            bodies[name] = [_rest_measure(i, m, divisions) for i, m in enumerate(past_meters, 1)]
     final = list(order_arg or []) + [name for name in order if name not in (order_arg or [])]
     root = ET.Element('score-partwise', version='4.0')
     part_list = ET.SubElement(root, 'part-list')
