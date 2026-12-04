@@ -27,10 +27,15 @@ async function openLongScores(page: Page) {
   return { pageSize, scoreNotes, count: await scoreNotes.count() };
 }
 
+// The quiet timer expands the score after 120 ms. With the clock paused, one
+// 16 ms frame sometimes landed before React had painted the new opening, which
+// made this file fail intermittently; 96 ms is still inside that window.
+const PAINT_WINDOW = 96;
+
 test('a full-score switch paints the new opening before expanding and can print all measures immediately', async ({ page }) => {
   const { pageSize, scoreNotes, count } = await openLongScores(page);
   await page.getByRole('tab', { name: /阿卡贝拉/ }).press('Enter');
-  await page.clock.runFor(16); // Paint the opening and arm its quiet timer.
+  await page.clock.runFor(PAINT_WINDOW); // Paint the opening and arm its quiet timer.
   await expect(page.locator('.score-paper h2')).toHaveText('第二份长谱');
   const opening = await scoreNotes.count();
   expect(opening).toBeGreaterThan(0);
@@ -86,7 +91,7 @@ test('continuous pointer activity keeps the opening stable and the selected note
   const score = await page.locator('.score-scroll').boundingBox();
   if (!score) throw new Error('Expected the score viewport');
   await page.getByRole('tab', { name: /阿卡贝拉/ }).press('Enter');
-  await page.clock.runFor(16);
+  await page.clock.runFor(PAINT_WINDOW);
   const opening = await scoreNotes.count();
   expect(opening).toBeGreaterThan(0);
   expect(opening).toBeLessThan(count / 4);
