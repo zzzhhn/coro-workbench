@@ -245,6 +245,9 @@ export interface ArrangementOptions {
   sopranoDevelopment?: 'whole-song';
   /** Groove engine: move Soprano entries and releases onto nearby choir entries. */
   sopranoEnsemble?: 'choir' | 'plain';
+  /** Groove engine: hold inner voices through chord changes ('static', the
+   * old behaviour) or re-voice and re-articulate them so every chord is heard. */
+  harmonyTexture?: 'static' | 'colored';
   /** Frozen creative input for a reproducible groove or lyrical pilot. */
   formPlan?: { model: string; inputSHA256: string; sections: ArrangementSectionPlan[] };
   /** Zero (or omitted) uses the original voicing. */

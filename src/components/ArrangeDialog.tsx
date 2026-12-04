@@ -472,6 +472,18 @@ export default function ArrangeDialog({
                     />
                     女高随合唱入拍
                   </label>
+                  <label className="chant-source">
+                    <input
+                      type="checkbox"
+                      checked={options.harmonyTexture === 'colored'}
+                      onChange={(event) =>
+                        customizeMethod({
+                          harmonyTexture: event.target.checked ? 'colored' : undefined,
+                        })
+                      }
+                    />
+                    内声部随和弦换字
+                  </label>
                   <label className="chant-bass">
                     低音取自
                     <select

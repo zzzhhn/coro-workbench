@@ -211,7 +211,8 @@ function pulseEntry(task: Task, slot: Span, pulse: number, midi: number, lead: P
 }
 
 function chooseVoicing(chord: ChordEvent, tasks: (Task | null)[], lead: Pitched[], bass: Pitched[],
-                       motif: Pitched[], previous: number[], style: ArrangementOptions['style']) {
+                       motif: Pitched[], previous: number[], style: ArrangementOptions['style'],
+                       refresh = false) {
   const classes = [...new Set(chord.pitches.map(pc))];
   const rootName = chord.symbol.match(/^([A-G][b#]?)/)?.[1];
   const root = rootName ? pitchNameClass(rootName) : bassClass(chord);
@@ -240,11 +241,28 @@ function chooseVoicing(chord: ChordEvent, tasks: (Task | null)[], lead: Pitched[
   for (const s of ranked[0]) for (const a of ranked[1]) for (const t of ranked[2]) {
     if (s.midi < a.midi || a.midi < t.midi) continue;
     const candidate = [s.midi, a.midi, t.midi];
-    const members = new Set([bassClass(chord), ...candidate.map(pc)]);
+    // A silent upper voice is not heard: the chord must be complete and its
+    // quality audible in the voices that actually sing this slot.
+    const heard = candidate.filter((_, vi) => tasks[vi]);
+    const members = new Set([bassClass(chord), ...heard.map(pc)]);
     let total = s.cost + a.cost + t.cost + (s.midi === a.midi ? 6 : 0) + (a.midi === t.midi ? 6 : 0);
-    if (third !== undefined && !members.has(third)) total += 8;
-    if (seventh !== undefined && !members.has(seventh)) total += style === 'jazz' ? 3 : 1.6;
-    total += (3 - new Set(candidate.map(pc)).size) * 1.55;
+    // A chord change that keeps the same vowels must still state the new
+    // chord's quality: the third and seventh outrank smoothness.
+    const weight = refresh ? 2.2 : 1;
+    if (third !== undefined && !members.has(third)) total += 8 * weight;
+    if (seventh !== undefined && !members.has(seventh)) total += (style === 'jazz' ? 3 : 1.6) * weight * (refresh ? 4 : 1);
+    // On a refresh, repeating the whole upper voicing is not a voicing change.
+    if (refresh && candidate.every((midi, vi) => midi === previous[vi])) total += 2;
+    // Re-voicing is not the only way to colour a chord: a singer holding
+    // through the change should also not sit still when a fresh entry exists.
+    if (refresh && candidate.filter((midi, vi) => midi === previous[vi]).length >= 3) total += 1.5;
+    // A held vowel that would cross the change a semitone under the lead is
+    // the one interval the ear cannot accept at any dynamic: move it.
+    if (refresh) candidate.forEach((midi, vi) => {
+      if (!tasks[vi]) return;
+      for (const note of lead) if (Math.abs(note.midi - midi) === 1) total += 40 * overlap(note, tasks[vi]!);
+    });
+    total += (Math.min(3, heard.length) - new Set(heard.map(pc)).size) * 3.1;
     for (const [vi, vj] of [[0, 1], [1, 2], [0, 2]]) {
       const distance = candidate[vi] - candidate[vj];
       total += (vi + 1 === vj ? Math.max(0, distance - 12) * 1.6 : 0);
@@ -256,7 +274,7 @@ function chooseVoicing(chord: ChordEvent, tasks: (Task | null)[], lead: Pitched[
 }
 
 function upperTasks(section: ArrangementSectionPlan, span: Span, lead: Pitched[], motif: Pitched[], bar: number, introStart: number,
-                    style: ArrangementOptions['style']): (Task | null)[] {
+                    style: ArrangementOptions['style'], lift = .5): (Task | null)[] {
   const length = span.end - span.start;
   const vocalCoverage = lead.reduce((sum, n) => sum + overlap(n, span), 0) / length;
   const firstBar = section.kind === 'intro' && span.start < introStart + bar - EPS;
@@ -265,7 +283,10 @@ function upperTasks(section: ArrangementSectionPlan, span: Span, lead: Pitched[]
     if (length < .43) return null;
     if (id === 's' && motif.some(n => overlap(n, span) > EPS)) return null;
     if (firstBar && (id === 'a' || id === 't') && motif.length) return null;
-    if (id === 's' && section.kind === 'verse' && vocalCoverage >= .45) return null;
+    // The Soprano's harmony vowel is a response, not a shadow of every lead
+    // syllable: it waits while the lead sings, and in a quiet verse it also
+    // waits out a phrase that already has the Alto and Tenor underneath.
+    if (id === 's' && section.kind === 'verse' && vocalCoverage >= .45 && lift < .5) return null;
     const offset = id === 's' && style !== 'choral' && ['chorus', 'prechorus'].includes(section.kind) && length >= 1.5 ? .5 : 0;
     return { start: span.start + offset, end: span.end, strength: strength - (id === 'a' ? .04 : 0) };
   });
@@ -475,35 +496,48 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
 
   const drafts: NoteEvent[][] = [[], [], []];
   const motifAt = (span: Span) => sopranoCues.filter(n => overlap(n, span) > EPS);
+  const colored = options.harmonyTexture === 'colored';
   let voicing: number[] = UPPER.map(v => v.center);
   let sectionIndex = 0;
+  let previousChord: string | undefined;
   for (const slot of slots) {
+    // A chord already sounding at the slot's first beat is not a change.
+    const refresh = colored && previousChord !== undefined && previousChord !== slot.chord.symbol;
+    previousChord = slot.chord.symbol;
     while (sectionIndex < sections.length - 1 && slot.start >= (sections[sectionIndex + 1].startBar - 1) * bar - EPS) sectionIndex++;
     const section = sections[sectionIndex];
     const leadHere = leadNotes.filter(n => overlap(n, slot) > EPS);
     const bassHere = bass.filter(n => overlap(n, slot) > EPS);
     const motif = motifAt(slot);
-    const tasks = upperTasks(section, slot, leadHere, motif, bar, (section.startBar - 1) * bar, options.style);
+    const tasks = upperTasks(section, slot, leadHere, motif, bar, (section.startBar - 1) * bar, options.style,
+      levels?.[Math.floor(slot.start / bar)]);
     if (levels && leadHere.length && section.kind !== 'intro') {
       tasks[0] = sopranoResponse(slot, leadHere, motif, levels[Math.floor(slot.start / bar)], section, bar);
     }
-    const next = chooseVoicing(slot.chord, tasks, leadHere, bassHere, motif, voicing, options.style);
+    const next = chooseVoicing(slot.chord, tasks, leadHere, bassHere, motif, voicing, options.style, refresh);
     if (!next) continue;
     voicing = next;
     if (options.groovePhrasing === 'pulse' && tasks[0] && leadHere.length && section.kind !== 'intro' && !motif.length) {
       tasks[0] = pulseEntry(tasks[0], slot, pulse, voicing[0], leadHere, bassHere, drafts[0].at(-1));
     }
-    for (const [vi, task] of tasks.entries()) {
-      if (!task) continue;
+    for (const [vi, task0] of tasks.entries()) {
+      if (!task0) continue;
       const notes = drafts[vi];
       const previous = notes.at(-1);
       const midi = voicing[vi];
-      if (previous?.midi === midi && Math.abs(endOf(previous) - task.start) < EPS) {
-        previous.duration = task.end - previous.start;
+      // A new chord re-articulates a held inner vowel, so the harmony change
+      // is audible even when that singer keeps the same pitch.
+      const rearticulate = false;
+      // A new vowel after a rest restates the chord, so a singer with a gap
+      // here may enter with it rather than wait for the next slot.
+      const entry = refresh && vi > 0 && (!previous || task0.start > endOf(previous) + EPS) && task0.start > slot.start + EPS
+        ? { ...task0, start: slot.start } : task0;
+      if (previous?.midi === midi && Math.abs(endOf(previous) - entry.start) < EPS && !rearticulate) {
+        previous.duration = entry.end - previous.start;
       } else {
         scoreNote(UPPER[vi], notes, midi, {
-          ...task,
-          lyric: !previous || task.start - endOf(previous) >= 2 ? (vi === 2 ? 'du' : 'oo') : undefined,
+          ...entry,
+          lyric: !previous || entry.start - endOf(previous) >= 2 ? (vi === 2 ? 'du' : 'oo') : undefined,
         });
       }
     }
@@ -549,6 +583,7 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
   report.changes = [
     `Solo 保留已选主旋律的 ${leadNotes.length} 个发声音符、起拍和时值。`,
     ...(choirSoprano ? ['女高在和声不冲撞主唱时补满铺底，答句仍保留在主唱换气处。'] : []),
+    ...(colored ? ['内声部在每次换和弦时重新落字；换和弦后仍空闲的声部从和弦起点进入，谐音不和主唱相撞。'] : []),
     sourceBass.length ? (levels ? 'Bass 依乐句保留源轨支点，在收束处留出空间。' : 'Bass 保留独立源轨的起音与音级，移入可唱音区。') : 'Bass 按和弦到点支撑。',
     '上三部沿和声变化连接共同音，空拍和乐句换气分开处理。',
   ];

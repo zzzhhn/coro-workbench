@@ -535,6 +535,7 @@ export function validateProject(project: ScoreProject): string[] {
       (options.groovePhrasing !== undefined && options.groovePhrasing !== 'responsive' && options.groovePhrasing !== 'pulse') ||
       (options.sopranoDevelopment !== undefined && options.sopranoDevelopment !== 'whole-song') ||
       (options.sopranoEnsemble !== undefined && !['choir', 'plain'].includes(options.sopranoEnsemble)) ||
+      (options.harmonyTexture !== undefined && !['static', 'colored'].includes(options.harmonyTexture)) ||
       (options.sopranoPhrase !== undefined && (!options.sopranoPhrase || !Number.isSafeInteger(options.sopranoPhrase.first) ||
         !Number.isSafeInteger(options.sopranoPhrase.last) || options.sopranoPhrase.first < 1 ||
         options.sopranoPhrase.last < options.sopranoPhrase.first)) ||
