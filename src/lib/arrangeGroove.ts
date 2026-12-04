@@ -231,7 +231,7 @@ function pulseEntry(task: Task, slot: Span, pulse: number, midi: number, lead: P
 
 function chooseVoicing(chord: ChordEvent, tasks: (Task | null)[], lead: Pitched[], bass: Pitched[],
                        motif: Pitched[], previous: number[], style: ArrangementOptions['style'],
-                       refresh = false, printedColours = false) {
+                       refresh = false, printedColours: false | 'printed' | 'open' = false) {
   const classes = [...new Set(chord.pitches.map(pc))];
   const rootName = chord.symbol.match(/^([A-G][b#]?)/)?.[1];
   const root = rootName ? pitchNameClass(rootName) : bassClass(chord);
@@ -240,7 +240,12 @@ function chooseVoicing(chord: ChordEvent, tasks: (Task | null)[], lead: Pitched[
   const seventh = has(10) ?? has(11);
   // With the source-plan option a chord carries only colours the band holds.
   // An added ninth or sixth is then part of the written sound, not decoration.
-  const colour = printedColours && seventh === undefined ? has(2) ?? has(9) : undefined;
+  // 'open' leaves out a colour a semitone from the third (minor add9: D on
+  // E-flat); three upper voices cannot sing both without a seventh or ninth
+  // rubbing against each other.
+  const written = printedColours && seventh === undefined ? has(2) ?? has(9) : undefined;
+  const colour = written !== undefined && printedColours === 'open' && third !== undefined &&
+    [1, 11].includes(pc(written - third)) ? undefined : written;
   // Compute note/voice costs once per slot. The joint loop only weighs spacing and coverage.
   const ranked = UPPER.map((voice, vi) => pitchesIn(classes, voice.range).map(midi => {
     const task = tasks[vi];
@@ -599,7 +604,7 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
       tasks[0] = sopranoResponse(slot, leadHere, motif, levels[Math.floor(slot.start / bar)], section, bar) ?? tasks[0];
     }
     const next = chooseVoicing(slot.chord, tasks, leadHere, bassHere, motif, voicing, options.style, refresh,
-      useSourcePlan && options.harmonyColours === 'printed');
+      useSourcePlan && options.harmonyColours ? options.harmonyColours : false);
     if (!next) continue;
     voicing = next;
     if (options.groovePhrasing === 'pulse' && tasks[0] && leadHere.length && section.kind !== 'intro' && !motif.length) {

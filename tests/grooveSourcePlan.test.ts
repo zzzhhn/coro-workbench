@@ -92,3 +92,21 @@ it('spells inferred chord roots with flats in flat keys and keeps C major spelli
   s.key = 'C';
   expect(inferChords(s).map(c => c.symbol)).toEqual(['C#', 'Bb']);
 });
+
+it('open colours keep a major add9 but skip a minor ninth that rubs against the third', () => {
+  const build = (third: number) => {
+    const s = source();
+    s.parts[0].notes = [note(79, 0, 8)];
+    s.parts[1].notes = [...[60, third, 67].map(m => note(m, 0, 8)), note(62, 0, 8)];
+    s.parts[2].notes = [note(48, 0, 8)];
+    return s;
+  };
+  const sung = (s: ReturnType<typeof source>, harmonyColours: ArrangementOptions['harmonyColours']) =>
+    new Set(arrangeForVoices(s, { ...options, grooveHarmony: 'source-plan', harmonyColours }).parts.slice(1, 4)
+      .flatMap(p => p.notes.filter(n => n.midi !== null && n.start < 4).map(n => n.midi! % 12)));
+  // C major add9: D is a whole step from E, so the open option keeps it.
+  expect(sung(build(64), 'open').has(2)).toBe(true);
+  // C minor add9: D is a semitone under E-flat, so only 'printed' sings it.
+  expect(sung(build(63), 'printed').has(2)).toBe(true);
+  expect(sung(build(63), 'open').has(2)).toBe(false);
+});

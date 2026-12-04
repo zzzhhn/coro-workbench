@@ -241,8 +241,9 @@ export interface ArrangementOptions {
   groovePhrasing?: 'responsive' | 'pulse';
   /** Opt in to corroborated keyboard/bass changes in scores without chord symbols. */
   grooveHarmony?: 'written-blocks' | 'source-plan';
-  /** With source-plan harmony, let the inner voices sing the band's written add9/6 colour. */
-  harmonyColours?: 'printed';
+  /** With source-plan harmony, let the inner voices sing the band's written add9/6 colour;
+   * 'open' skips a colour a semitone from the chord's third (minor add9). */
+  harmonyColours?: 'printed' | 'open';
   /** Revoice one selected soprano phrase of the pulse arrangement. */
   sopranoPhrase?: MeasureLock;
   /** Extend the selected soprano writing to phrases separated by lead breaths. */
