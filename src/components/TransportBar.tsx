@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useId, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   CircleNotch,
   Headphones,
@@ -14,6 +14,7 @@ import {
 } from '@phosphor-icons/react';
 import type { PlaybackMode, PlaybackState } from '../lib/audio';
 import { metronomeGrid } from '../lib/audio';
+import { scoreClock } from '../lib/scoreClock';
 import type { ScoreProject } from '../lib/types';
 import { beatsPerBar } from '../lib/music';
 import ScoreNavigator from './ScoreNavigator';
@@ -172,11 +173,12 @@ export default function TransportBar({
   const barLength = beatsPerBar(project);
   const currentBar = Math.min(project.measures, Math.floor(state.beat / barLength) + 1);
   const sourceTempo = project.originalAudio?.tempo ?? project.tempo;
-  const scoreSeconds = (project.measures * barLength * 60) / project.tempo;
+  const clock = useMemo(() => scoreClock(project), [project]);
+  const scoreSeconds = clock.seconds(project.measures * barLength);
   const currentSeconds =
     mode === 'source'
       ? (state.beat * 60) / sourceTempo + (project.originalAudio?.offsetSeconds ?? 0)
-      : (state.beat * 60) / project.tempo;
+      : clock.seconds(state.beat);
   const grid = metronomeGrid(project);
   const beatIndex = Math.floor((state.beat % barLength) / grid.step);
   const playLabel = busy ? '正在载入音频' : state.playing ? '暂停' : '播放';
