@@ -83,6 +83,7 @@ test('click-to-place: staff position -> pitch in key, x -> beat, chord merge, re
 test('click-to-place on an empty score writes the clicked pitches and beats', async ({ page }) => {
   await openDemoWorkspace(page);
   await expect(page.getByTestId('score-note').first()).toBeVisible();
+  await page.getByRole('button', { name: '显示声部面板', exact: true }).click();
   await page.getByRole('button', { name: '新建空白乐谱' }).click();
   await expect(page.getByTestId('score').locator('svg').first()).toHaveAttribute('aria-label', /^未命名乐谱，第 1 小节起/);
   await page.keyboard.press('p');
@@ -153,6 +154,7 @@ test('click-to-place cannot edit the old score while a new score is being opened
   });
 
   try {
+    await page.getByRole('button', { name: '显示声部面板', exact: true }).click();
     await page.getByRole('button', { name: '新建空白乐谱' }).press('Enter');
     await expect(page.getByRole('main')).toHaveAttribute('aria-busy', 'true');
     await expect(page.getByTestId('score').locator('svg').first()).toHaveAttribute('aria-label', /^Blue Hour/);

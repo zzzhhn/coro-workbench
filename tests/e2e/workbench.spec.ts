@@ -18,6 +18,7 @@ test('original -> vocal arrangement -> editable score -> MIDI export', async ({ 
   // Click painted notation, not the potentially empty center of an SVG group.
   await page.getByTestId('score-note').first().locator('path').first().click();
   const originalPitch = await page.locator('.selected-pitch h3').textContent();
+  await page.getByRole('button', { name: '显示编辑面板', exact: true }).click();
   await page.getByRole('button', { name: '升高半音', exact: true }).click();
   await expect(page.locator('.selected-pitch h3')).not.toHaveText(originalPitch!);
   await page.getByLabel('音符歌词', { exact: true }).fill('doo');

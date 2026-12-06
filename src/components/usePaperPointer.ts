@@ -1,7 +1,7 @@
 import { useRef, type MouseEvent, type PointerEvent } from 'react';
 import type { PaperTool } from './ScoreEntryPalette';
 
-export function usePaperPointer(tool: PaperTool, onZoom: (direction: -1 | 1) => void) {
+export function usePaperPointer(tool: PaperTool, onZoom: (direction: -1 | 1, event: MouseEvent) => void) {
   const drag = useRef<{ id: number; x: number; y: number; left: number; top: number }>(undefined);
 
   return {
@@ -39,7 +39,7 @@ export function usePaperPointer(tool: PaperTool, onZoom: (direction: -1 | 1) => 
     onClickCapture(event: MouseEvent<HTMLDivElement>) {
       if (tool !== 'pan' && tool !== 'zoom') return;
       event.stopPropagation();
-      if (tool === 'zoom' && event.target !== event.currentTarget) onZoom(event.shiftKey ? -1 : 1);
+      if (tool === 'zoom' && event.target !== event.currentTarget) onZoom(event.shiftKey ? -1 : 1, event);
     },
   };
 }

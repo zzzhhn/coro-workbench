@@ -19,6 +19,7 @@ async function clickStaff(page: Page, measure: number, line: number) {
 
 test('TAB on a blank staff adds six strings, accepts a note at the open string, and returns to a five-line clef', async ({ page }) => {
   await openDemoWorkspace(page);
+  await page.getByRole('button', { name: '显示声部面板', exact: true }).click();
   await page.getByRole('button', { name: '新建空白乐谱' }).click();
   await expect(page.getByTestId('score').locator('svg').first()).toHaveAttribute('aria-label', /^未命名乐谱/);
   await page.getByRole('button', { name: '谱号', exact: true }).click();

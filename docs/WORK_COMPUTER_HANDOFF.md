@@ -1,5 +1,36 @@
 # 工作电脑交接 · 2026-11-13
 
+## 2026-12-07 · 《Fragile》V9 定版
+
+Bobby 认可 V9。九行手写合唱谱经删节、首尾呼应和尾声表情处理形成这版。原始工程、固定试听和乐谱仅保留在个人机。GitHub 含通用实现、测试和文档。个人机旧 M4A 已清理，请用工作台回放。V9 及上一版的音符和链接保持不变。
+
+后续见 [跨曲验证](PIPELINE.md#jazz-ballad-transfer)。先固定现有配音，只比较原伴奏的乐句节奏如何分给人声。保留原分部谱的路径单独验收。不要从歌曲名选择策略，也不要用参考分谱参与推断。
+
+## 2026-12-06 · 爵士抒情的弱拍和弦与接唱（个人机候选）
+
+四拍子、色彩和弦和反复出现的伴奏切分共同决定是否推荐此写法。旧谱重编保留原设置，点「采用推荐方式」可切换。手动入口在「编配设置」的「伴唱节奏」。旧的 `source-phrases` 与未设值的基础节奏仍可复现。测试见 `tests/jazzComping.test.ts`。
+
+在本机工作台从《Fragile》V2 重编，导出的五部音符与 V3 逐项一致。请对照听第 19 至 24、51 至 58 小节。合唱用于判断音量配比，单部用于检查可唱性。手写分部谱、源工程和试听仅保存在个人机，未做听感验收。
+
+## 2026-12-05 · 新用户按人数生成第一稿（个人机本地）
+
+从纯总谱进入编配，默认一位主唱与 SATB 各一人，可增加各部人数和一位 VP。按人数建议分部，每个 SATB 声部至多两条线。只在本机记住确认的人数。用《Out of Time》纯原谱将女高改为 2、人声打击乐改为 1，接受 72 小节建议即可复现 G。手调历史版本时先沿用原设置。详见 PROJECT_TRACKER.md。禁止提交私有源谱、工程与试听。
+
+四首熟悉曲用来检查回归。陌生曲需另备四首独立作品，先冻结实现和选曲分组，再补齐私有清单的 `path`、`sourceSha256`、`leadIndex`。策略文件可用 `{"mode":"local-1","instructions":"按原谱和五人默认阵容生成第一稿"}`。在私有目录中保存下列命令的输出。
+
+```sh
+node scripts/audition-freeze.mjs CORPUS POLICY FREEZE
+node scripts/draft-auditions.mjs CORPUS OUT --frozen FREEZE
+node scripts/calibrate-audition.mjs OUT/first/ID FEEDBACK_1
+node scripts/calibrate-audition.mjs OUT/r1/ID FEEDBACK_2
+```
+
+先评 first，再按歌手实际反馈决定是否需要 r1、r2。反馈文件包含上一版 arrangement.json 的 `parentSha256`、歌手原话 `comment` 及结构化的 `change`，例如 `{"kind":"fragmented","first":9,"last":12,"partId":"voice-s"}`。记录每轮能否排练和预计返工时间，保留两版都不满意的选项。当前只用合成输入验证了冻结、生成及两次调整流程，四首陌生曲尚未实评。
+
+## 2026-12-05 · 个人机扩编候选 F
+
+个人机以工作分支 `393f0a9` 为基点，本轮仍在本地。沿用 E 的 Voice、Electric Bass、逐拍和声与开放色彩音，加入 `bassDevelopment: 'phrase'`、`divisi: ['S']`、`vocalSplit: 'upper'` 和原谱 Drumset 的 `vpSourceId`。总谱先用印刷重降号和延音线复核。重编前请保留 E 对照及 F 候选，勿把工作台链接当成跨机分享链接。验收位置、设计约定和未决听感见[项目进度](PROJECT_TRACKER.md)。
+
 ## 2026-11-20 · 四首熟悉歌曲的编配评审
 
 Bobby 认为《空耳》的完成度明显领先，希望查清其他歌曲的第一稿为何难以达到同一水准。四首的谱源、新旧版本实际改动、认可锁段和可直接交给下一位评审的 prompt，见[四首 pilot 评审交接](FOUR_PILOT_MODEL_REVIEW.md)。私有试听由 Bobby 单独提供。

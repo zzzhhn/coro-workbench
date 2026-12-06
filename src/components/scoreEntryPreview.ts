@@ -21,6 +21,7 @@ interface PreviewContext {
   partIds?: string[];
   layout: AbcLayoutOptions;
   visual: AbcVisualParams;
+  hideEmptyParts?: boolean;
 }
 
 /** Render only the existing system slots affected by the edit. Leave the live score,
@@ -67,7 +68,7 @@ export function showEntryPreview(preview: EntryPreview, context: PreviewContext)
     const [tune] = abcjs.renderAbc(staging, result.abc, {
       ...visual,
       clickListener: undefined,
-      afterParsing: parsed => prepareEngravingTune(parsed, result),
+      afterParsing: parsed => prepareEngravingTune(parsed, result, context.hideEmptyParts),
     });
     const svgs = [...staging.querySelectorAll<SVGSVGElement>('svg')];
     const music = svgs.filter(svg => svg.querySelector('.abcjs-staff'));

@@ -35,3 +35,61 @@
     gap: 5px;
   }
 }
+
+.choir-song, .choir-advice > div, .choir-confirm, .choir-adjust-scope {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.choir-song > div { display: grid; gap: 3px; overflow-wrap: anywhere; min-width: 0; flex: 1 1 150px; }
+.choir-song strong { font-size: 15px; }
+.choir-song small, .choir-counts small, .choir-setup legend span, .choir-ranges small {
+  font-size: 12px; color: var(--muted); font-weight: 400;
+}
+.workflow-arrange .choir-song select, .choir-adjust-scope select { width: auto; max-width: 100%; }
+.choir-setup, .choir-feedback { padding: 0; margin: 0; border: none; min-width: 0; }
+.choir-setup legend, .choir-feedback legend { font-size: 14px; font-weight: 600; margin-bottom: 8px; }
+.choir-setup legend span { margin-left: 8px; }
+.choir-counts { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); gap: 10px; }
+.choir-counts label { display: grid; gap: 5px; font-size: 13px; align-content: end; font-weight: 600; }
+.choir-counts input { width: 100%; font-variant-numeric: tabular-nums; min-width: 0; }
+.choir-counts input:read-only { color: var(--muted); background: var(--soft); }
+.choir-advice { padding: 12px 14px; background: var(--soft); border-left: 2px solid var(--accent); font-size: 13px; line-height: 1.6; }
+.choir-advice p { margin: 3px 0; color: var(--muted); }
+.choir-advice .text-button { color: var(--accent); font-size: 12px; padding: 0; }
+.choir-form, .choir-confirm label, .choir-feedback label, .choir-ranges label, .choir-adjust-scope label {
+  display: inline-flex; align-items: center; gap: 6px; font-size: 13px;
+}
+.choir-form { margin: 6px 12px 0 0; }
+.choir-form input, .choir-confirm input, .choir-ranges input, .choir-feedback input { accent-color:var(--accent); flex: none; margin:0; }
+.choir-ranges { margin-block: 12px; }
+.arrange-hooks[open] { display: grid; gap: 8px; }
+.workflow-arrange .chant-sources > strong { margin-top: 4px; font-size: 13px; }
+.workflow-arrange .choir-advice > [role=radiogroup] { justify-content: flex-start; row-gap: 0; }
+.choir-ranges > div { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; align-items: center; margin-top: 6px; }
+.choir-adjust-scope input { width: 66px; }
+.choir-feedback { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px; }
+.choir-feedback label { border: 1px solid var(--line); border-radius: 6px; padding: 10px 8px; cursor: pointer; }
+.choir-feedback label:has(:checked) { background: var(--soft); border-color: var(--accent); }
+.desk-versions .arrangement-version-actions { flex-wrap: wrap; }
+.desk-versions .arrangement-version-bar { max-height: min(70dvh,520px); overflow: auto; }
+.workflow-arrange .arrange-actions { position: sticky; bottom: -1px; background: var(--panel); padding-bottom: 6px; z-index: 1; }
+.workflow-arrange .workflow-details .arrange-fields { margin-top: 12px; }
+.workflow-arrange :is(select,input[type=number]), .adjust-choir :is(select,input[type=number]) {
+  min-width: 0; max-width: 100%; font-size: 14px; padding: 7px 8px; border: 1px solid var(--line-strong);
+  border-radius: 5px; background-color: var(--panel); color:var(--ink); min-height: 36px;
+}
+@media(max-width:680px) {
+  .choir-counts { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .choir-counts small { font-size: 11px; }
+  .workflow-arrange .arrange-fields { grid-template-columns: 1fr; }
+  .workflow-arrange .chant-bass { flex-wrap:wrap; min-width:0; }
+  .workflow-arrange .chant-bass select { width:100%; }
+  .workflow-arrange .arrange-actions { gap:6px; }
+  .workflow-arrange .arrange-actions button { font-size: 13px; padding-inline: 9px; }
+  .workflow-arrange .arrange-lead-controls .field-label { min-width:0; }
+  .workflow-arrange .arrange-divisi { min-width:0; }
+  .workflow-arrange .choir-song select { max-width:48%; }
+}

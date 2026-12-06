@@ -7,10 +7,25 @@ export function usePanelFocus(panel: Panel | undefined, setPanel: (panel: Panel 
     const shell = document.querySelector('.app-shell');
     const scrim = shell?.querySelector<HTMLElement>('.panel-scrim');
     const drawer = shell?.querySelector<HTMLElement>(panel === 'parts' ? '.parts-sidebar' : '.inspector');
-    if (!shell || !drawer || !scrim?.getClientRects().length) return;
+    if (!shell || !drawer || !scrim) return;
     const close = shell.querySelector<HTMLButtonElement>(panel === 'parts' ? '.mobile-close' : '.inspector-mobile-close');
-    const toggle = shell.querySelector<HTMLElement>(panel === 'parts' ? '.mobile-toggle' : '.inspector-toggle');
+    const toggle = shell.querySelector<HTMLElement>(`[aria-controls="${drawer.id}"]`);
     const trigger = document.activeElement;
+    if (!scrim.getClientRects().length) {
+      // Desktop is non-modal: keep keyboard access to the score and transport.
+      if (trigger === toggle) close?.focus({ preventScroll: true });
+      const escape = (event: KeyboardEvent) => {
+        if (event.key !== 'Escape' || event.defaultPrevented ||
+          shell.querySelector('dialog[open], [popover]:popover-open, .score-note-wheel')) return;
+        if (!drawer.contains(event.target as Node) && event.target !== toggle) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        setPanel(undefined);
+        toggle?.focus({ preventScroll: true });
+      };
+      document.addEventListener('keydown', escape, true);
+      return () => document.removeEventListener('keydown', escape, true);
+    }
     const oldRole = drawer.getAttribute('role');
     drawer.setAttribute('role', 'dialog');
     drawer.setAttribute('aria-modal', 'true');

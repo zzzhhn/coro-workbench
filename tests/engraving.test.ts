@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import abcjs, { type VoiceItemNote } from 'abcjs';
-import { expandedViewBox, prepareEngravingTune } from '../src/lib/engraving';
+import { expandedViewBox, prepareEngravingTune, systemStaffMap } from '../src/lib/engraving';
 import { createBlankProject } from '../src/lib/demo';
 import { toAbc } from '../src/lib/music';
 
@@ -105,5 +105,33 @@ describe('engraving clipping protection', () => {
     );
     expect(fitted.width).toBe(1062);
     expect(fitted.y).toBe(1200);
+  });
+});
+
+describe('optional per-system part visibility', () => {
+  it('keeps held notes, paired hands, chord ownership and a readable all-rest system', () => {
+    const project = createBlankProject();
+    project.measures = 8;
+    const piano = project.parts[0];
+    const note = { id: 'held', start: 7, duration: 3, midi: 48, staff: 2, velocity: 0.8 };
+    piano.notes = [note, { ...note, id: 'rh', start: 2, midi: 69, duration: 1, staff: 1 }];
+    project.parts.unshift({
+      ...piano, id: 'lead', name: 'Lead', shortName: 'L.', instrument: 'flute', program: 73,
+      notes: [{ ...note, id: 'entry', start: 16, midi: 76, staff: 1 }],
+    });
+    project.chords = [{ start: 0, duration: 4, symbol: 'C', pitches: [60, 64, 67] }];
+    const result = toAbc(project, undefined, { barsPerSystem: 2 });
+    const original = structuredClone(result.staffMap);
+    const normal = prepareEngravingTune(abcjs.parseOnly(result.abc)[0], result);
+    const compact = prepareEngravingTune(abcjs.parseOnly(result.abc)[0], result, true);
+    const rows = compact.lines.flatMap(line => line.staff ? [line.staff] : []);
+    expect(normal.lines.filter(line => line.staff).map(line => line.staff?.length)).toEqual([3, 3, 3, 3]);
+    expect(rows.map(row => row.length)).toEqual([2, 2, 1, 1]);
+    expect(systemStaffMap(compact, result, 1).map(row => row.partId)).toEqual(['piano', 'piano']);
+    expect(systemStaffMap(compact, result, 2)[0].partId).toBe('lead');
+    expect(systemStaffMap(compact, result, 0)[0].voiceIds).toContain(result.harmonyVoiceId);
+    expect(rows[0][0].voices?.at(-1)).toEqual(normal.lines.find(line => line.staff)?.staff?.[0].voices?.at(-1));
+    expect(result.staffMap).toEqual(original);
+    expect(systemStaffMap(normal, result, 0)).toEqual(original);
   });
 });

@@ -36,7 +36,7 @@ async function openPinned(page: Page, raw: string) {
   await expect(page.getByRole('heading', { name: pinned.title, level: 1 })).toBeVisible();
 }
 async function importFromLibrary(page: Page) {
-  await page.getByRole('button', { name: '工程库', exact: true }).click();
+  await page.getByRole('button', { name: 'Coro 合声，打开工程库', exact: true }).click();
   await page.getByRole('button', { name: '导入音乐', exact: true }).click();
   await page.getByLabel('选择音乐文件').setInputFiles({
     name: 'other-computer.coro', mimeType: 'application/zip', buffer: bundle(workspace(incoming)),
@@ -49,7 +49,7 @@ test('importing a matching project ID from audition preserves the last personal 
   await importFromLibrary(page);
   await expect(page.getByRole('heading', { name: incoming.title, level: 1 })).toBeVisible();
   await expect(page.locator('.save-status')).toHaveText('已保存');
-  await page.getByRole('button', { name: '工程库', exact: true }).click();
+  await page.getByRole('button', { name: 'Coro 合声，打开工程库', exact: true }).click();
   await page.getByRole('button', { name: '命名版本', exact: true }).click();
   const backup = page.getByRole('button', { name: /试听切换前的原工程.*个人工程最近修改/ });
   await expect(backup).toBeVisible();

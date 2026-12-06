@@ -20,6 +20,7 @@ import {
   DotsThree,
   FilePlus,
   Crosshair,
+  EyeSlash,
   FileArrowDown,
   FolderOpen,
   Headphones,
@@ -66,7 +67,10 @@ import {
   type Accidental,
   type DurationChange,
 } from './lib/noteInput';
-import { generateArrangementVersion } from './lib/arrangementVersions';
+import { generateArrangementVersion, generateRecommendedVersion } from './lib/arrangementVersions';
+import { comparisonWindow, rememberChoir } from './lib/arrangementAdvisor';
+import { reviseArrangement } from './lib/arrangementFeedback';
+import AdjustArrangementDialog from './components/AdjustArrangementDialog';
 import { mapArrangementBeat } from './lib/arrangementForm';
 import { createBlankProject, createDemoProject } from './lib/demo';
 import {
@@ -142,6 +146,7 @@ import PracticePanel from './components/PracticePanel';
 import SourceReference from './components/SourceReference';
 import TransportBar from './components/TransportBar';
 import { usePanelFocus } from './components/usePanelFocus';
+import { useScoreZoom } from './components/useScoreZoom';
 import { useWorkspaceMotion } from './components/useWorkspaceMotion';
 import SourceEvidence from './components/SourceEvidence';
 import ScoreTools from './components/ScoreTools';
@@ -165,6 +170,7 @@ type ActiveDocument = 'source' | 'arrangement';
 type Dialog =
   | 'import'
   | 'arrange'
+  | 'adjust-arrangement'
   | 'export'
   | 'help'
   | 'project'
@@ -216,16 +222,8 @@ export default function App({
   const [dialog, setDialog] = useState<Dialog>(() =>
     audition ? undefined : readPendingVocalRebuild(localStorage) ? 'vocal-rebuild' : resumePendingImport && localStorage.getItem(PENDING_ANALYSIS_KEY) ? 'import' : undefined,
   );
-  const [mobilePanel, setMobilePanel] = useState<'parts' | 'inspector' | undefined>();
-  usePanelFocus(mobilePanel, setMobilePanel);
-  const [wideDesk, setWideDesk] = useState(() => matchMedia('(min-width: 951px)').matches);
-  useEffect(() => {
-    const media = matchMedia('(min-width: 951px)');
-    const resize = () => setWideDesk(media.matches);
-    media.addEventListener('change', resize);
-    return () => media.removeEventListener('change', resize);
-  }, []);
-  const [panelPreference, setPanelPreference] = useState<{ parts?: boolean; inspector?: boolean }>({});
+  const [openPanel, setOpenPanel] = useState<'parts' | 'inspector' | undefined>();
+  usePanelFocus(openPanel, setOpenPanel);
   const [tab, setTab] = useState<'workbench' | 'practice'>('workbench');
   useWorkspaceMotion(tab, active, source.id);
   const [exportFromLibrary, setExportFromLibrary] = useState(false);
@@ -242,6 +240,8 @@ export default function App({
   const sourceOpen = dialog === 'audio-comparison';
   const [chordNavOpen, setChordNavOpen] = useState(false);
   const [arrangeFocusLocks, setArrangeFocusLocks] = useState(false);
+  const draftWorker = useRef<Worker | undefined>(undefined);
+  useEffect(()=>()=>draftWorker.current?.terminate(),[]);
   const [sourceRegionOpen, setSourceRegionOpen] = useState(false);
   const [range, setRange] = useState<RangeSelection>();
   /** First/last notes of a rhythm span in one lane (⌥-click), for tuplets and re-onset. */
@@ -259,7 +259,7 @@ export default function App({
   const paletteButton = useRef<HTMLButtonElement>(null);
   const [entryMode, setEntryMode] = useState<EntryMode>('closed');
   const [paperTool, setPaperTool] = useState<PaperTool>('select');
-  const [toolAnchor, setToolAnchor] = useState<Selection>();
+  const [toolAnchor, setToolAnchor] = useState<Selection & { fromWheel?: boolean }>();
   const entryToolsOpen = entryMode !== 'closed';
   const placing = entryMode === 'placing';
   const stepEntry = entryMode === 'step';
@@ -286,11 +286,10 @@ export default function App({
   const [loop, setLoop] = useState(false);
   const [loopStart, setLoopStart] = useState(1);
   const [loopEnd, setLoopEnd] = useState(Math.min(4, project.measures));
-  const [zoom, setZoom] = useState(100);
-  const { onClickCapture: onPaperClick, ...paperPointer } = usePaperPointer(tab === 'workbench' ? paperTool : 'select', (direction) =>
-    setZoom((value) => Math.max(75, Math.min(150, value + direction * 10))),
-  );
+  const { zoom, changeZoom } = useScoreZoom(scoreScroll);
+  const { onClickCapture: onPaperClick, ...paperPointer } = usePaperPointer(tab === 'workbench' ? paperTool : 'select', changeZoom);
   const [pageSize, setPageSize] = useState<4 | 8 | 'all'>(audition ? 'all' : defaultPageSize);
+  const [hideEmptyParts, setHideEmptyParts] = useState(false);
   const [followPlayback, setFollowPlayback] = useState(() => localStorage.getItem('coro.follow-playback') !== 'off');
   const [browsedBar, setBrowsedBar] = useState(1);
   const [scoreFocus, setScoreFocus] = useState<ScoreFocus>();
@@ -371,7 +370,7 @@ export default function App({
   const selectedNote = part.notes.find((note) => note.id === selection?.noteId);
   const selectedEntryNote = selectedNote ?? (selection?.writtenRest && { ...selection.writtenRest, midi: null });
   const canOpenNoteWheel = tab === 'workbench' && paperTool === 'select' && !entryToolsOpen && !activeSymbolTool &&
-    !dialog && !symbolDialog && !inspectedSymbol && chordEdit === undefined && !chordInline && !mobilePanel &&
+    !dialog && !symbolDialog && !inspectedSymbol && chordEdit === undefined && !chordInline &&
     !playingState.playing && !printing && !workspaceSwitching;
   const noteWheelVisible = Boolean(canOpenNoteWheel && selectedEntryNote && selection && noteWheel && !range && !span &&
     noteWheel.partId === selection.partId && noteWheel.noteId === selection.noteId);
@@ -382,8 +381,8 @@ export default function App({
     if (!noteWheelVisible || !selectedNote || selectedNote.midi === null) return;
     return {
       arpeggio: wheelChord(part, selectedNote).length > 0,
-      tie: Boolean(selectedNote.tieTo) || part.notes.some(note => canConnectTie(selectedNote, note)),
-      slur: Boolean(selectedNote.slurTo) || part.notes.some(note => note.midi !== null && note.start > selectedNote.start && sameNoteLane(selectedNote, note)),
+      tie: part.notes.some(note => canConnectTie(selectedNote, note) || canConnectTie(note, selectedNote)),
+      slur: part.notes.some(note => note.midi !== null && note.start !== selectedNote.start && sameNoteLane(selectedNote, note)),
     };
   }, [noteWheelVisible, part, selectedNote]);
   const barLength = beatsPerBar(project);
@@ -397,9 +396,8 @@ export default function App({
     const bar = Math.floor(chord.start / barLength) + 1;
     return !visibleMeasures || (bar >= visibleMeasures.start && bar <= visibleMeasures.end) ? [{ chord, index, bar }] : [];
   });
-  const denseScore = project.parts.length >= 8 || project.measures > 24;
-  const partsOpen = panelPreference.parts ?? (wideDesk && !denseScore);
-  const inspectorOpen = panelPreference.inspector ?? (Boolean(selectedNote) && !scoreFocus?.review && !placing && !stepEntry && paperTool === 'select');
+  const partsOpen = openPanel === 'parts';
+  const inspectorOpen = openPanel === 'inspector';
   const recording = project.originalAudio;
   const comparisonStems = useMemo(() => {
     const namesByUrl = new Map<string, string[]>();
@@ -723,7 +721,7 @@ export default function App({
     setLoopEnd(Math.min(4, next.measures));
     setStem(undefined);
     setPlaybackMode('score');
-    setMobilePanel(undefined);
+    setOpenPanel(undefined);
   };
   const saveAuditionCopy = async () => {
     const snapshot = workspaceRef.current;
@@ -860,12 +858,10 @@ export default function App({
     resetEditor(target);
     if (project.arrangement?.measureMap || target.arrangement?.measureMap) alignDeskPosition(target);
   };
-  const arrange = (options: ArrangementOptions) => {
-    try {
+  const acceptDraft = ({ project: next, identical }: ReturnType<typeof generateArrangementVersion>) => {
       stopPlayback();
-      const { project: next, identical } = generateArrangementVersion(source, options, arrangement, comparison);
       if (arrangement) {
-        if (!identical) setComparison(arrangement);
+        if (!identical && !comparison?.arrangement?.preferred) setComparison(arrangement);
         history.current.arrangement.past.push(arrangement);
         history.current.arrangement.future = [];
         setHistoryVersion(v => v + 1);
@@ -881,10 +877,28 @@ export default function App({
         }
       }
       setDialog(undefined);
-      notify(identical ? '这次生成的音符相同，已保留试听对照。' : '阿卡贝拉编配已生成。');
-    } catch (error) {
-      notify(cleanError(error), true);
-    }
+      notify(identical ? '这次生成的音符相同，已保留试听对照。' : '阿卡贝拉谱已生成。可在「试听与调整」里听重点段落。');
+  };
+  const arrange = async (options: ArrangementOptions, automatic = false) => {
+    const inputs = [source, options, arrangement, comparison] as const;
+    if (automatic && options.policy && typeof Worker !== 'undefined') {
+      const worker = new Worker(new URL('./lib/draft.worker.ts',import.meta.url),{type:'module'});
+      draftWorker.current = worker;
+      try {
+        const result = await new Promise<ReturnType<typeof generateArrangementVersion>>((resolve,reject)=>{
+          worker.onmessage = ({data})=>data.error ? reject(Error(data.error)) : resolve(data.result);
+          worker.onerror = () => reject(Error('编配模块载入失败，请刷新工作台后重试。'));
+          worker.postMessage(inputs);
+        });
+        if (draftWorker.current !== worker || workspaceRef.current.source !== source ||
+          workspaceRef.current.arrangement !== arrangement) throw Error('工程已变更，请重新生成。');
+        acceptDraft(result);
+      } finally {
+        worker.terminate();
+        if (draftWorker.current === worker) draftWorker.current = undefined;
+      }
+    } else acceptDraft((automatic ? generateRecommendedVersion : generateArrangementVersion)(...inputs));
+    if (options.ensemble && options.preset==='solo-satb') rememberChoir(options.ensemble);
   };
   const undo = () => {
     const stack = history.current[active];
@@ -951,10 +965,6 @@ export default function App({
       setNoteWheel({ ...next, beat });
       scoreScroll.current?.focus({ preventScroll: true });
     } else dismissNoteWheel();
-    if (note && !placing && !stepEntry) {
-      setPanelPreference(value => ({ ...value, inspector: true }));
-      if (window.innerWidth <= 1120 && !openWheel) setMobilePanel('inspector');
-    }
     if (note && !playingState.playing) {
       setBrowsedBar(measureOfBeat(project, beat ?? note.start));
       stopPlayback(beat ?? note.start);
@@ -1161,6 +1171,7 @@ export default function App({
         }
       }
       setToolAnchor(undefined);
+      if (toolAnchor.fromWheel) setPaperTool('select');
       setSelection(undefined);
     } catch (error) {
       notify(cleanError(error), true);
@@ -1285,7 +1296,7 @@ export default function App({
     setVisitedIssue(issue);
     setRange(undefined);
     setSpan(undefined);
-    setMobilePanel(undefined);
+    setOpenPanel(undefined);
     if (issue.measure === undefined) {
       setScoreFocus(undefined);
       stopPlayback();
@@ -1378,7 +1389,7 @@ export default function App({
     mode = playbackMode,
     sourceUrl: string | null = stem?.url ?? null,
     score = playbackProject,
-    rehearsal = { loop, loopStart: (loopStart - 1) * barLength, loopEnd: loopEnd * barLength },
+    rehearsal: {loop:boolean;loopStart:number;loopEnd:number;stopAt?:number} = { loop, loopStart: (loopStart - 1) * barLength, loopEnd: loopEnd * barLength },
   ) => {
     const player = engine.current;
     if (!player) return;
@@ -1476,7 +1487,7 @@ export default function App({
     }
     setTab(mode);
     if (followPlayback) revealBar(currentBar);
-    setMobilePanel(undefined);
+    setOpenPanel(mode === 'practice' && window.innerWidth > 950 ? 'parts' : undefined);
   };
   useEffect(() => {
     if (!paletteOpen) return;
@@ -1615,8 +1626,16 @@ export default function App({
   const openInspector = (mode: 'note' | 'check' = 'note') => {
     setTab('workbench');
     setInspectorTab(mode);
-    setPanelPreference((value) => ({ ...value, inspector: true }));
-    if (window.innerWidth <= 1120) setMobilePanel('inspector');
+    setOpenPanel('inspector');
+  };
+  const startWheelLink = (tool: 'slur' | 'tie') => {
+    if (!selection) return;
+    closeNoteEntry();
+    dismissNoteWheel();
+    setPaperTool(tool);
+    setToolAnchor({ ...selection, fromWheel: true });
+    scoreScroll.current?.focus({ preventScroll: true });
+    notify(tool === 'tie' ? '点前后相邻的同音，连接或取消延音线。' : '点同声部前面或后面的音符，连接或取消圆滑线。');
   };
   const setRehearsalRange = (start: number, end: number, enable = false) => {
     stopPlayback();
@@ -2059,7 +2078,7 @@ export default function App({
   return (
     <div
       data-workspace-mode={tab}
-      className={`app-shell ${tab === 'practice' ? 'practice-mode' : ''} ${mobilePanel ? `show-${mobilePanel}` : ''} ${partsOpen ? '' : 'parts-collapsed'} ${inspectorOpen ? '' : 'inspector-collapsed'}`}
+      className={`app-shell ${tab === 'practice' ? 'practice-mode' : ''} ${openPanel ? `show-${openPanel}` : ''} ${partsOpen ? '' : 'parts-collapsed'} ${inspectorOpen ? '' : 'inspector-collapsed'}`}
     >
       <a className="skip-link" href="#score-workspace">
         跳到乐谱
@@ -2130,6 +2149,18 @@ export default function App({
         </div>
       </header>
 
+      <button className="desk-corner parts-corner" aria-controls="parts-panel" aria-expanded={partsOpen}
+        aria-label={partsOpen ? '收起声部面板' : '显示声部面板'}
+        onClick={() => setOpenPanel(partsOpen ? undefined : 'parts')}>
+        <List size={18} />声部
+      </button>
+      {tab === 'workbench' && (
+        <button className="desk-corner inspector-corner" aria-controls="score-inspector" aria-expanded={inspectorOpen}
+          aria-label={inspectorOpen ? '收起编辑面板' : '显示编辑面板'}
+          onClick={() => setOpenPanel(inspectorOpen ? undefined : 'inspector')}>
+          <SlidersHorizontal size={18} />属性
+        </button>
+      )}
       <aside id="parts-panel" className="parts-sidebar" aria-label={tab === 'practice' ? '排练面板' : '编配面板'}>
         <div className="workspace-heading">
           <button onClick={() => setDialog('library')}>
@@ -2148,7 +2179,7 @@ export default function App({
           <button
             className="icon-button mobile-close"
             aria-label="关闭声部面板"
-            onClick={() => setMobilePanel(undefined)}
+            onClick={() => setOpenPanel(undefined)}
           >
             <X size={18} />
           </button>
@@ -2162,7 +2193,7 @@ export default function App({
             loopEnd={loopEnd}
             onFocus={(id) => {
               setPracticePartId(id);
-              setMobilePanel(undefined);
+              if (window.innerWidth <= 950) setOpenPanel(undefined);
             }}
             onSolo={(id) => {
               setPracticeListen(undefined);
@@ -2185,6 +2216,11 @@ export default function App({
               setSelectedPartId(id);
               setSelection(undefined);
               openInspector('note');
+            }}
+            onLevel={(id, volume) => {
+              const mix = playbackMixer.current.map(item => item.id === id ? { ...item, volume } : item);
+              playbackMixer.current = mix;
+              engine.current?.updateMixer(mix);
             }}
             onMix={(id, patch) => updateProject(changePart(project, id, patch), false, false)}
             onView={(id) => {
@@ -2215,26 +2251,6 @@ export default function App({
         )}
         <div className="desk-navigation">
           <div className="document-bar">
-            <button
-              className="mobile-toggle icon-button"
-              aria-label="显示声部面板"
-              aria-controls="parts-panel"
-              aria-expanded={mobilePanel === 'parts'}
-              title={tab === 'practice' ? '练习声部与片段' : '声部与混音'}
-              onClick={() => setMobilePanel('parts')}
-            >
-              <List size={20} />
-            </button>
-            <button
-              className="desk-parts-toggle panel-toggle"
-              aria-label={partsOpen ? '收起声部面板' : '显示声部面板'}
-              aria-controls="parts-panel"
-              aria-expanded={partsOpen}
-              onClick={() => setPanelPreference((value) => ({ ...value, parts: !partsOpen }))}
-            >
-              <List size={17} />
-              <span>声部</span>
-            </button>
             <div className="document-tabs" role="tablist" aria-label="乐谱版本">
               <button role="tab" aria-selected={active === 'source'} onClick={() => switchDocument('source')}>
                 <PianoKeys size={16} />
@@ -2265,18 +2281,18 @@ export default function App({
                       className="icon-button"
                       aria-label="缩小谱面"
                       disabled={zoom <= 75}
-                      onClick={() => setZoom((value) => value - 10)}
+                      onClick={() => changeZoom(-1)}
                     >
                       <Minus size={15} />
                     </button>
-                    <button className="zoom-value" onClick={() => setZoom(100)} title="恢复缩放">
+                    <button className="zoom-value" onClick={() => changeZoom(0)} title="恢复缩放">
                       {zoom}%
                     </button>
                     <button
                       className="icon-button"
                       aria-label="放大谱面"
                       disabled={zoom >= 150}
-                      onClick={() => setZoom((value) => value + 10)}
+                      onClick={() => changeZoom(1)}
                     >
                       <Plus size={15} />
                     </button>
@@ -2317,13 +2333,30 @@ export default function App({
                 </div>
               </div>}
               {tab === 'workbench' && active === 'arrangement' && <details className="desk-versions">
-                <summary aria-label="编配版本与试听">版本</summary>
+                <summary aria-label="编配版本与试听">试听与调整</summary>
                 {active === 'arrangement' && arrangement?.arrangement && (
                   <ArrangementVersionBar source={source} current={arrangement} previous={comparison}
+                    onKeep={()=>{
+                      setArrangement({...arrangement,arrangement:{...arrangement.arrangement!,preferred:true}});
+                      if (comparison?.arrangement?.preferred)
+                        setComparison({...comparison,arrangement:{...comparison.arrangement,preferred:false}});
+                      document.querySelector<HTMLDetailsElement>('.desk-versions')?.removeAttribute('open');
+                      notify(`已选用 V${arrangement.arrangement?.revision ?? 1}，下次调整保留此版作对照。${audition?'请导出副本保存。':''}`);
+                    }}
+                    onAdjust={()=>{ stopPlayback(); setDialog('adjust-arrangement'); }}
+                    onListen={()=>{
+                      const clip = comparisonWindow(arrangement,comparison);
+                      document.querySelector<HTMLDetailsElement>('.desk-versions')?.removeAttribute('open');
+                      setPlaybackMode('score');
+                      setStem(undefined);
+                      revealBar(clip.first);
+                      void beginPlayback((clip.first-1)*barLength,'score',null,playbackProject,
+                        {loop:false,loopStart:0,loopEnd:clip.last*barLength,stopAt:clip.last*barLength});
+                    }}
                     onEditLocks={() => openArrangement(true)}
                     onVariant={() => {
                       const options = arrangement.arrangement!.options;
-                      arrange({ ...options, variant: (options.variant ?? 0) + 1 });
+                      void arrange({ ...options, variant: (options.variant ?? 0) + 1 }).catch(e=>notify(cleanError(e),true));
                     }}
                     onSwitch={() => {
                       if (!comparison) return;
@@ -2353,29 +2386,6 @@ export default function App({
                 {tab === 'practice' ? <NotePencil size={16} /> : <Headphones size={16} />}
                 <span>{tab === 'practice' ? '返回编辑' : '排练'}</span>
               </button>
-              {tab === 'workbench' && (
-                <>
-                  <button
-                    className="panel-toggle desk-inspector-toggle"
-                    aria-label={inspectorOpen ? '收起编辑面板' : '显示编辑面板'}
-                    aria-expanded={inspectorOpen}
-                    onClick={() => setPanelPreference((value) => ({ ...value, inspector: !inspectorOpen }))}
-                  >
-                    <SlidersHorizontal size={17} />
-                    <span>属性</span>
-                  </button>
-                  <button
-                    className="icon-button inspector-toggle"
-                    aria-controls="score-inspector"
-                    aria-label="显示编辑面板"
-                    aria-expanded={mobilePanel === 'inspector'}
-                    title="音符属性与校对"
-                    onClick={() => openInspector('note')}
-                  >
-                    <SlidersHorizontal size={18} />
-                  </button>
-                </>
-              )}
             </div>
           </div>
           <div className="measure-rail" aria-label="小节导航">
@@ -2458,6 +2468,13 @@ export default function App({
                 </option>
               ))}
             </select>
+            {project.parts.length > 1 && (tab === 'practice' ? practicePartId : visiblePart) === 'all' && (
+              <button className="score-follow score-hide-rests" type="button" aria-label="隐藏休止声部"
+                aria-pressed={hideEmptyParts} title="仅隐藏本行全程休止的声部，不影响播放和导出"
+                onClick={() => setHideEmptyParts(value => !value)}>
+                <EyeSlash size={15} aria-hidden="true" /><span>隐藏休止声部</span>
+              </button>
+            )}
             <button className="score-follow" type="button" aria-label="跟随播放" aria-pressed={followPlayback}
               title={followPlayback ? '关闭自动滚谱，可以自由翻谱' : '开启自动滚谱，回到当前播放位置'}
               onClick={toggleFollowPlayback}>
@@ -2575,18 +2592,18 @@ export default function App({
                 className="icon-button"
                 aria-label="缩小谱面"
                 disabled={zoom <= 75}
-                onClick={() => setZoom((value) => value - 10)}
+                onClick={() => changeZoom(-1)}
               >
                 <Minus size={15} />
               </button>
-              <button className="zoom-value" title="恢复缩放" onClick={() => setZoom(100)}>
+              <button className="zoom-value" title="恢复缩放" onClick={() => changeZoom(0)}>
                 {zoom}%
               </button>
               <button
                 className="icon-button"
                 aria-label="放大谱面"
                 disabled={zoom >= 150}
-                onClick={() => setZoom((value) => value + 10)}
+                onClick={() => changeZoom(1)}
               >
                 <Plus size={15} />
               </button>
@@ -2710,6 +2727,7 @@ export default function App({
                 beat={playingState.beat}
                 playing={playingState.playing}
                 followPlayback={followPlayback}
+                hideEmptyParts={hideEmptyParts && !printing}
                 focus={scoreFocus}
                 zoom={zoom}
                 showConfidence={showConfidence}
@@ -2784,15 +2802,8 @@ export default function App({
                   try { updateProject(setWheelArpeggio(project, selection, direction)); }
                   catch (error) { notify(cleanError(error), true); }
                 }}
-                onTie={() => choosePaperTool('tie')}
-                onSlur={() => {
-                  if (selectedNote?.slurTo) updateProject(modifyNote(project, selection, { slurTo: undefined }));
-                  else {
-                    choosePaperTool('slur');
-                    setToolAnchor(selection);
-                    notify('已选好圆滑线起音，点击同一声部的末音。');
-                  }
-                }} />
+                onTie={() => startWheelLink('tie')}
+                onSlur={() => startWheelLink('slur')} />
             )}
             {sourceRegionOpen && hasSourcePages && tab === 'workbench' && (
               <SourceRegionPanel
@@ -2878,18 +2889,18 @@ export default function App({
               if (active !== 'source') stageFullScore(source);
               setActive('source');
               setTab('workbench');
-              setMobilePanel(undefined);
+              setOpenPanel(undefined);
               setDialog('pitch-review');
             }}
           />
         )}
       </main>
 
-      {mobilePanel && (
-        <button className="panel-scrim" tabIndex={-1} aria-label="关闭侧边面板" onClick={() => setMobilePanel(undefined)} />
+      {openPanel && (
+        <button className="panel-scrim" tabIndex={-1} aria-label="关闭侧边面板" onClick={() => setOpenPanel(undefined)} />
       )}
       {tab === 'workbench' && <Inspector
-        onDismiss={mobilePanel === 'inspector' ? () => setMobilePanel(undefined) : undefined}
+        onDismiss={openPanel === 'inspector' ? () => setOpenPanel(undefined) : undefined}
         project={project}
         part={part}
         tab={inspectorTab}
@@ -2989,6 +3000,9 @@ export default function App({
           }}
         />
       )}
+      {dialog==='adjust-arrangement' && arrangement && <AdjustArrangementDialog current={arrangement}
+        range={range ? {first:range.startBar,last:range.endBar}:undefined} onClose={()=>setDialog(undefined)}
+        onApply={change=>acceptDraft(reviseArrangement(arrangement,change,comparison))}/>}
       {dialog === 'arrange' && (
         <ArrangeDialog
           project={source}
@@ -2998,7 +3012,7 @@ export default function App({
           current={arrangement}
           onLocksChange={locks => setArrangement(current => current?.arrangement
             ? { ...current, arrangement: { ...current.arrangement, locks } } : current)}
-          onClose={() => setDialog(undefined)}
+          onClose={() => { draftWorker.current?.terminate(); draftWorker.current=undefined; setDialog(undefined); }}
           onArrange={arrange}
         />
       )}
