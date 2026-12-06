@@ -145,7 +145,14 @@ def _repair(xml, glyphs, staves, arcs, scale):
                         and other.note.findtext('staff', '1') == node.findtext('staff', '1')
                         and not any(g.x > head.x and g.x < ends[0].x and abs(g.y-head.y) < .18*s for g in heads)):
                     after = other.note
-        if (node.find("tie[@type='start']") is not None and after is None) or (after is not None and after.findtext('accidental')):
+        if node.find("tie[@type='start']") is not None and after is None:
+            continue
+        # On a verified arc with no printed sign at the destination, homr
+        # sometimes puts the double sign on the continuation instead. Accept
+        # only an exact match in BOTH spelling and pitch. A conflicting sign
+        # remains a reason to leave the entire pair untouched.
+        repeated = after is not None and after.find('accidental') is not None
+        if repeated and (after.findtext('accidental') != sign or after.findtext('pitch/alter') != str(value)):
             continue
         if after is not None and after.find("tie[@type='start']") is not None:
             continue  # a longer chain needs evidence for every continuation
@@ -159,9 +166,9 @@ def _repair(xml, glyphs, staves, arcs, scale):
             acc.text = sign
         tie_changed = False
         if after is not None:
-            tie_changed = (after.findtext('pitch/alter', '0') != str(value) or node.find("tie[@type='start']") is None
+            tie_changed = (repeated or after.findtext('pitch/alter', '0') != str(value) or node.find("tie[@type='start']") is None
                            or after.find("tie[@type='stop']") is None)
-            _alter(after, value, False)
+            _alter(after, value, repeated)
             _tie(node, 'start')
             _tie(after, 'stop')
             if node.findtext('voice', '1') != after.findtext('voice', '1') and node.get('id') and after.get('id'):

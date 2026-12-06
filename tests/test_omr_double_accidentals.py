@@ -21,6 +21,25 @@ CLEF = Glyph(0xe050, 2, 8, 60, 100)
 TIE = Arc(89, 151, 101, 6)
 
 
+@pytest.mark.parametrize('alter,sign,accept', [(-2, 'flat-flat', True), (-1, 'flat-flat', False), (-2, 'natural', False)])
+def test_sign_on_unmarked_continuation_requires_pitch_and_spelling(alter, sign, accept):
+    glyphs = [CLEF, Glyph(0xe264, 55, 68, 78, 103, 100), *HEADS]
+    root = ET.fromstring(raw(), parser=ET.XMLParser(target=ET.TreeBuilder(insert_comments=True)))
+    second = root.findall('.//note')[1]
+    ET.SubElement(second.find('pitch'), 'alter').text = str(alter)
+    ET.SubElement(second, 'accidental').text = sign
+    xml = ET.tostring(root, encoding='unicode')
+    fixed, marks = _repair(xml, glyphs, [STAFF], [TIE], (1, 1))
+    if not accept:
+        assert (fixed, marks) == (xml, [])
+        return
+    first, second = ET.fromstring(fixed).findall('.//note')
+    assert first.findtext('pitch/alter') == second.findtext('pitch/alter') == '-2'
+    assert first.findtext('accidental') == 'flat-flat' and second.find('accidental') is None
+    assert marks[0]['tieStop'] == 'omr-3-2'
+    assert _repair(fixed, glyphs, [STAFF], [TIE], (1, 1)) == (fixed, [])
+
+
 @pytest.mark.parametrize('char,alter,sign', [(0xe264, -2, 'flat-flat'), (0xe263, 2, 'double-sharp')])
 def test_double_sign_carries_on_ink_not_voice_number(char, alter, sign):
     glyphs = [CLEF, Glyph(char, 55, 68, 78, 103, 100), *HEADS]
