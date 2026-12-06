@@ -235,17 +235,55 @@ function applyRepeatRules(tune: TuneObject, result: AbcRenderResult): void {
   }
 }
 
-export function prepareEngravingTune(tune: TuneObject, result: AbcRenderResult): TuneObject {
+type StaffMap = NonNullable<AbcRenderResult['staffMap']>;
+const visibleStaves = new WeakMap<TuneObject, Map<number, StaffMap>>();
+
+// ABC voice indices restart on each line, including after a staff is removed.
+export function systemStaffMap(tune: TuneObject | null | undefined, result: AbcRenderResult, index: number): StaffMap {
+  return (tune && visibleStaves.get(tune)?.get(index)) ?? result.staffMap ?? [];
+}
+
+export function prepareEngravingTune(tune: TuneObject, result: AbcRenderResult, hideEmptyParts = false): TuneObject {
   applyRepeatRules(tune, result);
   if (!result.noteSegments) return tune;
+  const maps = new Map<number, StaffMap>();
+  visibleStaves.set(tune, maps);
+  let system = -1;
   for (const line of tune.lines) {
-    if (!line.staff || line.staff.length !== result.staffLayout?.length) continue;
-    type Staff = NonNullable<typeof line.staff>[number] & { brace?: 'start' | 'continue' | 'end'; bracket?: 'start' | 'continue' | 'end' };
+    if (!line.staff) continue;
+    system++;
+    if (line.staff.length !== result.staffLayout?.length) continue;
+    type Staff = NonNullable<typeof line.staff>[number] & { barNumber?: number; brace?: 'start' | 'continue' | 'end'; bracket?: 'start' | 'continue' | 'end' };
     const original = line.staff as Staff[];
-    const kept = original.map((staff, index) => ({ staff, layout: result.staffLayout![index] }))
-      .filter(({ staff, layout }) => !layout.auxiliary || (staff.voices ?? []).some(voice =>
-        voice.some(event => event.el_type === 'note' && 'pitches' in event && Boolean(event.pitches?.length))));
-    if (kept.length === original.length) continue;
+    const rows = original.map((staff, index) => ({
+      staff, index, layout: result.staffLayout![index],
+      sounding: staff.voices?.some(voice => voice.some(event =>
+        event.el_type === 'note' && 'pitches' in event && Boolean(event.pitches?.length))),
+    }));
+    // Tied continuations have heads too. Keep both hands of a sounding piano
+    // together, and retain a timing staff even through a full ensemble rest.
+    const active = new Set(rows.filter(row => row.sounding).map(row => row.layout.partId));
+    if (!active.size && rows.length) active.add(rows[0].layout.partId);
+    const kept = rows.filter(({ layout, sounding }) =>
+      (!layout.auxiliary || sounding) && (!hideEmptyParts || active.has(layout.partId)));
+    if (!kept.length || kept.length === original.length) continue;
+    const map = kept.map(row => result.staffMap?.[row.index]).filter(item => item !== undefined);
+    if (kept[0].index !== 0) {
+      const top = kept[0].staff;
+      if (original[0].barNumber !== undefined) top.barNumber = original[0].barNumber;
+      const bars = original[0].voices?.[0]?.filter(item => item.el_type === 'bar') ?? [];
+      top.voices?.[0]?.filter(item => item.el_type === 'bar').forEach((bar, i) => {
+        if (bars[i]?.barNumber !== undefined) bar.barNumber = bars[i].barNumber;
+      });
+      // Harmony is score-wide even when the original top part is resting.
+      const harmony = result.harmonyVoiceId;
+      const lane = harmony ? result.staffMap?.[0].voiceIds.indexOf(harmony) ?? -1 : -1;
+      if (harmony && map[0] && top.voices && original[0].voices?.[lane]) {
+        top.voices.push(original[0].voices[lane]);
+        map[0] = { ...map[0], voiceIds: [...map[0].voiceIds, harmony] };
+      }
+    }
+    maps.set(system, map);
     const bracketed = original.some(staff => staff.bracket);
     kept.forEach(({ staff, layout }, index) => {
       delete staff.brace;

@@ -2,6 +2,7 @@ import type { TuneObject } from 'abcjs';
 import type { AbcRenderResult, ScoreProject, StaffSymbol } from './types';
 import { playheadX, readScoreSystems, type ScoreSystem } from './scorePlayhead';
 import type { MeasureRange } from './scoreWindow';
+import { systemStaffMap } from './engraving';
 import { lookupSymbol } from './symbolTools';
 import { engraveGuitarTab } from './engraveGuitarTab';
 
@@ -149,14 +150,14 @@ export function engraveStaffSymbols(
       else tabNotes.set(svg, [note]);
     }
   }
-  for (const system of systems) {
+  for (const [index, system] of systems.entries()) {
     const svg = system.svg;
     svg.querySelector('.coro-staff-symbols')?.remove();
     const group = element(svg, 'g', { class: 'coro-staff-symbols', 'pointer-events': 'none' });
     const staffs = [...svg.querySelectorAll<SVGGElement>('.abcjs-staff')];
     const start = (system.firstBar - 1) * length,
       stop = system.lastBar * length;
-    result.staffMap?.forEach((map, i) => {
+    systemStaffMap(tune, result, index).forEach((map, i) => {
       const part = project.parts.find((p) => p.id === map.partId);
       const staff = staffs[i];
       if (!staff || !part?.symbols?.length) return;

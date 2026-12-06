@@ -124,12 +124,13 @@ test('supported scores retain extra workspace fields through autosave and reopen
 
   await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), key)).not.toBe(original);
   expect(await readCurrent()).toMatchObject(future);
+  await page.getByRole('button', { name: '显示声部面板', exact: true }).click();
   await page.getByRole('button', { name: '新建空白乐谱' }).click();
   await expect(page.getByRole('heading', { name: '未命名乐谱', level: 1 })).toBeVisible();
   await expect.poll(async () => (await readCurrent())?.source.title).toBe('未命名乐谱');
   expect(await readCurrent()).not.toHaveProperty('futureWorkspaceMetadata');
 
-  await page.getByRole('button', { name: '工程库', exact: true }).click();
+  await page.getByRole('button', { name: 'Coro 合声，打开工程库', exact: true }).click();
   await page.getByRole('dialog', { name: '工程库' }).getByRole('button', { name: /^原有本机工程/ }).click();
   await expect(page.getByRole('heading', { name: source.title, level: 1 })).toBeVisible();
   await expect.poll(readCurrent).toMatchObject(future);

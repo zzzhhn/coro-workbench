@@ -151,7 +151,7 @@ test('verified portable audition opens the requested document, edits a copy, and
   await expect(page.getByRole('heading', { name: personal.title, level: 1 })).toBeVisible();
   expect(new URL(page.url()).searchParams.has('audition')).toBe(false);
   await expect(page).toHaveTitle(`${personal.title} | Coro`);
-  await page.getByRole('button', { name: '工程库', exact: true }).click();
+  await page.getByRole('button', { name: 'Coro 合声，打开工程库', exact: true }).click();
   await page.getByRole('button', { name: '命名版本', exact: true }).click();
   await expect(page.getByRole('button', { name: /^试听副本/ })).toBeVisible();
   await page.goto(url(filename, hash, 'source'));

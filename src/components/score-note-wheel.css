@@ -94,15 +94,15 @@
 }
 
 .score-note-wheel .note-wheel-center {
-  left: 50%;
-  top: 50%;
+  /* Leave transform to the shared button press animation. */
+  inset: 0;
+  margin: auto;
   width: 46%;
   height: 46%;
   gap: 4px;
   background: var(--panel);
   color: var(--accent);
   border-radius: 50%;
-  transform: translate(-50%, -50%);
 }
 
 @media (pointer: coarse) {

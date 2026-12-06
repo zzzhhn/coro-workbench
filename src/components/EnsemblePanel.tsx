@@ -1,5 +1,5 @@
 import { Eye, Plus } from '@phosphor-icons/react';
-import { useMemo } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { ScorePart, ScoreProject } from '../lib/types';
 import { beatsPerBar } from '../lib/music';
@@ -11,9 +11,42 @@ interface Props {
   visiblePartId: string;
   sourceMode: boolean;
   onSelect: (partId: string) => void;
+  onLevel: (partId: string, volume: number) => void;
   onMix: (partId: string, patch: Partial<ScorePart>) => void;
   onView: (partId: string) => void;
   onAdd: () => void;
+}
+
+// Send every input to Web Audio. Avoid rebuilding the whole score and its
+// review index for every pixel while dragging a channel fader.
+function ChannelFader({ part, onLevel, onMix }: Pick<Props, 'onLevel' | 'onMix'> & { part: ScorePart }) {
+  const dragging = useRef(false);
+  const [draft, setDraft] = useState<number>();
+  const finish = (input: HTMLInputElement) => {
+    if (!dragging.current) return;
+    dragging.current = false;
+    setDraft(undefined);
+    if (input.valueAsNumber !== part.volume) onMix(part.id, { volume: input.valueAsNumber });
+  };
+  return <input type="range" min={0} max={1} step={0.01}
+    value={draft ?? part.volume} aria-label={`${part.name} 音量`}
+    aria-valuetext={`${Math.round((draft ?? part.volume) * 100)}%`}
+    onPointerDown={event => {
+      if (event.button !== 0) return;
+      dragging.current = true;
+      event.currentTarget.setPointerCapture(event.pointerId);
+    }}
+    onChange={event => {
+      const volume = event.currentTarget.valueAsNumber;
+      onLevel(part.id, volume);
+      if (dragging.current) setDraft(volume);
+      else onMix(part.id, { volume });
+    }}
+    onLostPointerCapture={event => finish(event.currentTarget)}
+    onPointerUp={event => finish(event.currentTarget)}
+    onPointerCancel={event => finish(event.currentTarget)}
+    onBlur={event => finish(event.currentTarget)}
+  />;
 }
 
 export default function EnsemblePanel({
@@ -23,6 +56,7 @@ export default function EnsemblePanel({
   sourceMode,
   onSelect,
   onMix,
+  onLevel,
   onView,
   onAdd,
 }: Props) {
@@ -95,15 +129,7 @@ export default function EnsemblePanel({
               >
                 S
               </button>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.01}
-                value={part.volume}
-                aria-label={`${part.name} 音量`}
-                onChange={(event) => onMix(part.id, { volume: Number(event.target.value) })}
-              />
+              <ChannelFader part={part} onLevel={onLevel} onMix={onMix} />
               <button
                 className={`channel-isolate ${visiblePartId === part.id ? 'view-on' : ''}`}
                 aria-label={`单独阅览 ${part.name}`}

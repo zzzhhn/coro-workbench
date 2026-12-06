@@ -1,11 +1,15 @@
 import { arrangementMethods, type ArrangementEngine } from '../lib/arrangementEngines';
+import { writtenChoirAnswer, writtenChoirOptions } from '../lib/writtenChoir';
 import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Check, LockSimple, MusicNotes, Play, Sparkle, Stop, X } from '@phosphor-icons/react';
+import { ArrowRight, LockSimple, MusicNotes, Play, Sparkle, Stop, X } from '@phosphor-icons/react';
 import Modal from './Modal';
-import type { ArrangementOptions, MeasureLock, ScorePart, ScoreProject } from '../lib/types';
+import type { ArrangementOptions, EnsembleProfile, MeasureLock, ScorePart, ScoreProject } from '../lib/types';
+import { analyzeSong, choirFor, explainDraft, recommendDraft, upperMelody } from '../lib/arrangementAdvisor';
+import { sourceMeasureNumbers, proposeInterludeCuts } from '../lib/arrangementForm';
+import { ChoirSetup, ChoirRanges } from './ChoirSetup';
 import {
   arrangementLeadChoices, changeArrangementLead, changeArrangementMethod, initialArrangementOptions,
-  isSourceChant, preferredArrangementLead, recommendArrangementMethod,
+  isSourceChant, preferredArrangementLead,
 } from '../lib/arrangementDefaults';
 import { chantSourceOptions, defaultChantSelection } from '../lib/arrangeSourceChant';
 import { vpSources } from '../lib/arrangeVocalPercussion';
@@ -95,29 +99,52 @@ export default function ArrangeDialog({
   focusLocks?: boolean;
   initialLockRange?: MeasureLock;
   onClose: () => void;
-  onArrange: (options: ArrangementOptions) => void;
+  onArrange: (options: ArrangementOptions, automatic?: boolean) => void | Promise<void>;
   onLocksChange?: (locks: MeasureLock[]) => void;
 }) {
   const [locks, setLocks] = useState<MeasureLock[]>(current?.arrangement?.locks ?? []);
   const previous = initialOptions ?? current?.arrangement?.options ?? project.arrangement?.options;
   const leadChoices = useMemo(() => arrangementLeadChoices(project), [project]);
   const recommended = useMemo(() => preferredArrangementLead(project), [project]);
-  const [options, setOptions] = useState(() => initialArrangementOptions(project, recommended, previous, locks.length > 0));
-  const [followRecommendation, setFollowRecommendation] = useState(previous?.preset !== 'solo-satb');
+  const likelyLeads = useMemo(() => {
+    const ranked: ScorePart[] = [];
+    while (ranked.length < Math.min(3,leadChoices.length)) {
+      const next = preferredArrangementLead({ ...project,parts:leadChoices.filter(p=>!ranked.includes(p)) });
+      if (!next) break;
+      ranked.push(next);
+    }
+    return ranked;
+  },[leadChoices,project]);
+  const [profile,setProfile] = useState(() => choirFor(previous));
+  const written = useMemo(() => writtenChoirOptions(project), [project]);
+  const answer = useMemo(() => written && writtenChoirAnswer(project), [project, written]);
+  const [options, setOptions] = useState<ArrangementOptions>(() => {
+    if (!previous && written) return written;
+    if (!previous && recommended) return recommendDraft(project,recommended,profile);
+    const restored = initialArrangementOptions(project, recommended, previous, locks.length > 0);
+    if (!previous) return restored;
+    // A missing legacy switch was off when this version was made.
+    return { ...previous, leadPartId: restored.leadPartId };
+  });
+  const [keepFull, setKeepFull] = useState(false);
+  const [followRecommendation, setFollowRecommendation] = useState(!previous);
+  const [confirmed, setConfirmed] = useState(false);
+  const [busy,setBusy] = useState(false);
+  const [generationError,setGenerationError] = useState('');
   const measureCount = current?.measures ?? project.measures;
   const [firstBar, setFirstBar] = useState(String(initialLockRange?.first ?? 1));
   const [lastBar, setLastBar] = useState(String(initialLockRange?.last ?? Math.min(4, measureCount)));
   const [lockError, setLockError] = useState('');
-  const [previewing, setPreviewing] = useState(false);
+  const [previewing, setPreviewing] = useState<'solo'|'band'>();
   const [previewError, setPreviewError] = useState('');
   const previewEngine = useRef<PlaybackEngine | undefined>(undefined);
   const stopPreview = useRef<(() => void) | undefined>(undefined);
   const firstLockInput = useRef<HTMLInputElement>(null);
-  const presetGroupId = useId();
   const methodHelpId = useId();
   const lockHelpId = useId();
   const lockErrorId = useId();
   const locked = locks.length > 0;
+  const keeping = options.engine === 'written-choir';
   const soloChoir = options.preset === 'solo-satb';
   const drums = vpSources(project);
   useLayoutEffect(() => {
@@ -178,16 +205,60 @@ export default function ArrangeDialog({
   const lead = options.leadPartId
     ? leadChoices.find((part) => part.id === options.leadPartId)
     : recommended;
-  const recommendation = useMemo(() => recommendArrangementMethod(project, lead), [project, lead]);
+  const analysis = useMemo(() => lead && analyzeSong(project,lead), [project,lead]);
+  const recommendation = useMemo(() => lead && recommendDraft(project,lead,profile,analysis), [project,lead,profile,analysis]);
+  const confirmMaterial = !keeping && !!analysis?.uncertain && (!previous || previous.leadPartId !== lead?.id);
+  const sourceMap = current && sourceMeasureNumbers(current);
+  const lockedTail = locks.some(l => (sourceMap?.[l.last-1] ?? l.last) > (analysis?.tailEnd ?? project.measures));
+  const lockedIntro = locks.some(l => (sourceMap?.[l.first-1] ?? l.first) <= (analysis?.intro ?? 0));
+  const internal = useMemo(() => {
+    if (!lead || !isSourceChant(options.engine)) return [];
+    const bar = beatsPerBar(project);
+    const retainedBars = Math.max(3, Math.min(5, Math.round(14*project.tempo/(bar*60))));
+    return proposeInterludeCuts(project,{leadPartId:lead.id,retainedBars,minimumSilentBars:Math.max(6,retainedBars+2)})
+      .filter(p => (p.end-p.start)*60/project.tempo>=15)
+      .map(p => `第 ${1+p.start/bar} 至 ${p.end/bar} 小节间奏`);
+  },[project,lead,options.engine]);
+  const useSuggested = (next: ArrangementOptions) => {
+    setFollowRecommendation(true);
+    setOptions({ ...next, grooveEndBar: lockedTail || keepFull ? undefined : next.grooveEndBar,
+      trimIntroBars:lockedIntro || keepFull ? undefined : next.trimIntroBars,
+      sourceInterludes:keepFull && isSourceChant(next.engine) ? 'preserve' : next.sourceInterludes,
+      ...(locked ? { divisi:options.divisi, vpSourceId:options.vpSourceId, percussion:options.percussion,
+        transpose:options.transpose, vocalSplit:options.vocalSplit, upperMelody:options.upperMelody,
+        sopranoRelay:options.sopranoRelay } : {}) });
+  };
+  const changeProfile = (value: EnsembleProfile) => {
+    setProfile(value);
+    if (lead && followRecommendation) useSuggested(recommendDraft(project,lead,value,analysis));
+    else {
+      const divisi = options.divisi?.filter(v=>value[v]>1);
+      const vpSourceId = value.VP ? options.vpSourceId ?? drums[0]?.id : undefined;
+      setOptions({ ...options, ensemble:value, divisi, vpSourceId, percussion:!!vpSourceId,
+        vocalSplit:divisi?.includes('S') ? options.vocalSplit : undefined,
+        sopranoRelay:divisi?.includes('S') ? options.sopranoRelay : undefined });
+    }
+  };
   const previewAvailable = lead?.notes.some((note) => note.midi !== null && note.velocity > 0) ?? false;
-  const togglePreview = async () => {
+  const togglePreview = async (withBand = false) => {
+    const mode = withBand ? 'band' : 'solo';
     if (stopPreview.current) {
       stopPreview.current();
-      return;
+      if (previewing === mode) return;
     }
     if (!lead) return;
-    const excerpt = leadPreviewExcerpt(project, lead);
+    const top = options.upperMelody || options.vocalSplit ? { ...lead, notes:upperMelody(lead) } : lead;
+    const excerpt = leadPreviewExcerpt(project, top);
     if (!excerpt) return;
+    if (withBand) {
+      const start = vocalPhrases(top.notes,project.tempo)[0].start;
+      const stop = start + Math.min(10*project.tempo/60,project.measures*beatsPerBar(project)-start);
+      excerpt.stopBeat = stop-start;
+      excerpt.project.measures = Math.ceil(excerpt.stopBeat/beatsPerBar(project));
+      excerpt.project.parts = project.parts.map(p => ({ ...p, muted:false, solo:false, pedals:undefined, pedalSustain:undefined,
+        notes:notesWithActiveDynamics(p).filter(n=>n.start<stop && n.start+n.duration>start)
+          .map(n=>({...n,start:Math.max(0,n.start-start),duration:Math.min(stop,n.start+n.duration)-Math.max(start,n.start)})) }));
+    }
     const engine = previewEngine.current ??= new PlaybackEngine();
     let started = false;
     const finish = () => {
@@ -195,15 +266,15 @@ export default function ArrangeDialog({
       unsubscribe();
       engine.onOutputProblem = undefined;
       engine.pause();
-      setPreviewing(false);
+      setPreviewing(undefined);
     };
     const unsubscribe = engine.subscribe(({ playing, beat }) => {
       if (playing) started = true;
-      if (stopPreview.current === finish && started && beat >= excerpt.stopBeat) finish();
+      if (stopPreview.current === finish && started && (!playing || beat >= excerpt.stopBeat)) finish();
     });
     stopPreview.current = finish;
     setPreviewError('');
-    setPreviewing(true);
+    setPreviewing(mode);
     const fail = (message: string) => {
       if (stopPreview.current !== finish) return;
       finish();
@@ -228,16 +299,26 @@ export default function ArrangeDialog({
     : chantOptions.filter((option) => selectedSources.includes(option.id)).at(-1)?.id;
   const engine = options.engine ?? 'v2';
   const sourceChant = soloChoir && isSourceChant(engine);
+  const tail = engine==='groove' && !lockedTail ? options.grooveEndBar ?? analysis?.tailEnd : undefined;
+  const intro = !lockedIntro ? options.trimIntroBars ?? analysis?.intro : undefined;
+  const cuts = [intro && `省略重复前奏第 1 至 ${intro} 小节`,
+    ...internal.map(span=>'精简'+span), tail && `唱至第 ${tail} 小节`].filter(Boolean);
+  const compact = !!(options.grooveEndBar || options.trimIntroBars || (internal.length && options.sourceInterludes==='compact'));
+  const chooseLength = (shorten:boolean) => {
+    setKeepFull(!shorten);
+    setOptions({ ...options, grooveEndBar:shorten ? tail : undefined, trimIntroBars:shorten ? intro : undefined,
+      sourceInterludes:sourceChant ? (shorten ? 'compact':'preserve') : undefined });
+  };
   const grooveParts = leadChoices.filter((part) => part.id !== lead?.id);
   const grooveBass = grooveParts.find(part => part.id === options.bassPartId)
     ?? grooveParts.find(part => part.role === 'bass');
   const chantBlocked = sourceChant && !bass;
   const sourceName = (id: string) => chantOptions.find(option => option.id === id)?.label;
   const methodDescription: Record<ArrangementEngine, string> = {
+    'written-choir': '沿用现有合唱谱，保留主唱、分部和每条声线。',
     v2: project.chords.some(chord => chord.pitches.length)
       ? '保留主旋律，沿用谱上的和弦标记来配合唱。'
       : '保留主旋律，根据旋律和调性为合唱配和声。',
-    'written-choir': '沿用现有合唱谱，保留主唱、分部和每条声线。',
     'source-chant': '把原谱和声写成四声部的长音吟唱。',
     'open-chant': '沿用原谱和声，舒展上声部，间奏交替接句。',
     lyrical: '合唱在主唱的换气处接句，随段落渐次展开。',
@@ -246,12 +327,13 @@ export default function ArrangeDialog({
   };
   const updateMethod = (nextEngine: ArrangementEngine) => {
     setFollowRecommendation(false);
+    if (nextEngine === 'written-choir' && written) return setOptions(written);
     const selection = isSourceChant(nextEngine)
       ? {
         ...(sourceChant && selectedSources.length
           ? { accompanimentIds: selectedSources, bassPartId: bass }
           : defaultChantSelection(project, lead?.id)),
-        sourceInterludes: sourceChant ? options.sourceInterludes : 'compact' as const,
+        sourceInterludes: sourceChant ? options.sourceInterludes : keepFull ? 'preserve' as const : 'compact' as const,
       }
       : nextEngine === 'groove' ? { bassPartId: grooveBass?.id } : {};
     setOptions(changeArrangementMethod(options, { ...selection, engine: nextEngine }));
@@ -264,25 +346,38 @@ export default function ArrangeDialog({
     stopPreview.current?.();
     setPreviewError('');
     const nextLead = leadChoices.find(part => part.id === leadPartId);
-    if (nextLead) setOptions(changeArrangementLead(project, options, nextLead, followRecommendation));
+    setConfirmed(false);
+    if (nextLead && followRecommendation && soloChoir) useSuggested(recommendDraft(project,nextLead,profile));
+    else if (nextLead) setOptions(changeArrangementLead(project, options, nextLead, false));
   };
   const updatePreset = (preset: ArrangementOptions['preset']) => {
+    if (preset==='solo-satb' && lead) { useSuggested(recommendDraft(project,lead,profile)); return; }
     const next = {
       ...options, preset, formPlan: undefined, divisi: undefined, vpSourceId: undefined,
+      policy:undefined,ensemble:undefined,upperMelody:undefined,trimIntroBars:undefined,
       balladPhrasing: undefined, percussion: preset !== 'solo-satb' && !soloChoir && options.percussion,
       harmonyTexture: undefined, bassContinuity: undefined, sopranoEnsemble: undefined, grooveHarmony: undefined,
-      harmonyColours: undefined,
+      harmonyColours: undefined, bassDevelopment: undefined, vocalSplit: undefined,
+      sopranoRelay: undefined, grooveEndBar: undefined,
     };
-    setOptions(preset === 'solo-satb' && lead
-      ? changeArrangementLead(project, next, lead, followRecommendation)
-      : next);
+    setFollowRecommendation(false);
+    setOptions(next);
   };
-  const generate = (variant = false) => {
-    if (!lead || chantBlocked) return;
+  const blocked = busy || (keeping ? !written || (!!options.variant && !answer) :
+    !lead || chantBlocked || (confirmMaterial && !confirmed));
+  const generate = async (variant = false) => {
+    if (blocked) return;
     stopPreview.current?.();
     const next = !soloChoir ? changeArrangementMethod(options, {})
       : sourceChant ? { ...options, accompanimentIds: selectedSources, bassPartId: bass } : options;
-    onArrange(variant ? { ...next, variant: (options.variant ?? 0) + 1 } : next);
+    setBusy(true);
+    setGenerationError('');
+    try {
+      const resolved = !keeping && soloChoir && (next.policy || next.ensemble || !previous) ? { ...next, ensemble:profile,
+        upperMelody: analysis?.layered && !next.vocalSplit ? true : undefined } : next;
+      await onArrange(variant ? { ...resolved, variant:(options.variant ?? 0)+1 } : resolved, !keeping && followRecommendation && !variant);
+    } catch (error) { setGenerationError(error instanceof Error ? error.message : '未能生成，请检查设置。'); }
+    finally { setBusy(false); }
   };
   const close = () => {
     stopPreview.current?.();
@@ -290,27 +385,44 @@ export default function ArrangeDialog({
   };
   return (
     <Modal title="阿卡贝拉编配" onClose={close} wide>
-      <div className="workflow workflow-arrange">
-        <fieldset className="arrange-presets">
-          <legend>合唱编制</legend>
-          <div className="preset-grid">
-            {presets.map((preset) => (
-              <label key={preset.id} className={`preset ${preset.id === options.preset ? 'selected' : ''}`}>
-                <input
-                  type="radio"
-                  name={presetGroupId}
-                  checked={preset.id === options.preset}
-                  aria-describedby={locked ? lockHelpId : undefined}
-                  disabled={locked && preset.id !== options.preset}
-                  onChange={() => updatePreset(preset.id)}
-                />
-                <strong>{preset.label}</strong>
-                <small>{preset.sub}</small>
-                {preset.id === options.preset && <Check className="preset-check" size={18} weight="bold" aria-hidden="true" />}
-              </label>
-            ))}
+      <div className="workflow workflow-arrange" aria-busy={busy} inert={busy}>
+        {keeping ? <section className="choir-advice">
+          <div>
+            <strong>沿用原编配 · {project.parts.length} 行分谱</strong>
+            {recommendation && !locked && <button className="text-button" onClick={()=>useSuggested(recommendation)}>重新写伴唱</button>}
           </div>
-        </fieldset>
+          <p>{project.parts.map(part => part.shortName || part.name).join(' · ')}</p>
+          {!written && <p role="alert">原谱声部已变化，请核对各声部的音乐角色。</p>}
+          {written && (answer || !!options.variant) && <label className="choir-form">
+            <input type="checkbox" checked={!!options.variant}
+              onChange={e=>setOptions({...written,variant:e.target.checked ? 1 : undefined})}/>
+            错开重复句的换音
+          </label>}
+          <p>{options.variant ? answer?.reason ?? '接唱句已变化，请取消勾选以保留原谱。' : '保留原谱的音高、节奏和分部。'}</p>
+        </section> : <>
+        <div className="choir-song">
+          <div><strong>{project.title}</strong><small>{project.measures} 小节 · {project.timeSignature.join('/')} · {Math.round(project.tempo)} BPM</small></div>
+          <select aria-label="合唱编制" disabled={locked} value={options.preset}
+            onChange={e=>updatePreset(e.target.value as ArrangementOptions['preset'])}>
+            {presets.map(p=><option key={p.id} value={p.id}>{p.label}</option>)}
+          </select>
+        </div>
+        {soloChoir && <ChoirSetup profile={profile} onChange={changeProfile} disabled={locked}/>}
+        {soloChoir && analysis && recommendation && <section className="choir-advice" aria-live="polite">
+          <div><strong>{followRecommendation ? '推荐' : previous ? '当前设置' : '自选'} · {arrangementMethods[engine]}</strong>
+            {!followRecommendation && <button className="text-button" onClick={()=>useSuggested(recommendation)}>采用推荐方式</button>}</div>
+          <p>{explainDraft(options,analysis)}</p>
+          {!!profile.VP && !drums.length && <p>没有可用鼓轨，本次不另写 VP。</p>}
+          {analysis.layered && !options.vocalSplit && <p>{options.upperMelody ? '主唱取高声线，原谱保留其他叠唱。' : '主旋律含叠唱，请先试听。'}</p>}
+          {(['S','A','T','B'] as const).some(v=>profile[v]>1) &&
+            <p>{options.divisi?.length ? `${options.divisi.join('、')} 适合时分成两线，其余团员齐唱。` : '同声部团员齐唱。'}</p>}
+          {cuts.length > 0 && <div role="radiogroup" aria-label="编配长度">
+            <label className="choir-form"><input type="radio" name="length" checked={compact}
+              onChange={()=>chooseLength(true)}/>{cuts.join('，')}</label>
+            <label className="choir-form"><input type="radio" name="length" checked={!compact}
+              onChange={()=>chooseLength(false)}/>保留全曲（{project.measures} 小节）</label>
+          </div>}
+        </section>}
         {leadChoices.length > 0 ? (
           <div className="arrange-lead-controls">
             <label className="field-label">
@@ -322,16 +434,19 @@ export default function ArrangeDialog({
                 onChange={(event) => updateLead(event.target.value)}
               >
                 {!lead && <option value="" disabled>请选择主旋律</option>}
-                {leadChoices.map((part) => (
+                {likelyLeads.map((part) => (
                   <option key={part.id} value={part.id}>
                     {part.name}{part.id === recommended?.id ? '（推荐）' : ''}
                   </option>
                 ))}
+                {leadChoices.length > likelyLeads.length && <optgroup label="其他声部">
+                  {leadChoices.filter(p=>!likelyLeads.includes(p)).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
+                </optgroup>}
               </select>
             </label>
             <button type="button" className="secondary-button" disabled={!previewAvailable} onClick={() => void togglePreview()}>
-              {previewing ? <Stop size={17} aria-hidden="true" /> : <Play size={17} aria-hidden="true" />}
-              {previewing ? '停止试听' : '试听主旋律'}
+              {previewing==='solo' ? <Stop size={17} aria-hidden="true" /> : <Play size={17} aria-hidden="true" />}
+              {previewing==='solo' ? '停止试听' : '试听主旋律'}
             </button>
           </div>
         ) : (
@@ -340,6 +455,13 @@ export default function ArrangeDialog({
           </p>
         )}
         {previewError && <p className="workflow-status arrange-preview-error" role="alert">{previewError}</p>}
+        {confirmMaterial && <div className="choir-confirm">
+          <button className="secondary-button" onClick={()=>void togglePreview(true)}>{previewing==='band'?'停止试听':'试听原谱合奏'}</button>
+          <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>
+            我已核对主旋律、节拍和和声依据</label>
+        </div>}
+        <details className="workflow-details">
+          <summary>{sourceChant ? '伴奏与编配设置' : '编配设置'}</summary>
         {soloChoir && lead && (
           <div className="arrange-method">
             <label className="field-label">
@@ -349,9 +471,9 @@ export default function ArrangeDialog({
                 aria-describedby={methodHelpId}
                 onChange={event => updateMethod(event.target.value as ArrangementEngine)}
               >
-                {Object.entries(arrangementMethods).filter(([id]) => id !== 'written-choir').map(([id, label]) => (
+                {Object.entries(arrangementMethods).filter(([id]) => id !== 'written-choir' || (written && !locked)).map(([id, label]) => (
                   <option key={id} value={id} disabled={!chantOptions.length && isSourceChant(id as ArrangementEngine)}>
-                    {label}{id === (recommendation.engine ?? 'v2') ? '（推荐）' : ''}
+                    {label}{id === (recommendation?.engine ?? 'v2') ? '（推荐）' : ''}
                   </option>
                 ))}
               </select>
@@ -364,26 +486,17 @@ export default function ArrangeDialog({
               {sourceChant && bass && options.sourceInterludes === 'compact' && (
                 <p className="workflow-status">能保留主唱再入提示的长间奏会缩成可唱过渡。</p>
               )}
-              <div aria-live="polite">
-                {!followRecommendation && engine !== (recommendation.engine ?? 'v2') && (
-                  <button className="text-button" type="button" onClick={() => {
-                    setFollowRecommendation(true);
-                    setOptions(changeArrangementMethod(options, recommendation));
-                  }}>采用推荐方式</button>
-                )}
-              </div>
             </div>
           </div>
         )}
-        <details className="workflow-details">
-          <summary>{sourceChant ? '伴奏与编配设置' : '编配设置'}</summary>
+          {soloChoir && <ChoirRanges profile={profile} disabled={locked} onChange={changeProfile}/>}
           <div className="arrange-fields">
             {(!soloChoir || engine === 'groove') && <label>
               编配风格
               <select
                 value={options.style}
                 onChange={(event) =>
-                  setOptions({ ...options, style: event.target.value as ArrangementOptions['style'] })
+                  customizeMethod({ style: event.target.value as ArrangementOptions['style'] })
                 }
               >
                 <option value="pop">流行 · 律动衬底</option>
@@ -396,8 +509,7 @@ export default function ArrangeDialog({
               <select
                 value={options.difficulty}
                 onChange={(event) =>
-                  setOptions({
-                    ...options,
+                  customizeMethod({
                     difficulty: event.target.value as ArrangementOptions['difficulty'],
                   })
                 }
@@ -413,7 +525,7 @@ export default function ArrangeDialog({
                 value={options.transpose}
                 disabled={locked}
                 aria-describedby={locked ? lockHelpId : undefined}
-                onChange={(event) => setOptions({ ...options, transpose: Number(event.target.value) })}
+                onChange={(event) => customizeMethod({ transpose: Number(event.target.value) })}
               >
                 {Array.from({ length: 25 }, (_, i) => i - 12)
                   .concat(Math.abs(options.transpose) > 12 ? [options.transpose] : [])
@@ -428,7 +540,17 @@ export default function ArrangeDialog({
           </div>
           {soloChoir && (sourceChant || engine !== 'v2' || options.formPlan) && (
             <div className="arrange-method-settings">
-              {(options.engine === 'jazz-ballad' || options.engine === 'lyrical') && (
+              {options.engine === 'jazz-ballad' && (analysis?.compingPart || options.balladPhrasing==='comping') ? (
+                <label className="field-label">
+                  伴唱节奏
+                  <select value={options.balladPhrasing ?? 'classic'}
+                    onChange={event=>customizeMethod({balladPhrasing:event.target.value==='classic'?undefined:event.target.value as ArrangementOptions['balladPhrasing']})}>
+                    <option value="comping" disabled={!analysis?.compingPart}>弱拍和弦与接唱</option>
+                    <option value="source-phrases">随伴奏分句</option>
+                    <option value="classic">基础节奏</option>
+                  </select>
+                </label>
+              ) : (options.engine === 'jazz-ballad' || options.engine === 'lyrical') && (
                 <label className="chant-source">
                   <input
                     type="checkbox"
@@ -453,6 +575,7 @@ export default function ArrangeDialog({
               )}
               {options.engine === 'groove' && (
                 <div className="chant-sources">
+                  <strong>和声与织体</strong>
                   {!project.chords.length && project.source.kind !== 'audio' && (
                     <label className="chant-bass">
                       和声来源
@@ -478,6 +601,7 @@ export default function ArrangeDialog({
                       </select>
                     </label>
                   )}
+                  <strong>律动与曲式</strong>
                   <label className="chant-source">
                     <input
                       type="checkbox"
@@ -494,7 +618,7 @@ export default function ArrangeDialog({
                       checked={options.sopranoEnsemble === 'choir'}
                       onChange={(event) =>
                         customizeMethod({
-                          sopranoEnsemble: event.target.checked ? 'choir' : undefined,
+                          sopranoEnsemble: event.target.checked ? 'choir' : 'plain',
                         })
                       }
                     />
@@ -506,7 +630,7 @@ export default function ArrangeDialog({
                       checked={options.harmonyTexture === 'colored'}
                       onChange={(event) =>
                         customizeMethod({
-                          harmonyTexture: event.target.checked ? 'colored' : undefined,
+                          harmonyTexture: event.target.checked ? 'colored' : 'static',
                         })
                       }
                     />
@@ -518,11 +642,22 @@ export default function ArrangeDialog({
                       checked={options.bassContinuity === 'chord'}
                       onChange={(event) =>
                         customizeMethod({
-                          bassContinuity: event.target.checked ? 'chord' : undefined,
+                          bassContinuity: event.target.checked ? 'chord' : 'source',
                         })
                       }
                     />
                     低音补满和弦空档
+                  </label>
+                  {grooveBass && <label className="chant-source">
+                    <input type="checkbox" checked={options.bassDevelopment === 'phrase'}
+                      onChange={event => customizeMethod({ bassDevelopment: event.target.checked ? 'phrase' : undefined })} />
+                    保留前奏，重复低音随乐句变化
+                  </label>}
+                  <label className="chant-bass">
+                    编配结束小节
+                    <input type="number" min={1} max={project.measures} placeholder={`全曲（${project.measures}）`}
+                      value={options.grooveEndBar ?? ''}
+                      onChange={e => customizeMethod({ grooveEndBar: e.target.value ? Number(e.target.value) : undefined })} />
                   </label>
                   <label className="chant-bass">
                     低音取自
@@ -543,7 +678,7 @@ export default function ArrangeDialog({
                   </label>
                   {grooveParts.some(
                     (part) => part.role === 'instrument' && part.id !== options.bassPartId,
-                  ) && <p>器乐动机来源（可选）</p>}
+                  ) && <details className="arrange-hooks"><summary>指定器乐动机来源</summary>
                   {grooveParts
                     .filter((part) => part.role === 'instrument' && part.id !== options.bassPartId)
                     .map((part) => (
@@ -561,6 +696,7 @@ export default function ArrangeDialog({
                         {part.name}
                       </label>
                     ))}
+                  </details>}
                 </div>
               )}
               {sourceChant && (
@@ -636,55 +772,59 @@ export default function ArrangeDialog({
                   <input
                     type="checkbox"
                     checked={options.divisi?.includes(voice) ?? false}
+                    disabled={profile[voice]<2}
                     onChange={(event) => {
                       const selected = new Set(options.divisi ?? []);
                       if (event.target.checked) selected.add(voice);
                       else selected.delete(voice);
-                      setOptions({
-                        ...options,
+                      customizeMethod({
                         divisi: (['S', 'A', 'T', 'B'] as const).filter((item) => selected.has(item)),
+                        vocalSplit: selected.has('S') ? options.vocalSplit : undefined,
+                        sopranoRelay: selected.has('S') ? options.sopranoRelay : undefined,
                       });
                     }}
                   />
                   {voice}2
                 </label>
               ))}
+              {options.engine === 'groove' && options.divisi?.includes('S') && (
+                <label>
+                  <input type="checkbox" checked={options.vocalSplit === 'upper'}
+                    onChange={event => customizeMethod({ vocalSplit: event.target.checked ? 'upper' : undefined })} />
+                  Solo 唱上声线，S2 与合唱接叠唱
+                </label>
+              )}
+              {options.engine === 'groove' && options.divisi?.includes('S') && (
+                <label>
+                  <input type="checkbox" checked={!!options.sopranoRelay}
+                    onChange={event => customizeMethod({ sopranoRelay: event.target.checked || undefined })} />
+                  S2 接唱伴奏动机
+                </label>
+              )}
             </fieldset>
           )}
-          <label className="toggle-row">
+          {!soloChoir && <label className="toggle-row">
             <div>
               <MusicNotes size={22} />
               <div>
                 <strong>加入人声打击乐</strong>
-                <p>
-                  {soloChoir
-                    ? drums.length
-                      ? '沿原谱鼓点编成单人 VP'
-                      : '这份源谱缺少可用的打击乐轨'
-                    : 'B / pf / ts 拟声音节，与主声部分开排练'}
-                </p>
+                <p>B / pf / ts 拟声音节，与主声部分开排练</p>
               </div>
             </div>
             <input
               type="checkbox"
-              disabled={locked || (soloChoir && !drums.length)}
-              checked={soloChoir ? !!options.vpSourceId : options.percussion}
-              onChange={(event) =>
-                setOptions({
-                  ...options,
-                  percussion: event.target.checked,
-                  vpSourceId: soloChoir && event.target.checked ? drums[0]?.id : undefined,
-                })
-              }
+              disabled={locked}
+              checked={options.percussion}
+              onChange={event => setOptions({ ...options, percussion:event.target.checked })}
             />
             <span className="toggle-visual" />
-          </label>
+          </label>}
           {soloChoir && options.vpSourceId && drums.length > 1 && (
             <label className="chant-bass">
               鼓点来源
               <select
                 value={options.vpSourceId}
-                onChange={(event) => setOptions({ ...options, vpSourceId: event.target.value })}
+                  onChange={(event) => customizeMethod({ vpSourceId: event.target.value })}
               >
                 {drums.map((part) => (
                   <option key={part.id} value={part.id}>
@@ -700,6 +840,7 @@ export default function ArrangeDialog({
             请在伴奏设置中选择至少一个声部，或改用合唱配和声。
           </p>
         )}
+        </>}
         {current?.arrangement && onLocksChange && (
           <section className="arrange-locks" aria-label="锁定小节">
             <div className="arrange-locks-heading">
@@ -788,21 +929,22 @@ export default function ArrangeDialog({
             )}
           </section>
         )}
+        {generationError && <p role="alert" className="workflow-status arrange-preview-error">{generationError}</p>}
         <div className="modal-actions arrange-actions">
           <button className="secondary-button" onClick={close}>
             返回总谱
           </button>
-          {sourceChant && (
+          {sourceChant && current && (
             <button
               className="secondary-button"
-              disabled={!lead || chantBlocked}
+              disabled={blocked}
               onClick={() => generate(true)}
             >
               <Sparkle size={17} /> 生成变体
             </button>
           )}
-          <button className="primary-button" disabled={!lead || chantBlocked} onClick={() => generate()}>
-            {current?.arrangement || initialOptions ? '重新生成编配' : '生成阿卡贝拉谱'}{' '}
+          <button className="primary-button" disabled={blocked} onClick={() => generate()}>
+            {busy ? '正在编配…' : current?.arrangement || initialOptions ? '重新生成编配' : '生成阿卡贝拉谱'}{' '}
             <ArrowRight size={18} />
           </button>
         </div>

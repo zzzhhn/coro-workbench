@@ -10,7 +10,7 @@ import { beatsPerBar, pitchName, toAbc } from '../lib/music';
 import { layoutOf } from '../lib/layout';
 import { beatAtX, pitchAtStep, stepAtY, type BeatAnchor } from '../lib/mouseEntry';
 import type { Clef } from '../lib/types';
-import { alignEngravingArpeggios, alignEngravingNoteMarks, alignEngravingStaffNames, fitEngravingSystems, prepareEngravingTune } from '../lib/engraving';
+import { alignEngravingArpeggios, alignEngravingNoteMarks, alignEngravingStaffNames, fitEngravingSystems, prepareEngravingTune, systemStaffMap } from '../lib/engraving';
 import { readScoreSystems, scorePlayhead, type ScoreSystem } from '../lib/scorePlayhead';
 import type { MeasureRange } from '../lib/scoreWindow';
 import { overlapsUncertainSource } from './workspaceView';
@@ -33,6 +33,7 @@ interface Props {
   beat: number;
   playing: boolean;
   followPlayback?: boolean;
+  hideEmptyParts?: boolean;
   focus?: ScoreFocus;
   zoom: number;
   showConfidence: boolean;
@@ -158,6 +159,7 @@ export default function ScoreView({
   beat,
   playing,
   followPlayback = true,
+  hideEmptyParts = false,
   focus,
   zoom,
   showConfidence,
@@ -265,7 +267,7 @@ export default function ScoreView({
       if (outerWidth === lastOuterWidth) return;
       lastOuterWidth = outerWidth;
       const paperStyle = getComputedStyle(paper);
-      const maxWidth = Number.parseFloat(paperStyle.maxWidth) || Infinity;
+      const maxWidth = Number.parseFloat(paperStyle.getPropertyValue('--paper-limit')) || Infinity;
       const insets = Number.parseFloat(paperStyle.paddingLeft) + Number.parseFloat(paperStyle.paddingRight)
         + Number.parseFloat(paperStyle.borderLeftWidth) + Number.parseFloat(paperStyle.borderRightWidth);
       const scrollStyle = getComputedStyle(scroll);
@@ -307,9 +309,20 @@ export default function ScoreView({
     }
     try {
       setError('');
+      // abcjs empties the notation before measuring the replacement SVGs.
+      // That intermediate layout clamps a long score's scroll offsets to zero.
+      const viewport = notation.closest<HTMLElement>('.score-scroll');
+      const previousTop = viewport?.scrollTop ?? 0;
+      const previousLeft = viewport?.scrollLeft ?? 0;
+      const middle = viewport && viewport.getBoundingClientRect().top + viewport.clientHeight / 2;
+      const visibleSystem = previousTop && middle
+        ? [...notation.querySelectorAll<SVGSVGElement>(':scope > div > svg')].find(svg => svg.getBoundingClientRect().bottom >= middle)
+        : undefined;
+      const oldTop = visibleSystem?.getBoundingClientRect().top;
+      const measure = visibleSystem?.dataset.firstMeasure;
       const rendered = abcjs.renderAbc(notation, abcResult.abc, {
         ...scoreVisualOptions(notation, staffWidth),
-        afterParsing: (tune) => prepareEngravingTune(tune, abcResult),
+        afterParsing: (tune) => prepareEngravingTune(tune, abcResult, hideEmptyParts),
         clickListener: (element, _tune, _classes, analysis, _drag, mouseEvent?: MouseEvent) => {
           if (element.startChar === undefined) return;
           const mapped = abcResult.noteMap[element.startChar] ?? abcResult.writtenRests?.[element.startChar];
@@ -337,6 +350,7 @@ export default function ScoreView({
       const layout = layoutOf(project);
       for (const [index, svg] of systems.entries()) {
         const startBar = abcResult.systemMeasures?.[index];
+        if (startBar) svg.dataset.firstMeasure = String(startBar);
         svg.dataset.break = startBar && layout.pageBreaks.includes(startBar)
           ? 'page'
           : startBar && layout.systemBreaks.includes(startBar)
@@ -427,10 +441,11 @@ export default function ScoreView({
       }
       // Chord symbols live in the silent harmony lane; tag each with its beat so a click can edit it.
       if (abcResult.harmonyVoiceId && abcResult.staffMap) {
-        const lane = abcResult.staffMap.flatMap((staff) => staff.voiceIds).indexOf(abcResult.harmonyVoiceId);
+        const harmony = abcResult.harmonyVoiceId;
         const bar = beatsPerBar(project);
         systems.forEach((svg, system) => {
           const first = (abcResult.systemMeasures?.[system] ?? (firstMeasure ?? 1) + system * (mobile ? 2 : 4)) - 1;
+          const lane = systemStaffMap(tune.current, abcResult, system).flatMap(staff => staff.voiceIds).indexOf(harmony);
           // abcjs gives each chord text's measure (m) but not its beat inside the bar; take
           // the chords of that bar in order, the same order abcjs draws them.
           const perBar = new Map<number, SVGElement[]>();
@@ -471,6 +486,12 @@ export default function ScoreView({
         systems: readScoreSystems(systems, tune.current, abcResult, project, measureRange),
         line,
       };
+      if (viewport && (previousTop || previousLeft)) {
+        const replacement = measure && systems.find(svg => svg.dataset.firstMeasure === measure);
+        const top = replacement && oldTop !== undefined
+          ? viewport.scrollTop + replacement.getBoundingClientRect().top - oldTop : previousTop;
+        viewport.scrollTo({ top, left: previousLeft, behavior: 'instant' });
+      }
       setRenderVersion((value) => value + 1);
     } catch (cause) {
       if (import.meta.env.DEV) console.error('Score engraving failed', cause);
@@ -485,7 +506,7 @@ export default function ScoreView({
       playbackNotation.current = undefined;
       tune.current = null;
     };
-  }, [abcResult, staffWidth, mobile, firstMeasure]);
+  }, [abcResult, staffWidth, mobile, firstMeasure, hideEmptyParts]);
 
   useLayoutEffect(() => {
     const notation = container.current;
@@ -498,6 +519,7 @@ export default function ScoreView({
           notation,
           systems,
           project: notationProject,
+          hideEmptyParts,
           partIds: visiblePartIds?.filter(id => project.parts.some(part => part.id === id)),
           layout: scoreAbcLayout(mobile, measureRange),
           visual: scoreVisualOptions(notation, staffWidth),
@@ -510,7 +532,7 @@ export default function ScoreView({
       cancelAnimationFrame(frame);
       restore?.();
     };
-  }, [entryPreview, notationProject, renderVersion, staffWidth, mobile, visibleSignature, firstMeasure, lastMeasure]);
+  }, [entryPreview, notationProject, hideEmptyParts, renderVersion, staffWidth, mobile, visibleSignature, firstMeasure, lastMeasure]);
 
   useEffect(() => {
     const nodes = container.current?.querySelectorAll<SVGElement>('[data-note-id], [data-written-rest-id]');
@@ -546,7 +568,8 @@ export default function ScoreView({
     const anchors = system.anchors[focus.measure - system.firstBar];
     const x = anchors[0].x;
     const end = anchors[anchors.length - 1].x;
-    const owners = abcResult?.staffMap?.flatMap(staff => staff.voiceIds.map(() => staff.partId)) ?? [];
+    const owners = abcResult ? systemStaffMap(tune.current, abcResult, abcResult.systemMeasures?.indexOf(system.firstBar) ?? -1)
+      .flatMap(staff => staff.voiceIds.map(() => staff.partId)) : [];
     const staves = [...system.svg.querySelectorAll<SVGGElement>('g.abcjs-staff')].filter(staff => {
       const voice = Number(/\babcjs-v(\d+)/.exec(staff.getAttribute('class') ?? '')?.[1]);
       return owners[voice] === focus.partId;
@@ -617,12 +640,10 @@ export default function ScoreView({
   // the x positions of engraved attacks and barlines in the same system.
   const staffHit = (clientX: number, clientY: number, surface: DOMRect): StaffHit | undefined => {
     if (!placement || !container.current || !abcResult?.staffMap) return undefined;
-    const voiceOwner: Array<{ partId: string; staffNumber: number; clef: Clef }> = [];
-    for (const staff of abcResult.staffMap)
-      for (const _ of staff.voiceIds) voiceOwner.push({ partId: staff.partId, staffNumber: staff.staffNumber, clef: staff.clef });
     const systems = [...container.current.querySelectorAll<SVGSVGElement>(':scope > div > svg')];
-    let best: { distance: number; svg: SVGSVGElement; index: number; top: number; bottom: number; owner: (typeof voiceOwner)[number] } | undefined;
+    let best: { distance: number; svg: SVGSVGElement; index: number; top: number; bottom: number; owner: Pick<StaffHit, 'partId' | 'staffNumber' | 'clef'> } | undefined;
     systems.forEach((svg, index) => {
+      const voiceOwner = systemStaffMap(tune.current, abcResult, index).flatMap(staff => staff.voiceIds.map(() => staff));
       for (const staff of svg.querySelectorAll<SVGGElement>('.abcjs-staff')) {
         const voice = Number(/abcjs-v(\d+)/.exec(staff.getAttribute('class') ?? '')?.[1]);
         const owner = voiceOwner[voice];
@@ -879,7 +900,8 @@ export default function ScoreView({
       className={`score-paper ${showConfidence ? 'show-confidence' : ''} ${readingMode ? 'reading-score' : ''}`}
       style={{
         width: `${zoom}%`,
-        minWidth: `${Math.max(minimumWidth, (minimumWidth * zoom) / 100)}px`,
+        minWidth: `${minimumWidth * zoom / 100}px`,
+        maxWidth: `calc(var(--paper-limit) * ${zoom / 100})`,
       }}
     >
       <div className="paper-heading">

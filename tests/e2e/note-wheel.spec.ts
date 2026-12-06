@@ -1,9 +1,73 @@
 import { expect, test, type Page } from '@playwright/test';
 import { exportedProject, openDemoWorkspace } from './workspace-helpers';
+import { createBlankProject } from '../../src/lib/demo';
 
 const wheel = (page: Page) => page.getByRole('group', { name: /快捷轮盘$/ });
 const ink = (page: Page, index: number) => page.getByTestId('score-note').nth(index).locator('path').first();
 const wedge = (page: Page, name: string) => wheel(page).getByRole('button', { name, exact: true });
+
+test('long score keeps the same system through wheel presses, reverse links, panels and zoom', async ({ page }) => {
+  const source = createBlankProject();
+  source.measures = 32;
+  source.parts[0].notes = Array.from({ length: 80 }, (_, start) => ({
+    id: 'tone-' + start, midi: 64, start, duration: 1, velocity: 0.7,
+  }));
+  await page.addInitScript(source => {
+    localStorage.setItem('coro.session.v1', JSON.stringify({ source, active: 'source', savedAt: source.updatedAt }));
+  }, source);
+  await page.setViewportSize({ width: 1760, height: 820 });
+  await page.goto('/');
+  await page.getByLabel('每段显示小节').selectOption('all');
+  const head = (index: number) => page.locator(`[data-note-id="tone-${index}"] .abcjs-notehead`).first();
+  const last = head(79);
+  await last.evaluate(node => node.scrollIntoView({ block: 'center' }));
+  const rect = async () => (await last.boundingBox())!;
+  const initial = await rect();
+  await last.click();
+  await expect(page.locator('.inspector')).toBeHidden();
+  await wedge(page, '时值').click();
+  const back = wedge(page, '返回轮盘分类');
+  await back.hover();
+  const center = async () => back.evaluate(button => {
+    const r = button.getBoundingClientRect();
+    return [r.x + r.width / 2, r.y + r.height / 2];
+  });
+  const original = await center();
+  await page.mouse.down();
+  await back.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+  const pressed = await center();
+  await page.mouse.up();
+  expect(Math.abs(pressed[0] - original[0])).toBeLessThan(1);
+  expect(Math.abs(pressed[1] - original[1])).toBeLessThan(1);
+  await expect(wheel(page)).toHaveAttribute('data-layer', 'categories');
+  await page.keyboard.press('Alt+Digit7');
+  await wedge(page, '圆滑线').click();
+  await expect(page.getByTestId('score-scroll')).toHaveAttribute('data-paper-tool', 'slur');
+  await head(78).click();
+  await expect(page.getByTestId('score-scroll')).toHaveAttribute('data-paper-tool', 'select');
+  expect(Math.abs((await rect()).y - initial.y)).toBeLessThan(12);
+  const baseline = await rect();
+  for (const toggle of ['显示声部面板', '显示编辑面板', '收起编辑面板']) {
+    await page.getByRole('button', { name: toggle, exact: true }).click();
+    expect(await rect()).toEqual(baseline);
+  }
+  for (const [label, factor] of [['放大谱面', 1.1], ['缩小谱面', 0.9]] as const) {
+    await page.getByRole('button', { name: label, exact: true }).click();
+    const scaled = await rect();
+    expect(scaled.width / baseline.width).toBeCloseTo(factor, 1);
+    if (factor > 1) expect(Math.abs(scaled.y - baseline.y)).toBeLessThan(20);
+    else {
+      // This fixture ends less than half a viewport below the last sung note.
+      const remaining = await page.getByTestId('score-scroll').evaluate(s => s.scrollHeight - s.clientHeight - s.scrollTop);
+      expect(Math.abs(remaining)).toBeLessThan(1);
+      await expect(last).toBeInViewport();
+    }
+    await page.getByTitle('恢复缩放').click();
+    expect(Math.abs((await rect()).y - baseline.y)).toBeLessThan(2);
+  }
+  const result = await exportedProject(page);
+  expect(result.parts[0].notes[78].slurTo).toBe('tone-79');
+});
 
 test('the note and rest wheels open distinct radial categories and edit one event in place', async ({ page }) => {
   await openDemoWorkspace(page);

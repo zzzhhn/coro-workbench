@@ -14,7 +14,7 @@ test('visible automatic rests preview and materialize only after confirmation', 
     { id: 'lower-secondary', staff: 2, voice: '6', midi: 45, start: 6, duration: 1, velocity: 0.6 },
   ];
   await page.goto('/tests/browser-review.html');
-  await page.getByRole('button', { name: '工程库', exact: true }).click();
+  await page.getByRole('button', { name: 'Coro 合声，打开工程库', exact: true }).click();
   await page.getByRole('button', { name: '导入音乐', exact: true }).click();
   await page.getByLabel('选择音乐文件').setInputFiles({
     name: 'written-rest-score.json',

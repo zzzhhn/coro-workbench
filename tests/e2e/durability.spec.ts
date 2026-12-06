@@ -22,7 +22,7 @@ test('cached score rhythm opens a new score and keeps the edited project in the 
   await page.route(`**/api/projects/${original.id}/raw`, route => route.fulfill({ json: raw }));
   await page.route(`**/api/projects/${original.id}/score-rhythm`, route => route.fulfill({ json: rebuilt }));
   await page.goto('/tests/browser-review.html');
-  await page.getByRole('button', { name: '工程库', exact: true }).click();
+  await page.getByRole('button', { name: 'Coro 合声，打开工程库', exact: true }).click();
   await page.getByRole('button', { name: '导入音乐', exact: true }).click();
   await page.getByLabel('选择音乐文件').setInputFiles({ name: 'edited.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(original)) });
   await page.getByRole('button', { name: '导入乐谱', exact: true }).click();
@@ -30,7 +30,7 @@ test('cached score rhythm opens a new score and keeps the edited project in the 
   await recognition.getByRole('button', { name: '重新整理总谱节奏', exact: true }).click();
   await expect(page.getByRole('heading', { name: rebuilt.title, exact: true }).first()).toBeVisible();
   expect((await exportProject(page)).parts[0].notes[0].duration).toBe(1);
-  await page.getByRole('button', { name: '工程库', exact: true }).click();
+  await page.getByRole('button', { name: 'Coro 合声，打开工程库', exact: true }).click();
   await page.getByRole('button', { name: /^节奏整理前的编辑稿/ }).click();
   expect((await exportProject(page)).parts[0].notes[0].lyric).toBe('保留我的修改');
 
@@ -40,7 +40,7 @@ test('cached score rhythm opens a new score and keeps the edited project in the 
   const copy = await exportProject(page);
   expect(copy.id).not.toBe(original.id);
   expect(copy.parts[0].notes).toEqual(raw.parts[0].notes);
-  await page.getByRole('button', { name: '工程库', exact: true }).click();
+  await page.getByRole('button', { name: 'Coro 合声，打开工程库', exact: true }).click();
   await page.getByRole('button', { name: new RegExp('^' + original.title + ' 待校对') }).click();
   expect((await exportProject(page)).parts[0].notes[0].lyric).toBe('保留我的修改');
 });
@@ -50,7 +50,7 @@ for (const id of ['Track00009', 'Track00010']) {
     const file = `evidence/musical-rhythm/${id}-musical.json`;
     test.skip(!existsSync(file), 'Optional local score is not redistributed');
     await page.goto('/tests/browser-review.html');
-    await page.getByRole('button', { name: '工程库', exact: true }).click();
+    await page.getByRole('button', { name: 'Coro 合声，打开工程库', exact: true }).click();
     await page.getByRole('button', { name: '导入音乐', exact: true }).click();
     await page.getByLabel('选择音乐文件').setInputFiles(file);
     await page.getByRole('button', { name: '导入乐谱', exact: true }).click();
@@ -62,6 +62,7 @@ for (const id of ['Track00009', 'Track00010']) {
     const target = id === 'Track00009' ? '[data-note-id="mallet-8-q223"]'
       : '[data-part-id="guitar-24"][data-start="48"]';
     await page.locator(`${target} path.abcjs-notehead`).first().click();
+    await page.getByRole('button', { name: '显示编辑面板', exact: true }).click();
     await expect(page.getByLabel('音符时值')).toBeVisible();
   });
 }
@@ -92,7 +93,7 @@ test('fine polyphony and invisible tuplet gaps render without losing editable no
   ];
   project.chords = [{ start: 1 / 3, duration: 1, symbol: 'C', pitches: [60, 64, 67] }];
   await page.goto('/tests/browser-review.html');
-  await page.getByRole('button', { name: '工程库', exact: true }).click();
+  await page.getByRole('button', { name: 'Coro 合声，打开工程库', exact: true }).click();
   await page.getByRole('button', { name: '导入音乐', exact: true }).click();
   await page.getByLabel('选择音乐文件').setInputFiles({ name: 'fine-score.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(project)) });
   await page.getByRole('button', { name: '导入乐谱', exact: true }).click();
@@ -107,7 +108,7 @@ for (const id of ['Track00009', 'Track00010']) {
     const file = `data/p0-multiscore/full-songs/${id}/project.json`;
     test.skip(!existsSync(file), 'Optional local benchmark output is not redistributed');
     await page.goto('/tests/browser-review.html');
-    await page.getByRole('button', { name: '工程库', exact: true }).click();
+    await page.getByRole('button', { name: 'Coro 合声，打开工程库', exact: true }).click();
     await page.getByRole('button', { name: '导入音乐', exact: true }).click();
     await page.getByLabel('选择音乐文件').setInputFiles(file);
     await page.getByRole('button', { name: '导入乐谱', exact: true }).click();
@@ -117,6 +118,7 @@ for (const id of ['Track00009', 'Track00010']) {
     const scale = await page.locator('.notation svg').first().evaluate((svg) => svg.getBoundingClientRect().width / (svg as SVGSVGElement).viewBox.baseVal.width);
     expect(scale).toBeGreaterThan(.8);
     await page.getByTestId('score-note').first().locator('path.abcjs-notehead').first().click();
+    await page.getByRole('button', { name: '显示编辑面板', exact: true }).click();
     await expect(page.locator('.selected-pitch')).toBeVisible();
   });
 }
@@ -127,7 +129,7 @@ test('whole-song multi import defaults to 600 seconds and clamps other modes', a
     await route.fulfill({ status: 422, json: { detail: '已记录测试请求' } });
   });
   await page.goto('/tests/browser-review.html?phoneme=ready&game=ready');
-  await page.getByRole('button', { name: '工程库', exact: true }).click();
+  await page.getByRole('button', { name: 'Coro 合声，打开工程库', exact: true }).click();
   await page.getByRole('button', { name: '导入音乐', exact: true }).click();
   await page.getByLabel('选择音乐文件').setInputFiles({ name: 'full-song.wav', mimeType: 'audio/wav', buffer: Buffer.from('RIFF-test-audio') });
   await expect(page.getByText('完整歌曲（最长 10 分钟）', { exact: false })).toBeVisible();
@@ -168,7 +170,7 @@ test('a rescued vocal remains reviewable without offering an invalid empty basel
 for (const ready of [false, true]) {
   test(`optional phoneme transcription respects runtime readiness: ${ready}`, async ({ page }) => {
     await page.goto(`/tests/browser-review.html?phoneme=${ready ? 'ready' : 'missing'}`);
-    await page.getByRole('button', { name: '工程库', exact: true }).click();
+    await page.getByRole('button', { name: 'Coro 合声，打开工程库', exact: true }).click();
     await page.getByRole('button', { name: '导入音乐', exact: true }).click();
     await page.getByLabel('选择音乐文件').setInputFiles({
       name: 'synthetic.wav', mimeType: 'audio/wav', buffer: Buffer.from('RIFF-test-audio'),
@@ -225,7 +227,7 @@ test('review survives closing and reload; undo, status and apply preserve source
 
 test('named versions open as copies and deleting requires an explicit choice', async ({ page }) => {
   await page.goto('/tests/browser-review.html');
-  await page.getByRole('button', { name: '工程库', exact: true }).click();
+  await page.getByRole('button', { name: 'Coro 合声，打开工程库', exact: true }).click();
   await page.getByRole('button', { name: '保存一个版本', exact: true }).click();
   await page.getByLabel('版本名称').fill('排练前');
   await page.getByRole('button', { name: '保存命名版本' }).click();
@@ -236,13 +238,14 @@ test('named versions open as copies and deleting requires an explicit choice', a
   await expect(
     page.getByRole('heading', { name: '校对恢复测试 · 排练前', exact: true, level: 1 }),
   ).toBeVisible();
-  await page.getByRole('button', { name: '工程库', exact: true }).click();
+  await page.getByRole('button', { name: 'Coro 合声，打开工程库', exact: true }).click();
   await page.getByRole('button', { name: '命名版本', exact: true }).click();
   await expect(page.getByRole('button', { name: /排练前.*打开为副本/ })).toBeVisible();
 });
 
 test('archive failure prevents a workspace switch and preserves manual edits', async ({ page }) => {
   await page.goto('/tests/browser-storage.html');
+  await page.getByRole('button', { name: '显示声部面板', exact: true }).click();
   await page.getByRole('button', { name: '新建空白乐谱', exact: true }).click();
   await expect(
     page.getByRole('heading', { name: 'Storage Guard Fixture', exact: true, level: 1 }),
@@ -250,7 +253,7 @@ test('archive failure prevents a workspace switch and preserves manual edits', a
   await expect(page.getByText('未能保存当前工程，已取消切换。', { exact: false })).toBeVisible();
   await page.getByRole('button', { name: 'Allow archival', exact: true }).click();
   await page.getByRole('button', { name: '新建空白乐谱', exact: true }).click();
-  await page.getByRole('button', { name: '工程库', exact: true }).click();
+  await page.getByRole('button', { name: 'Coro 合声，打开工程库', exact: true }).click();
   await page.getByRole('button', { name: /^Storage Guard Fixture/ }).click();
   expect((await exportProject(page)).parts[0].notes[0].lyric).toBe('keep this edit');
 });
@@ -298,7 +301,7 @@ test('failed workspace save keeps completed transcription ready to open again', 
     id: jobId, status: 'complete', progress: 100, stage: 'complete', message: '', project: result,
   } }));
   await page.goto('/tests/browser-storage.html');
-  await page.getByRole('button', { name: '工程库', exact: true }).click();
+  await page.getByRole('button', { name: 'Coro 合声，打开工程库', exact: true }).click();
   await page.getByRole('button', { name: '导入音乐', exact: true }).click();
   await page.getByLabel('选择音乐文件').setInputFiles({
     name: 'resume.wav', mimeType: 'audio/wav', buffer: Buffer.from('RIFF-test-audio'),
@@ -309,11 +312,11 @@ test('failed workspace save keeps completed transcription ready to open again', 
   await page.getByRole('button', { name: '关闭对话框' }).click();
   await expect(page.getByRole('heading', { name: 'Storage Guard Fixture', exact: true, level: 1 })).toBeVisible();
   await page.getByRole('button', { name: 'Allow archival', exact: true }).click();
-  await page.getByRole('button', { name: '工程库', exact: true }).click();
+  await page.getByRole('button', { name: 'Coro 合声，打开工程库', exact: true }).click();
   await page.getByRole('button', { name: '导入音乐', exact: true }).click();
   await expect(page.getByRole('heading', { name: result.title, exact: true, level: 1 })).toBeVisible();
   expect(await page.evaluate(() => localStorage.getItem('coro.pending-analysis.v1'))).toBeNull();
-  await page.getByRole('button', { name: '工程库', exact: true }).click();
+  await page.getByRole('button', { name: 'Coro 合声，打开工程库', exact: true }).click();
   await page.getByRole('button', { name: /^Storage Guard Fixture/ }).click();
   expect((await exportProject(page)).parts[0].notes[0].lyric).toBe('keep this edit');
 });
@@ -323,7 +326,7 @@ test('library backup opens whole-workspace export and downloads a portable bundl
   // The demo adds its rendered recording asynchronously. Export the finished version
   // so the receipt comparison below is between the same two workspaces.
   await expect(page.getByRole('button', { name: '原声对照', exact: true })).toBeVisible({ timeout: 30_000 });
-  await page.getByRole('button', { name: '工程库', exact: true }).click();
+  await page.getByRole('button', { name: 'Coro 合声，打开工程库', exact: true }).click();
   await page.getByRole('button', { name: '导出备份', exact: true }).click();
   await expect(page.getByRole('radio', { name: '便携工程 .coro', exact: true })).toBeChecked();
   await expect(page.getByLabel('导出声部')).toBeHidden();
@@ -332,7 +335,7 @@ test('library backup opens whole-workspace export and downloads a portable bundl
   await page.getByRole('button', { name: '导出文件', exact: true }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   expect((await download).suggestedFilename()).toMatch(/^Blue Hour.*\.coro$/);
-  await page.getByRole('button', { name: '工程库', exact: true }).click();
+  await page.getByRole('button', { name: 'Coro 合声，打开工程库', exact: true }).click();
   await expect(page.getByText('当前版本已生成便携工程', { exact: false })).toBeVisible();
 });
 
@@ -378,7 +381,7 @@ test('importing a different score with the same ID keeps the saved edit recovera
   incoming.parts[0].notes[0].lyric = '新歌词';
   await page.goto('/tests/browser-review.html');
   for (const score of [source, incoming]) {
-    await page.getByRole('button', { name: '工程库', exact: true }).click();
+    await page.getByRole('button', { name: 'Coro 合声，打开工程库', exact: true }).click();
     await page.getByRole('button', { name: '导入音乐', exact: true }).click();
     await page.getByLabel('选择音乐文件').setInputFiles({
       name: 'score.coro.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(score)),
@@ -386,7 +389,7 @@ test('importing a different score with the same ID keeps the saved edit recovera
     await page.getByRole('button', { name: '导入乐谱', exact: true }).click();
     await expect(page.getByRole('heading', { name: score.title, exact: true, level: 1 })).toBeVisible();
   }
-  await page.getByRole('button', { name: '工程库', exact: true }).click();
+  await page.getByRole('button', { name: 'Coro 合声，打开工程库', exact: true }).click();
   await page.getByRole('button', { name: '命名版本', exact: true }).click();
   await page.getByRole('button', { name: /重新导入前的备份.*同编号原稿/ }).click();
   const recovered = await exportProject(page);

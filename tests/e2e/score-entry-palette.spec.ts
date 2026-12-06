@@ -7,6 +7,7 @@ const cue = (page: Page, name: string) => page.getByRole('status', { name, exact
 
 async function openBlank(page: Page) {
   await openDemoWorkspace(page);
+  await page.getByRole('button', { name: '显示声部面板', exact: true }).click();
   await page.getByRole('button', { name: '新建空白乐谱' }).click();
   await expect(page.getByTestId('score').locator('svg').first()).toHaveAttribute('aria-label', /^未命名乐谱/);
 }

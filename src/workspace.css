@@ -714,6 +714,7 @@
   margin-left: auto;
 }
 .score-scroll {
+  overflow-anchor: none;
   position: relative;
   flex: 1;
   min-height: 130px;
@@ -724,6 +725,7 @@
   scrollbar-color: #b9c0c9 transparent;
 }
 .score-paper {
+  --paper-limit: 1300px;
   margin: 0 auto;
   max-width: 1300px;
   min-height: 460px;
@@ -1677,7 +1679,7 @@
   display: none;
 }
 .practice-mode .score-paper {
-  max-width: 1120px;
+  --paper-limit: 1120px;
 }
 .practice-panel {
   flex: 1;
