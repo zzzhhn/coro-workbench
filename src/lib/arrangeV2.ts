@@ -11,6 +11,7 @@ import { beatsPerBar, newId, transposeChordSymbol, transposeKey, validateProject
 import { validWrittenSections } from './arrangementEngines';
 import { inferChords, inspectArrangement, recommendLeadPart } from './arrange';
 import { planVocalBreaths } from './vocalBreathing';
+import { phrasePlan } from './arrangementBrief';
 import { phraseTexture } from './phraseTexture';
 import { planBackgroundContinuity } from './backgroundContinuity';
 import { projectArrangementNotation } from './midiNotation';
@@ -61,10 +62,14 @@ function slotFor(chord: ChordEvent): Slot {
   };
 }
 
-export function defaultArrangementPlan(project: ScoreProject): ArrangementPlan {
+export function defaultArrangementPlan(project: ScoreProject, phraseLead?: string): ArrangementPlan {
   const written = project.source.arrangementSections;
   if (validWrittenSections(written, project.measures))
     return { version: 2, planner: 'manual', ensemble: 'solo+satb', sections: structuredClone(written) };
+  if (phraseLead) {
+    const plan = phrasePlan(project, phraseLead);
+    if (plan) return plan;
+  }
   const bar = beatsPerBar(project);
   const lead = recommendLeadPart(project);
   const firstLead = lead?.notes.find((note) => note.midi !== null)?.start ?? 0;
@@ -179,7 +184,7 @@ export function arrangeV2(source: ScoreProject, options: ArrangementOptions, sup
   }));
   const barLength = beatsPerBar(project);
   const total = project.measures * barLength;
-  const plan = suppliedPlan ?? defaultArrangementPlan(source);
+  const plan = suppliedPlan ?? defaultArrangementPlan(source,options.policy && lead.id);
   const background = rhythm === 'continuity' ? planBackgroundContinuity(leadNotes, plan,
     project.chords.map(c => ({ start: c.start, end: c.start + c.duration })), project.tempo, barLength, total) : undefined;
   const drafts: Record<'S' | 'A' | 'T' | 'B', NoteEvent[]> = { S: [], A: [], T: [], B: [] };

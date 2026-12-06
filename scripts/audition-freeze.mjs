@@ -35,11 +35,14 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const corpus = JSON.parse(await readFile(corpusFile, 'utf8'));
   const policy = JSON.parse(await readFile(policyFile, 'utf8'));
   if (
-    !['rule', 'whole-song', 'internal-breaks'].includes(policy.mode) ||
+    !['rule', 'local-1', 'whole-song', 'internal-breaks'].includes(policy.mode) ||
     !policy.instructions?.trim() ||
-    (policy.mode !== 'rule' && !policy.model?.trim())
+    (!['rule','local-1'].includes(policy.mode) && !policy.model?.trim())
   )
     throw Error('Identify the selected planner, model and fixed instructions.');
+  if (policy.mode === 'local-1' && (corpus.holdout.length !== 4 ||
+      new Set(corpus.holdout.map(r=>r.workId)).size !== 4))
+    throw Error('Freeze four distinct unseen works for the first-draft evaluation.');
   const receipt = {
     version: 1,
     frozenAt: new Date().toISOString(),

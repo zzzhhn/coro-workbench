@@ -18,6 +18,24 @@ export interface InterludeProposal {
 }
 const overlaps = (a: FormCut, b: FormCut) => a.start < b.end - EPS && a.end > b.start + EPS;
 
+// A small leap can still break a cadence. Compare the last sounding voices
+// with their written destinations, including notes held across the barline.
+function lostResolutions(parts: ScoreProject['parts'], cut: FormCut) {
+  const voices = parts.filter(p => p.role !== 'percussion').flatMap(part => {
+    const sounding = part.notes.filter(n => n.midi !== null && n.velocity > 0);
+    const at = (beat: number) => sounding.find(n => n.start <= beat + EPS && n.start + n.duration > beat + EPS)?.midi;
+    const before = sounding.find(n => n.start < cut.start - EPS && n.start + n.duration >= cut.start - EPS)?.midi;
+    return before == null ? [] : [{ before, written: at(cut.start), replacement: at(cut.end) }];
+  });
+  const lost = new Set<number>();
+  for (const { before, written, replacement } of voices) {
+    if (written == null || Math.abs(written - before) !== 1) continue;
+    if (replacement != null && (replacement - written) % 12 === 0) continue;
+    if (voices.some(other => Math.abs(other.before - before) % 12 === 6)) lost.add(before % 12);
+  }
+  return lost.size;
+}
+
 /** Proposes a reversible cutdown, not an assertion that a rest is expendable.
  * Only internal lead-free gaps qualify. Intro/outro, pickups and protected
  * phrases survive. Choose one splice with held-note and voice-motion costs;
@@ -60,7 +78,8 @@ export function proposeInterludeCuts(project: ScoreProject, options: FormOptions
       const imbalance=Math.abs((cut.start-start)-(end-cut.end))/bar;
       const musicalCost = options.cutCost?.(cut, { start, end }) ?? 0;
       if (!Number.isFinite(musicalCost)) continue;
-      choices.push({start,end,cut,crossingNotes,seamCost:crossingNotes*12+motion+imbalance+musicalCost});
+      const interrupted = crossingNotes + lostResolutions(backing, cut);
+      choices.push({start,end,cut,crossingNotes,seamCost:interrupted*12+motion+imbalance+musicalCost});
     }
     choices.sort((a,b)=>a.seamCost-b.seamCost||a.cut.start-b.cut.start);
     if(choices[0])proposals.push(choices[0]);

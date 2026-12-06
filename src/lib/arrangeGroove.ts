@@ -1,5 +1,6 @@
 import { metronomeGrid } from './audio';
 import { frozenFormPlan } from './auditionPlan';
+import { phrasePlan } from './arrangementBrief';
 import { validWrittenSections } from './arrangementEngines';
 import { ensembleSoprano } from './ensembleSoprano';
 import { refineGrooveBlocks } from './grooveWrittenBlocks';
@@ -341,6 +342,88 @@ function upperTasks(section: ArrangementSectionPlan, span: Span, lead: Pitched[]
   });
 }
 
+/** Develop a returning riff only after the opening. The original attacks at
+ * changes of harmony and the first attack of every bar are never moved. */
+function developBass(project: ScoreProject, lead: Pitched[], sections: ArrangementSectionPlan[], bar: number, pulse: number) {
+  const part = project.parts.find(p => p.id === 'voice-b')!;
+  const original = asPitched(part.notes);
+  const top = mono(lead, false);
+  const lift = phraseLift(top, sections, project.measures, bar);
+  const choir = project.parts.filter(p => p.role !== 'bass').flatMap(p => asPitched(p.notes));
+  const first = Math.floor(top[0].start / bar);
+  const heard = new Set<string>();
+  const line: Pitched[] = [];
+  const changed = new Set<number>();
+  const byBar = Array.from({ length: project.measures }, () => [] as Pitched[]);
+  for (const n of original) byBar[Math.floor(n.start / bar)]?.push(n);
+  for (const [i, riff] of byBar.entries()) {
+    if (!riff.length) continue;
+    const start = i * bar, end = start + bar;
+    const key = riff.map(n => [n.start - start, n.duration, n.midi].join('/')).join(',');
+    const returning = heard.has(key);
+    heard.add(key);
+    if (!returning || i < first) { line.push(...riff); continue; }
+    const section = sections.find(s => i >= s.startBar - 1 && i < s.startBar - 1 + s.bars);
+    const sung = top.filter(n => overlap(n, { start, end }) > EPS);
+    if (!sung.length || section?.kind === 'intro') { line.push(...riff); continue; }
+    const busy = sung.length > bar / pulse * 1.5;
+    const open = lift[i] >= .6 && !busy && section?.bass !== 'sustain';
+    const release = endOf(sung.at(-1)!) <= end - pulse / 2 + EPS;
+    const chords = project.chords.filter(c => c.start < end && c.start + c.duration > start);
+    const approach = (from: number, to: number, span: Span, avoid: number) => {
+      const chord = chords.find(c => c.start <= span.start + EPS && c.start + c.duration >= span.end - EPS);
+      if (!chord) return;
+      const sounding = choir.filter(other => overlap(other, span) > EPS);
+      const choices = pitchesIn(chord.pitches.map(pc), BASS.range).filter(m =>
+        m !== avoid && m !== from && m !== to && Math.abs(m - from) <= 7 && Math.abs(m - to) <= 5 &&
+        sounding.every(other => m < other.midi && ![1,11].includes(pc(other.midi - m))));
+      const cost = (m: number) => Math.abs(m - to) * 2 + Math.abs(m - from);
+      return choices.sort((a,b) => cost(a) - cost(b))[0];
+    };
+    for (const [j, n] of riff.entries()) {
+      const prev = line.at(-1);
+      const next = riff[j + 1] ?? byBar[i + 1]?.[0];
+      // When the lead sustains or releases over a wide bass descent, take
+      // one step toward the landing *before* the written breath, not in it.
+      const turn = endOf(n) - pulse / 2;
+      if (next && !riff[j + 1] && Math.abs(next.start - end) < EPS && section?.bass !== 'sustain' &&
+          n.duration >= pulse * 1.5 && next.start - endOf(n) >= pulse / 2 - EPS &&
+          Math.abs(next.midi - n.midi) >= 5 && !busy &&
+          (release || sung.some(v => v.start < turn - EPS && endOf(v) >= endOf(n) - EPS && v.duration >= pulse))) {
+        const pitch = approach(n.midi, next.midi, { start: turn, end: endOf(n) }, n.midi);
+        if (pitch !== undefined && Math.abs(pitch - next.midi) < Math.abs(n.midi - next.midi)) {
+          line.push({ ...n, duration: turn - n.start },
+            { ...n, id: n.id + '-turn', start: turn, duration: pulse / 2, midi: pitch, velocity: n.velocity * .9, lyric: 'du' });
+          changed.add(i);
+          continue;
+        }
+      }
+      const chord = chords.find(c => c.start <= n.start + EPS && c.start + c.duration > n.start + EPS);
+      const anchor = !j || !prev || !chord || chord.start > prev.start + EPS;
+      if (anchor || !next || n.duration > pulse || n.lyric || n.start + n.duration > end + EPS) {
+        line.push(n);
+        continue;
+      }
+      const echo = n.midi === prev.midi && Math.abs(endOf(prev) - n.start) < EPS;
+      // Under rapid syllables tie the little octave echoes back into their
+      // anchor. In lifted phrases give the final echo a path to the next bass.
+      if (echo && (!open || next.start - n.start < pulse / 2 || next.midi === n.midi)) {
+        line[line.length - 1] = { ...prev, duration: endOf(n) - prev.start };
+        changed.add(i);
+        continue;
+      }
+      const pickup = !riff[j + 1] && (open || release) && Math.abs(next.start - endOf(n)) < EPS;
+      if (!(echo || pickup)) { line.push(n); continue; }
+      const pitch = approach(prev.midi, next.midi, { start: n.start, end: endOf(n) }, n.midi);
+      if (pitch === undefined) { line.push(n); continue; }
+      line.push({ ...n, midi: pitch, velocity: n.velocity * .91, lyric: 'du' });
+      changed.add(i);
+    }
+  }
+  part.notes = line;
+  return changed.size;
+}
+
 function connect(notes: NoteEvent[], voice: Voice, source: ScoreProject, bar: number, seconds: number) {
   let count = 0;
   return planVocalBreaths(notes, source.tempo, bar, seconds, () => `groove-${voice.id}-breath-${++count}`, .2).notes;
@@ -502,7 +585,9 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
   const total = bar * source.measures;
   const transpose = options.transpose;
   const frozen = frozenFormPlan(options, source.measures);
-  const sections = frozen?.sections ?? scoreForm(source, lead, bar);
+  const inferred = !frozen && options.policy && options.groovePhrasing &&
+    !validWrittenSections(source.source.arrangementSections,source.measures) ? phrasePlan(source,leadPart.id) : undefined;
+  const sections = frozen?.sections ?? inferred?.sections ?? scoreForm(source, lead, bar);
   const leadNotes = lead.map(n => ({ ...n, midi: n.midi + transpose }));
   const writtenChords = source.chords.filter(chord => chord.pitches.length);
   if (!writtenChords.length && source.source.analysis?.quality?.['harmony.preserveGaps'] === true && options.grooveHarmony)
@@ -670,6 +755,8 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
   // This is opt-in; the answer-only texture stays the default for other songs.
   const choirSoprano = options.sopranoEnsemble === 'choir';
   if (choirSoprano) project.parts[1].notes = ensembleSoprano(project).parts[1].notes;
+  const developed = options.bassDevelopment && sourceBass.length
+    ? developBass(project, leadNotes, sections, bar, pulse) : 0;
   const report = inspectArrangement(project);
   if (!sourceBass.length) report.warnings.push('没有可用的独立低音轨，Bass 由可用和弦的根音或转位低音支撑。');
   if (!writtenChords.length) report.warnings.push('源谱没有可用的和弦标记，伴唱使用推断和弦，请对照原曲。');
@@ -678,6 +765,7 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
     ...(useBlocks ? [`键盘与低音共同支持 ${project.chords.filter(c => c.start % bar > EPS).length} 次小节内换和弦；其余沿用整小节推断。`] : []),
     ...(useSourcePlan ? [`伴唱和声改用原谱伴奏的逐拍和声计划，共 ${project.chords.length} 段；证据不足处沿用整小节推断。`] : []),
     ...(choirSoprano ? ['女高在和声不冲撞主唱时补满铺底，答句仍保留在主唱换气处。'] : []),
+    ...(developed ? [`Bass 在 ${developed} 个重复小节按主唱密度、音区和换气调整弱拍，保留前奏及换和弦的支点。`] : []),
     ...(colored ? ['内声部在每次换和弦时重新落字；换和弦后仍空闲的声部从和弦起点进入，谐音不和主唱相撞。'] : []),
     sourceBass.length ? (levels ? 'Bass 依乐句保留源轨支点，在收束处留出空间。' : 'Bass 保留独立源轨的起音与音级，移入可唱音区。') : 'Bass 按和弦到点支撑。',
     '上三部沿和声变化连接共同音，空拍和乐句换气分开处理。',

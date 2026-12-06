@@ -237,6 +237,7 @@ export default function ArrangeDialog({
     v2: project.chords.some(chord => chord.pitches.length)
       ? '保留主旋律，沿用谱上的和弦标记来配合唱。'
       : '保留主旋律，根据旋律和调性为合唱配和声。',
+    'written-choir': '沿用现有合唱谱，保留主唱、分部和每条声线。',
     'source-chant': '把原谱和声写成四声部的长音吟唱。',
     'open-chant': '沿用原谱和声，舒展上声部，间奏交替接句。',
     lyrical: '合唱在主唱的换气处接句，随段落渐次展开。',
@@ -348,7 +349,7 @@ export default function ArrangeDialog({
                 aria-describedby={methodHelpId}
                 onChange={event => updateMethod(event.target.value as ArrangementEngine)}
               >
-                {Object.entries(arrangementMethods).map(([id, label]) => (
+                {Object.entries(arrangementMethods).filter(([id]) => id !== 'written-choir').map(([id, label]) => (
                   <option key={id} value={id} disabled={!chantOptions.length && isSourceChant(id as ArrangementEngine)}>
                     {label}{id === (recommendation.engine ?? 'v2') ? '（推荐）' : ''}
                   </option>

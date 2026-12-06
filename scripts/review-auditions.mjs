@@ -55,7 +55,7 @@ for (const s of sealed ? corpus.holdout : dev.filter((r) => !ids.length || ids.i
   const directory = join(dirname(manifestPath), versions[0].dir);
   let issue;
   if (sealed) {
-    const file = stage === 'first' && freeze.policy.mode === 'rule' ? 'evidence.json' : 'decision.json';
+    const file = stage === 'first' && ['rule','local-1'].includes(freeze.policy.mode) ? 'evidence.json' : 'decision.json';
     const receipt = JSON.parse(await readFile(join(directory, file), 'utf8'));
     if (
       receipt.sourceSha256 !== s.sourceSha256 ||

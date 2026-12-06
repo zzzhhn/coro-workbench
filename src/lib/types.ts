@@ -229,16 +229,45 @@ export interface ArrangementPlan {
   model?: string;
 }
 
+export type ChoirVoice = 'S' | 'A' | 'T' | 'B';
+export interface EnsembleProfile {
+  Solo: 1;
+  S: number;
+  A: number;
+  T: number;
+  B: number;
+  VP: 0 | 1;
+  ranges?: Partial<Record<ChoirVoice | 'Solo', [number, number]>>;
+}
+
+export interface ArrangementFeedback extends MeasureLock {
+  kind: 'busy' | 'empty' | 'fragmented' | 'repeated' | 'harmony' | 'difficult';
+  partId?: string;
+}
+
 export interface ArrangementOptions {
+  /** Resolved inputs only. Reopening never reruns the recommendation policy. */
+  ensemble?: EnsembleProfile;
+  policy?: 'local-1';
+  upperMelody?: boolean;
+  trimIntroBars?: number;
   /** Additional singers within each SATB section. */
   divisi?: Array<'S' | 'A' | 'T' | 'B'>;
   /** The unpitched source part to reduce for one vocal percussionist. */
   vpSourceId?: string;
-  balladPhrasing?: 'source-phrases';
+  balladPhrasing?: 'source-phrases' | 'comping';
   /** Source chants can retain the source form or turn long instrumental gaps into vocal transitions. */
   sourceInterludes?: 'preserve' | 'compact';
   /** Opt into phrase-responsive Soprano and Bass writing on the groove engine. */
   groovePhrasing?: 'responsive' | 'pulse';
+  /** Vary recurring bass figures without changing the rest of the groove plan. */
+  bassDevelopment?: 'phrase';
+  /** Assign the lower written vocal layers to S2 and, when needed, the choir. */
+  vocalSplit?: 'upper';
+  /** Let S2 answer a recurring instrumental figure between written vocals. */
+  sopranoRelay?: boolean;
+  /** Last original bar to sing, inclusive. Never truncate the source score. */
+  grooveEndBar?: number;
   /** Opt in to corroborated keyboard/bass changes in scores without chord symbols. */
   grooveHarmony?: 'written-blocks' | 'source-plan';
   /** With source-plan harmony, let the inner voices sing the band's written add9/6 colour;
@@ -328,6 +357,10 @@ export interface ScoreProject {
   };
   arrangement?: {
     options: ArrangementOptions; report: ArrangementReport; plan?: ArrangementPlan; revision?: number;
+    decision?: { reason: string; considered: number; preview: MeasureLock };
+    /** Explicit singer choice, independent of whichever version is being auditioned. */
+    preferred?: boolean;
+    feedback?: ArrangementFeedback[];
     /** Locked ranges use the displayed arrangement's measure numbers. */
     locks?: MeasureLock[];
     /** Source measure by displayed bar; null or a missing tail entry marks a newly added bar. */

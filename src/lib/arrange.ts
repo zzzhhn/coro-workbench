@@ -1,4 +1,5 @@
 import { arrangementMethods } from './arrangementEngines';
+import { arrangeWrittenChoir } from './writtenChoir';
 import { arrangeGroove } from './arrangeGroove';
 import { arrangeJazzBallad } from './arrangeJazzBallad';
 import { arrangeLyrical } from './arrangeLyrical';
@@ -26,6 +27,7 @@ import { MIN_BREATH_SECONDS, planVocalBreaths, vocalPhrases } from './vocalBreat
 import { arrangeV2 as arrangeSoloSatb } from './arrangeV2';
 import { arrangeSourceChant } from './arrangeSourceChant';
 import { compactSourceInterludes, type InterludeContext } from './arrangeSourceInterludes';
+import { applyFormCuts, remapFormSections } from './arrangementForm';
 import { harmonyNoteDuration, minimumHarmonySeconds, planHarmonySlots } from './harmonyRhythm';
 
 const EPSILON = 0.00001;
@@ -456,22 +458,60 @@ function mergeSustains(notes: NoteEvent[]): NoteEvent[] {
   return result;
 }
 
+/** Arrange on the original timeline so removing an instrumental tail cannot
+ * change phrase selection, breaths or voicing earlier in the song. */
+function endAfterBar(draft: ScoreProject, last: number, context?: InterludeContext) {
+  if (!Number.isSafeInteger(last) || last < 1 || last > draft.measures)
+    throw new Error(`结束小节应在 1 至 ${draft.measures} 之间。`);
+  if (last === draft.measures) return draft;
+  const bar = beatsPerBar(draft);
+  const tail = { start: last * bar, end: draft.measures * bar };
+  if (draft.parts.find(p => p.id === 'solo')?.notes.some(n => n.midi !== null && n.start + n.duration > tail.start + 1e-6))
+    throw new Error('结束位置会截断主唱。请选择主唱唱完后的小节。');
+  if (context?.protectedSpans?.some(span => span.end > tail.start + 1e-6))
+    throw new Error('结束位置会截断锁定乐句。请保留该段或先解除锁定。');
+  const { project, segments } = applyFormCuts(draft, [tail], { leadPartId: 'solo' });
+  const meta = structuredClone(draft.arrangement!);
+  meta.measureMap = Array.from({ length: last }, (_, i) => i + 1);
+  if (meta.plan) meta.plan.sections = remapFormSections(meta.plan.sections, segments, bar);
+  project.arrangement = meta;
+  project.source.warnings = [...draft.source.warnings];
+  const report = inspectArrangement(project);
+  const before = new Set(inspectArrangement(draft).warnings);
+  report.warnings.push(...meta.report.warnings.filter(w => !before.has(w)));
+  report.changes = [...meta.report.changes, `第 ${last} 小节末收音，原曲总谱保留 ${draft.measures} 小节。`];
+  meta.report = report;
+  return project;
+}
+
 export function arrangeForVoices(source: ScoreProject, options: ArrangementOptions, interludeContext?: InterludeContext): ScoreProject {
   if (options.engine !== undefined && !Object.hasOwn(arrangementMethods, options.engine))
     throw new Error('此工作台未安装该编配方法，请选择可用的方法。');
   const errors = validateProject(source);
   if (errors.length) throw new Error(errors.join('\n'));
+  if (options.engine === 'written-choir') {
+    const copy = arrangeWrittenChoir(source, options);
+    copy.arrangement!.report = { ...inspectArrangement(copy), changes: copy.arrangement!.report.changes };
+    return copy;
+  }
   if (options.preset === 'solo-satb') {
     const engines = { 'source-chant': arrangeSourceChant, 'open-chant': arrangeSourceChant,
       'jazz-ballad': arrangeJazzBallad, groove: arrangeGroove, lyrical: arrangeLyrical, v2: arrangeSoloSatb };
     const base = engines[options.engine ?? 'v2'](source, options);
-    const project = arrangeDivisi(base, options.divisi ?? []);
+    const project = arrangeDivisi(base, options.divisi ?? [], source);
     if (options.vpSourceId) {
       const vp = vocalPercussionPart(source, project, options.vpSourceId, options.difficulty);
       project.parts.push(vp);
       project.arrangement!.options.percussion = true;
       project.arrangement!.report.changes.push('VP 从所选鼓谱保留底鼓、反拍和镲片重音，同时出现的鼓件简化为一个可发出的音节。');
     }
+    if (options.engine === 'groove' && options.vocalSplit === 'upper' && project.parts.some(p => p.id === 'voice-s2')) {
+      const choir = project.parts.filter(p => p.role === 'harmony' || p.role === 'bass')
+        .map(p => p.shortName[0]).join('');
+      project.title = project.title.replace(/ · Solo\+SATB$/, ` · Solo+${choir}${options.vpSourceId ? '+VP' : ''}`);
+    }
+    if (options.engine === 'groove' && options.grooveEndBar !== undefined)
+      return endAfterBar(project, options.grooveEndBar, interludeContext);
     return compactSourceInterludes(source, project, interludeContext);
   }
   if (

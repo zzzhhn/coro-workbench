@@ -1,6 +1,6 @@
 import { lookupSymbol, signatureAt, validStaffSymbol } from './symbolTools';
 import { frozenFormPlan } from './auditionPlan';
-import { arrangementMethods, validWrittenSections } from './arrangementEngines';
+import { arrangementMethods, validEnsemble, validWrittenSections } from './arrangementEngines';
 import * as ToneMidi from '@tonejs/midi';
 import { normalizeMidiNotation, projectArrangementNotation } from './midiNotation';
 import { musicXmlKind, parseChord } from './chordSymbols';
@@ -530,13 +530,23 @@ export function validateProject(project: ScoreProject): string[] {
       Math.abs(options.transpose) > 24 ||
       !optionalText(options.leadPartId) ||
       !optionalText(options.vpSourceId) ||
+      (options.ensemble !== undefined && !validEnsemble(options.ensemble)) ||
+      (options.policy !== undefined && options.policy !== 'local-1') ||
+      (options.upperMelody !== undefined && typeof options.upperMelody !== 'boolean') ||
+      (options.trimIntroBars !== undefined && (!Number.isSafeInteger(options.trimIntroBars) || options.trimIntroBars < 1 || options.trimIntroBars > 2048)) ||
       (options.divisi !== undefined && (!Array.isArray(options.divisi) || options.divisi.length > 4 ||
         options.divisi.some(voice => !['S', 'A', 'T', 'B'].includes(voice)) || new Set(options.divisi).size !== options.divisi.length)) ||
-      (options.balladPhrasing !== undefined && options.balladPhrasing !== 'source-phrases') ||
+      (options.balladPhrasing !== undefined && options.balladPhrasing !== 'source-phrases' &&
+        !(options.engine === 'jazz-ballad' && options.balladPhrasing === 'comping')) ||
       (options.sourceInterludes !== undefined && options.sourceInterludes !== 'preserve' && options.sourceInterludes !== 'compact') ||
       (options.variant !== undefined && (!Number.isSafeInteger(options.variant) || options.variant < 0)) ||
       (options.engine !== undefined && !Object.hasOwn(arrangementMethods, options.engine)) ||
       (options.groovePhrasing !== undefined && options.groovePhrasing !== 'responsive' && options.groovePhrasing !== 'pulse') ||
+      (options.bassDevelopment !== undefined && options.bassDevelopment !== 'phrase') ||
+      (options.vocalSplit !== undefined && options.vocalSplit !== 'upper') ||
+      (options.sopranoRelay !== undefined && typeof options.sopranoRelay !== 'boolean') ||
+      (options.grooveEndBar !== undefined && (!Number.isSafeInteger(options.grooveEndBar) ||
+        options.grooveEndBar < 1 || options.grooveEndBar > 2048)) ||
       (options.grooveHarmony !== undefined && !['written-blocks', 'source-plan'].includes(options.grooveHarmony)) ||
       (options.harmonyColours !== undefined && !['printed', 'open'].includes(options.harmonyColours)) ||
       (options.sopranoDevelopment !== undefined && options.sopranoDevelopment !== 'whole-song') ||
@@ -552,6 +562,18 @@ export function validateProject(project: ScoreProject): string[] {
       !optionalText(options.bassPartId)
     )
       problems.push('编配选项无效。');
+    if (arrangement?.preferred !== undefined && typeof arrangement.preferred !== 'boolean')
+      problems.push('编配选用标记无效。');
+    if (arrangement?.feedback !== undefined && (!Array.isArray(arrangement.feedback) ||
+        arrangement.feedback.some(f => !f || !['busy','empty','fragmented','repeated','harmony','difficult'].includes(f.kind)
+          || !optionalText(f.partId) || !Number.isSafeInteger(f.first) || !Number.isSafeInteger(f.last)
+          || f.first < 1 || f.last < f.first || f.last > 2048))) problems.push('编配调整范围无效。');
+    if (arrangement?.decision !== undefined) {
+      const d = arrangement.decision;
+      if (!d || !boundedText(d.reason) || !Number.isSafeInteger(d.considered) || d.considered < 1 || d.considered > 3
+        || !Number.isSafeInteger(d.preview?.first) || !Number.isSafeInteger(d.preview?.last)
+        || d.preview.first < 1 || d.preview.last < d.preview.first || d.preview.last > 2048) problems.push('编配建议无效。');
+    }
     if (arrangement?.revision !== undefined && (!Number.isSafeInteger(arrangement.revision) || arrangement.revision < 1))
       problems.push('编配版本无效。');
     if (options?.formPlan !== undefined) {
