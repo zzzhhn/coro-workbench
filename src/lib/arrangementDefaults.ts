@@ -30,6 +30,8 @@ export function preferredArrangementLead(project: ScoreProject) {
     // more evidence than the piano patch or a generic imported track role.
     const singers = candidates.filter(part => lyricCount(part) >= 2);
     if (singers.length) return recommendLeadPart({ ...project, parts: singers });
+    const named = candidates.filter(part => /^(人声|主唱|声乐|主旋律|voice|vocals?|solo|lead vocal)$/i.test(part.name.trim()));
+    if (named.length === 1 && named[0].notes.filter(pitched).length >= 3) return named[0];
     const vocalParts = candidates.filter(part => vocalProgram(project, part) && part.notes.filter(pitched).length >= 3);
     if (vocalParts.length === 1) return vocalParts[0];
   }
@@ -74,7 +76,8 @@ function writtenHarmonySupportsLead(project: ScoreProject, lead: ScorePart, sour
 
 export function recommendArrangementMethod(project: ScoreProject, lead?: ScorePart): MethodRecommendation {
   if (!lead || project.source.kind === 'audio' ||
-    (!writtenLead(lead) && !vocalProgram(project, lead) && lyricCount(lead) < 2)) return {};
+    (!writtenLead(lead) && !vocalProgram(project, lead) && lyricCount(lead) < 2 &&
+      !/^(人声|主唱|声乐|主旋律|voice|vocals?|solo|lead vocal)$/i.test(lead.name.trim()))) return {};
 
   const selection = defaultChantSelection(project, lead.id);
   const sourceHarmony = !!selection.bassPartId && writtenHarmonySupportsLead(
@@ -140,6 +143,14 @@ export function changeArrangementMethod(
     ...(full ? { harmonyTexture: 'colored' as const, sopranoEnsemble: 'choir' as const, bassContinuity: 'chord' as const }
       : { harmonyTexture: undefined, sopranoEnsemble: undefined, bassContinuity: undefined }),
     grooveHarmony: method.engine === 'groove' ? options.grooveHarmony : undefined,
+    harmonyColours: method.engine === 'groove' ? options.harmonyColours : undefined,
+    groovePhrasing: method.engine === 'groove' ? options.groovePhrasing : undefined,
+    balladPhrasing: method.engine === 'jazz-ballad' || (method.engine === 'lyrical' && options.balladPhrasing !== 'comping')
+      ? options.balladPhrasing : undefined,
+    bassDevelopment: method.engine === 'groove' ? options.bassDevelopment : undefined,
+    vocalSplit: method.engine === 'groove' ? options.vocalSplit : undefined,
+    sopranoRelay: method.engine === 'groove' ? options.sopranoRelay : undefined,
+    grooveEndBar: method.engine === 'groove' ? options.grooveEndBar : undefined,
     engine: method.engine,
     accompanimentIds: method.accompanimentIds,
     bassPartId: method.bassPartId,

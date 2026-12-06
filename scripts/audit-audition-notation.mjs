@@ -289,9 +289,10 @@ function abcAudio(tune, abc) {
 
 // Use the caller's Vite instance and return the same MusicXML bytes just audited.
 export async function loadAuditionNotationAudit(vite) {
-  const [music, engraving, midiNotation] = await Promise.all([
+  const [music, engraving, midiNotation, connections] = await Promise.all([
     vite.ssrLoadModule('/src/lib/music.ts'), vite.ssrLoadModule('/src/lib/engraving.ts'),
     vite.ssrLoadModule('/src/lib/midiNotation.ts'),
+    vite.ssrLoadModule('/src/lib/noteConnections.ts'),
   ]);
   return (project) => {
     const len = wholeBar(project);
@@ -314,17 +315,20 @@ export async function loadAuditionNotationAudit(vite) {
     const abcScan = scan(abcRaw.rows, 'abc', len);
     const xmlScan = scan(xmlNotated.rows, 'xml', len);
     const semantic = project.parts.map((part, index) => {
-      const expected = pitched(notation.parts[index]);
+      const written = notation.parts[index];
+      // Compare sounding attacks, including explicit links that survive XML import.
+      // Keep the written comparison separate so a spelling change is still visible.
+      const expected = pitched({ notes: connections.tiedPerformanceNotes(written.notes) });
       const raw = decodedRaw.get(part.id) ?? [];
       const prepared = decodedRendered.get(part.id) ?? [];
-      const xmlEvents = pitched(fromXml.parts[index]);
+      const xmlEvents = pitched({ notes: connections.tiedPerformanceNotes(fromXml.parts[index]?.notes ?? []) });
       // ABC percussion symbols outside the explicit GM map retain their
       // display pitch until prepared. Check their pitch in prepared ABC and XML.
       const rawAbcPitchCompared = part.role !== 'percussion' ||
         expected.every(([midi]) => midi >= 35 && midi <= 81);
       return {
         part: part.id, rawAbcPitchCompared,
-        writtenProjectionVsRaw: compare(pitched(part), expected),
+        writtenProjectionVsRaw: compare(pitched(part), pitched(written)),
         rawAbcVsProjection: compare(expected, raw),
         preparedAbcVsProjection: compare(expected, prepared),
         xmlVsProjection: compare(expected, xmlEvents),

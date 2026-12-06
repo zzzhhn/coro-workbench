@@ -18,6 +18,22 @@ it('proposes only internal gaps, retains entry and late pickup, and honors prote
  expect(b.parts[0].notes.map(({start,...n})=>n)).toEqual(p.parts[0].notes.map(({start,...n})=>n));
  expect(b.parts[0].notes.at(-2)!.start).toBe(p.parts[0].notes.at(-2)!.start-16);
 });
+it.each([0, 5])('keeps a tritone and its written resolution together, transposed by %i', transpose => {
+  const p = fixture();
+  const template = p.parts[1];
+  // In the middle of the gap, B and F resolve to C and E. The cheapest
+  // pitch-distance shortcut instead repeats B and F, then jumps away.
+  p.parts = [p.parts[0], ...[[59, 60], [65, 64]].map(([tense, resolved], index) => ({
+    ...template, id: 'harmony-' + index, role: 'harmony' as const,
+    notes: template.notes.map((note, bar) => ({ ...note, id: note.id + '-' + index,
+      midi: transpose + ([5, 10].includes(bar) ? tense : resolved) })),
+  }))];
+  const options = { leadPartId: 'solo', protectedSpans: [{start: 20, end: 24}] };
+  expect(proposeInterludeCuts(p, options)[0].cut).toEqual({start: 28, end: 44});
+  // A replacement that resolves to the written pitches remains valid.
+  for (const part of p.parts.slice(1)) part.notes[10].midi = part.notes[6].midi;
+  expect(proposeInterludeCuts(p, options)[0].cut.start).toBe(24);
+});
 it('rejects cuts through Solo, protected material, overlap, fractions or invalid bounds',()=>{
  const p=fixture();for(const cuts of [[{start:0,end:4}],[{start:16,end:16}],[{start:16.5,end:20}],[{start:16,end:80}],[{start:16,end:24},{start:20,end:28}]])expect(()=>applyFormCuts(p,cuts,{leadPartId:'solo'})).toThrow();
  expect(()=>applyFormCuts(p,[{start:16,end:20}],{leadPartId:'solo',protectedSpans:[{start:18,end:24}]})).toThrow('protected');

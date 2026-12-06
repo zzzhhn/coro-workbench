@@ -158,7 +158,12 @@ export function compactSourceInterludes(source: ScoreProject, draft: ScoreProjec
         for (const line of lines.filter(line => !line.keyboard && line.clarity >= 0.72)) {
           const pitches = independentPitches(line, from, to, minimum);
           const motion = new Set(pitches.map(note => pc(note.midi!))).size;
-          if (motion >= 2) lostHook += 16 * motion;
+          // Count a hook-bearing bar once, even when several instruments
+          // double it. A fast run shouldn't outweigh several severed voices.
+          if (motion >= 2) {
+            lostHook += 12;
+            break;
+          }
         }
       }
       if (populated * 2 < (Math.floor(pickup.start / bar) * bar - span.start) / bar) return Infinity;

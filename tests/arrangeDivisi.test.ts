@@ -129,3 +129,31 @@ describe('choir divisi', () => {
     }
   });
 });
+
+it('lets S2 pick up a recurring backing rhythm during S1 rests, with space for a later written entrance', () => {
+  const choir = fixture();
+  choir.parts[1].notes = [];
+  const guide = choir.parts.pop()!;
+  const lead = choir.parts[0];
+  const source = { ...choir, parts: [lead, guide], arrangement: undefined };
+  const cell = (offset: number) => [67, 72, 67].map((midi, j) => ({
+    id: 'riff-' + offset + '-' + j, start: offset + 2 + j * .75, duration: .25, midi, velocity: .65,
+  }));
+  guide.notes = cell(0);
+  const options = choir.arrangement!.options;
+  options.engine = 'groove';
+  options.leadPartId = lead.id;
+  options.sopranoRelay = true;
+  const s2 = () => arrangeDivisi(choir, ['S'], source).parts.find(p => p.id === 'voice-s2');
+  expect(s2()).toBeUndefined();
+  guide.notes.push(...cell(8), ...cell(16));
+  const result = s2()!;
+  expect(result.notes.slice(0, 3).map(n => n.start)).toEqual([2, 2.75, 3.5]);
+  expect(result.notes.every(n => n.duration >= .5 && [67, 72].includes(n.midi!))).toBe(true);
+  expect(new Set(result.notes.map(n => n.midi)).size).toBe(2);
+  expect(s2()).toEqual(result);
+  choir.chords[0] = { start: 0, duration: 4, symbol: 'N.C.', pitches: [] };
+  expect(s2()!.notes[0].start).toBeGreaterThanOrEqual(8);
+  options.sopranoRelay = false;
+  expect(s2()).toBeUndefined();
+});

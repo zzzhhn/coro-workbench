@@ -37,13 +37,19 @@ const vite = await createServer({
 });
 try {
   const { importScoreFile } = await vite.ssrLoadModule('/src/lib/import.ts');
-  const { generateArrangementVersion } = await vite.ssrLoadModule('/src/lib/arrangementVersions.ts');
+  const { generateArrangementVersion, generateRecommendedVersion } = await vite.ssrLoadModule('/src/lib/arrangementVersions.ts');
+  const { recommendDraft, smallChoir } = await vite.ssrLoadModule('/src/lib/arrangementAdvisor.ts');
+  const { preferredArrangementLead } = await vite.ssrLoadModule('/src/lib/arrangementDefaults.ts');
+  const local = freeze?.policy.mode === 'local-1';
+  if (local && drafts.some(r => !r.path || !r.sourceSha256 || !Number.isInteger(r.leadIndex))) {
+    throw Error('Admit all four sources before generating any first draft.');
+  }
   const { beatsPerBar, validateProject } = await vite.ssrLoadModule('/src/lib/music.ts');
   for (const record of drafts) {
     if (!/^[a-z0-9][a-z0-9-]*$/.test(record.id)) throw Error('Invalid development ID');
     const dir = join(
       outputDir,
-      sealed && freeze.policy.mode !== 'rule' ? 'holdout-inputs' : sealed ? 'first' : 'drafts',
+      sealed && !local && freeze.policy.mode !== 'rule' ? 'holdout-inputs' : sealed ? 'first' : 'drafts',
       record.id,
     );
     if (freeze && (!record.path || !record.sourceSha256 || !Number.isInteger(record.leadIndex)))
@@ -82,19 +88,25 @@ try {
       percussion: false,
       leadPartId: lead.id,
     };
-    const { project } = generateArrangementVersion(source, options);
+    if (local && preferredArrangementLead(source)?.id !== lead.id)
+      throw Error(record.id + ': automatic lead differs from the admitted melody. Record as requiring confirmation.');
+    const { project } = local
+      ? generateRecommendedVersion(source, recommendDraft(source, lead, smallChoir))
+      : generateArrangementVersion(source, options);
     const musicalNotes = (part) => part.notes.filter((n) => n.midi !== null).map(({ id: _id, ...n }) => n);
-    if (JSON.stringify(musicalNotes(project.parts[0])) !== JSON.stringify(musicalNotes(lead)))
+    // local-1 checks the sounding melody against the mapped source in the same
+    // verifier as the workbench. Legacy rule drafts must be literal copies.
+    if (!local && JSON.stringify(musicalNotes(project.parts[0])) !== JSON.stringify(musicalNotes(lead)))
       throw Error('Solo changed: ' + record.id);
     if (validateProject(project).length || project.parts.length !== 5)
       throw Error('Invalid draft: ' + record.id);
     const bar = beatsPerBar(source);
-    const byBar = Array.from({ length: source.measures }, (_, i) => {
+    const byBar = Array.from({ length: project.measures }, (_, i) => {
       const from = i * bar,
         end = from + bar;
       const attacks = (p) => p.notes.filter((n) => n.midi !== null && n.start >= from && n.start < end);
-      const solo = attacks(lead);
-      const sustained = lead.notes.some(
+      const solo = attacks(project.parts[0]);
+      const sustained = project.parts[0].notes.some(
         (n) => n.midi !== null && n.start < end && n.start + n.duration > from,
       );
       const upper = project.parts.slice(1, 4).map(attacks);
@@ -127,10 +139,11 @@ try {
       ...(freeze ? { freeze } : {}),
       sourceParts: source.parts.map((p) => p.name),
       leadIndex: record.leadIndex,
-      measures: source.measures,
+      measures: project.measures,
+      ...(local ? {sourceMeasures:source.measures,decision:project.arrangement.decision,options:project.arrangement.options} : {}),
       meter: source.timeSignature,
       tempo: source.tempo,
-      durationSeconds: (source.measures * bar * 60) / source.tempo,
+      durationSeconds: (project.measures * bar * 60) / source.tempo,
       originalChords: source.chords.length,
       warnings: source.source.warnings,
       issue,

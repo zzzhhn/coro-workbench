@@ -21,7 +21,7 @@ const sampleRate = 44100;
 const sourceKit = process.argv.includes('--source-kit');
 const scoreFile = sourceKit ? 'score.json' : 'arrangement.json';
 const auditionNames = project => sourceKit ? ['mix','drums'] : ['mix', 'solo', 's', 'a', 't', 'b',
-  ...['s2','a2','t2','b2','vp'].filter(label => partFor(project, label))];
+  ...['s2','a2','t2','bar','b2','vp'].filter(label => partFor(project, label))];
 const target = { integratedLUFS: -23, limiterTruePeakDBTP: -2, acceptedTruePeakDBTP: -1.5, loudnessToleranceLU: .25 };
 const samplerSourceSHA256 = createHash('sha256').update(await readFile(join(root, 'src/lib/audio.ts'))).digest('hex');
 const choirBankSHA256 = createHash('sha256').update(await readFile(join(root, 'public/soundfonts/choir_aahs.json'))).digest('hex');
@@ -172,7 +172,8 @@ function partFor(project, label) {
 }
 
 function renderingSignature(project, ids) {
-  const relevantNotes = ['midi', 'start', 'duration', 'velocity', 'articulation', 'dynamic', 'dynamicScope', 'arpeggio', 'arpeggioDirection', 'arpeggioNumber', 'arpeggioOffset', 'staff', 'voice'];
+  const relevantNotes = ['midi', 'start', 'duration', 'velocity', 'articulation', 'dynamic', 'dynamicScope', 'arpeggio', 'arpeggioDirection', 'arpeggioNumber', 'arpeggioOffset', 'staff', 'voice', 'tieTo'];
+  if (project.parts.some(p => p.notes.some(n => n.tieTo))) relevantNotes.push('id');
   const signature = { rendererSignature, choirBankSHA256, tempo: project.tempo, timeSignature: project.timeSignature, measures: project.measures,
     parts: project.parts.filter(p => !ids || ids.includes(p.id)).map(p => ({ instrument: p.instrument, program: p.program, role: p.role, volume: p.volume, pan: p.pan ?? 0, pedals: p.pedals, pedalSustain: p.pedalSustain,
       notes: p.notes.map(n => Object.fromEntries(relevantNotes.filter(k => n[k] !== undefined).map(k => [k, n[k]]))) })) };

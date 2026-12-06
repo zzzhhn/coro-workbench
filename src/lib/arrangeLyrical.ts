@@ -215,7 +215,7 @@ function sustainCommonTone(notes: NoteEvent[], next: NoteEvent) {
 export function arrangeLyrical(source: ScoreProject, options: ArrangementOptions): ScoreProject {
   const writtenForm = source.source.arrangementSections;
   const supplied = validWrittenSections(writtenForm, source.measures) ? writtenForm : undefined;
-  const fallback = defaultArrangementPlan(source);
+  const fallback = defaultArrangementPlan(source,options.policy && options.leadPartId);
   const frozen = frozenFormPlan(options, source.measures);
   const form = frozen?.sections ?? supplied ?? fallback.sections;
   const plan = frozen ?? {

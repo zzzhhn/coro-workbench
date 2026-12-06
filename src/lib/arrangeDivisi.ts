@@ -3,6 +3,8 @@ import { parseChord } from './chordSymbols';
 import { beatsPerBar } from './music';
 import type { NoteEvent, ScorePart, ScoreProject } from './types';
 import { MIN_BREATH_SECONDS, planVocalBreaths } from './vocalBreathing';
+import { splitWrittenVocals } from './writtenVocalSplit';
+import { sopranoRelays } from './sopranoRelay';
 
 export type DivisiVoice = 'S' | 'A' | 'T' | 'B';
 
@@ -84,7 +86,9 @@ function phraseWindows(project: ScoreProject, bar: number): Window[] {
 
 function writePart(
   project: ScoreProject, voice: DivisiVoice, parts: Map<string, ScorePart>, windows: Window[], bar: number,
-): ScorePart | undefined {
+  reserved: NoteEvent[] = [],
+  source?: ScoreProject,
+): { part: ScorePart; relays: ReturnType<typeof sopranoRelays> } | undefined {
   const primaryId = `voice-${voice.toLowerCase()}`;
   const primary = parts.get(primaryId);
   if (!primary) return undefined;
@@ -126,6 +130,7 @@ function writePart(
   }
 
   const phrases = windows.flatMap((window) => {
+    if (reserved.some(n => n.start < window.end + breath - EPS && n.start + n.duration > window.start - breath + EPS)) return [];
     const notes: Candidate[] = [];
     for (const slot of window.slots) {
       const full = fit(slot, notes.at(-1));
@@ -153,8 +158,6 @@ function writePart(
     const spaced = selected.every(({ window }) => phrase.window.start - window.end >= bar - EPS || window.start - phrase.window.end >= bar - EPS);
     if (spaced) selected.push(phrase);
   }
-  if (!selected.length) return undefined;
-
   const line: NoteEvent[] = [];
   for (const { window, notes } of selected.sort((a, b) => a.window.start - b.window.start)) {
     for (const { start, end, pitch } of notes) {
@@ -173,26 +176,40 @@ function writePart(
   }
   let breathId = 0;
   const notes = planVocalBreaths(line, project.tempo, bar, 7, () => `${id}-breath-${++breathId}`, 0.38).notes;
+  if (reserved.length) notes.push(...reserved);
+  const relays = voice === 'S' && source ? sopranoRelays(source, project, notes) : [];
+  notes.push(...relays.flatMap(phrase => phrase.notes));
+  if (!notes.length) return undefined;
+  notes.sort((a,b) => a.start - b.start);
   const { instrument, clef, program, color, pan, volume } = primary;
-  return { id, name, shortName: `${voice}2`, role: primary.role, instrument, clef, program, color, pan, range,
-    volume: volume * 0.8, notes, muted: false, solo: false };
+  return { relays, part: { id, name, shortName: `${voice}2`, role: primary.role, instrument, clef, program, color, pan, range,
+    volume: volume * 0.8, notes, muted: false, solo: false } };
 }
 
-/** Layer selected splits on an existing Solo + SATB without altering its written parts. */
-export function arrangeDivisi(project: ScoreProject, divisions: readonly DivisiVoice[]): ScoreProject {
+/** Divisi is additive unless the caller explicitly requests written vocal redistribution. */
+export function arrangeDivisi(project: ScoreProject, divisions: readonly DivisiVoice[], source?: ScoreProject): ScoreProject {
   if (!divisions.length || !PRIMARY.every((id) => project.parts.some((part) => part.id === id))) return project;
+  const options = project.arrangement?.options;
+  const separate = options?.engine === 'groove' && options.vocalSplit === 'upper' && divisions.includes('S')
+    && project.parts.some(p => p.id === 'solo') && !project.parts.some(p => p.id === 'voice-s2');
+  const priorWarnings = separate ? new Set(inspectArrangement(project).warnings) : undefined;
+  if (separate) project = { ...project, parts: structuredClone(project.parts) };
+  const written = separate ? splitWrittenVocals(project, VOICES.S.range) : undefined;
   const bar = beatsPerBar(project);
   const windows = phraseWindows(project, bar);
   const parts = new Map(project.parts.map((part) => [part.id, part]));
   const added = new Map<string, ScorePart>();
+  const backing = options?.engine === 'groove' && options.sopranoRelay ? source : undefined;
+  const relays: ReturnType<typeof sopranoRelays> = [];
   for (const voice of ['S', 'A', 'T', 'B'] as const) {
     if (!divisions.includes(voice) || parts.has(`voice-${voice.toLowerCase()}2`)) continue;
-    const split = writePart(project, voice, parts, windows, bar);
+    const split = writePart(project, voice, parts, windows, bar, voice === 'S' ? written?.second : undefined, backing);
     if (!split) continue;
-    parts.set(split.id, split);
-    added.set(split.id, split);
+    relays.push(...split.relays);
+    parts.set(split.part.id, split.part);
+    added.set(split.part.id, split.part);
   }
-  if (!added.size) return project;
+  if (!added.size && !written?.count) return project;
   const next: ScoreProject = {
     ...project,
     parts: project.parts.flatMap((part) => {
@@ -204,11 +221,31 @@ export function arrangeDivisi(project: ScoreProject, divisions: readonly DivisiV
   };
   if (project.arrangement) {
     const report = project.arrangement.report;
+    const relayChanges = relays.length
+      ? [`S2 接唱 ${relays.length} 句，节奏取自 ${[...new Set(relays.map(p => p.track))].join('、')}。`] : [];
+    if (written?.count) {
+      if (added.has('voice-s2')) {
+        const first = parts.get('voice-s')!;
+        first.name = 'Soprano I';
+        first.shortName = 'S1';
+      }
+      const inspection = inspectArrangement(next);
+      const solo = parts.get('solo')!;
+      const until = (options?.grooveEndBar ?? project.measures) * bar;
+      const extra = (added.get('voice-s2')?.notes.filter(n => n.start < until).length ?? 0) - written.second.length;
+      if (written.unmapped) inspection.warnings.push(`原谱有 ${written.unmapped} 个叠唱音超出可用声部，请核对。`);
+      const changes = [`Solo 唱上声线（${solo.notes.length} 音）。原谱叠唱分出 ${written.count} 音，S2 承接 ${written.second.length} 音，另有 ${extra} 个独立伴唱音。`,
+        ...relayChanges, ...report.changes.slice(1)];
+      const notices = report.warnings.filter(w => !priorWarnings?.has(w));
+      next.arrangement = { ...project.arrangement, report: { ...inspection, changes,
+        warnings: [...new Set([...inspection.warnings, ...notices])] } };
+      return next;
+    }
     const inspection = inspectArrangement({ ...next, parts: [...added.values()] });
     next.arrangement = { ...project.arrangement, report: {
       ...report,
       warnings: [...new Set([...report.warnings, ...inspection.warnings])],
-      changes: [...report.changes, `分部：${[...added.values()].map(({ shortName }) => shortName).join('、')} 在有和弦依据的段落加入。`],
+      changes: [...report.changes, ...relayChanges, `分部：${[...added.values()].map(({ shortName }) => shortName).join('、')} 在有和弦依据的段落加入。`],
       ranges: [...report.ranges, ...inspection.ranges],
       breathing: [...(report.breathing ?? []), ...(inspection.breathing ?? [])],
     } };
