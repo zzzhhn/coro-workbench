@@ -2,6 +2,7 @@ import type { NoteEvent, ScorePart, ScoreProject } from './types';
 import { validateProject } from './music';
 import { noteAttackAccent, noteGateRatio, notePlaybackLevel } from './dynamics';
 import { performanceNotes } from './performance';
+import { scoreClock } from './scoreClock';
 import { scheduleDrumHit } from './drumKitAudio';
 import { vocalStroke } from './vocalPercussionAudio';
 
@@ -20,6 +21,8 @@ export interface PlaybackOptions {
   loop: boolean;
   loopStart: number;
   loopEnd: number;
+  /** One-shot score excerpt; leave the user's rehearsal loop unchanged. */
+  stopAt?: number;
   metronome: boolean;
   countIn: boolean;
   sourceUrl?: string;
@@ -293,12 +296,14 @@ export class PlaybackEngine {
   private generation = 0;
   private nodes = new Set<AudioScheduledSourceNode>();
   private partGains = new Map<string, GainNode>();
+  private mixerLevels = new Map<string, number>();
   private project?: ScoreProject;
   private events: Array<{ part: ScorePart; note: NoteEvent }> = [];
   private index = 0;
   private nextClick = 0;
   private anchorBeat = 0;
   private anchorTime = 0;
+  private clock!: ReturnType<typeof scoreClock>;
   private beat = 0;
   private playing = false;
   private options?: PlaybackOptions;
@@ -346,7 +351,12 @@ export class PlaybackEngine {
     this.analyser = context.createAnalyser();
     this.analyser.fftSize = 512;
     this.master.connect(compressor);
-    compressor.connect(this.analyser);
+    // Adjust monitoring after compression. Preview, playback and the click
+    // share this bus, while the offline mix keeps its original level.
+    const monitor = context.createGain();
+    monitor.gain.value = 1.2;
+    compressor.connect(monitor);
+    monitor.connect(this.analyser);
     this.analyser.connect(context.destination);
     return context;
   }
@@ -446,6 +456,7 @@ export class PlaybackEngine {
     const context = await this.ready();
     if (generation !== this.generation) return;
     this.project = project;
+    this.clock = scoreClock(project);
     options = normalizedLoop(project, options);
     this.options = options;
     const total =
@@ -490,6 +501,7 @@ export class PlaybackEngine {
         this.partGains.set(part.id, gain);
         this.partPanners.push(panner);
       }
+      this.mixerLevels.clear();
       this.updateMixer(project.parts);
     }
     this.events = project.parts
@@ -531,7 +543,8 @@ export class PlaybackEngine {
       return;
     }
     this.restartedForClock = true;
-    await this.play(project, { ...options, startBeat: beat, countIn: false });
+    // Recovery must use the latest faders, not the mix captured at Play.
+    await this.play(this.project ?? project, { ...options, startBeat: beat, countIn: false });
   }
   private restartedForClock = false;
   /** Called with a user-facing message when audio output cannot be recovered. */
@@ -547,11 +560,10 @@ export class PlaybackEngine {
   private tick() {
     if (!this.playing || !this.context || !this.project || !this.options) return;
     const { context, project, options } = this;
-    const secondsPerBeat = 60 / project.tempo;
     const total =
       options.mode === 'source' ? sourceBeatLength(project) : project.measures * quarterBeats(project);
     const clickGrid = metronomeGrid(project);
-    const end = options.loop ? Math.min(total, options.loopEnd) : total;
+    const end = Math.min(total, options.loop ? options.loopEnd : options.stopAt ?? total);
     if (options.mode === 'source' && this.source) {
       const sourceTempo = project.originalAudio?.tempo ?? project.tempo;
       this.beat = Math.max(
@@ -592,20 +604,23 @@ export class PlaybackEngine {
       return;
     }
     const now = context.currentTime;
-    this.beat = Math.max(this.anchorBeat, this.anchorBeat + (now - this.anchorTime) / secondsPerBeat);
+    const clock = this.clock;
+    let origin = this.anchorTime - clock.seconds(this.anchorBeat);
+    this.beat = Math.max(this.anchorBeat, clock.beat(now - origin));
     if (this.beat >= end) {
       if (!options.loop) {
         this.pause();
-        this.beat = 0;
+        this.beat = options.stopAt === undefined ? 0 : options.startBeat;
         this.emit();
         return;
       }
-      this.anchorTime += (end - this.anchorBeat) * secondsPerBeat;
+      this.anchorTime = origin + clock.seconds(end);
       this.anchorBeat = options.loopStart;
-      this.beat = this.anchorBeat + Math.max(0, (now - this.anchorTime) / secondsPerBeat);
+      origin = this.anchorTime - clock.seconds(this.anchorBeat);
+      this.beat = Math.max(this.anchorBeat, clock.beat(now - origin));
       this.resetIndex();
     }
-    const horizon = this.anchorBeat + (now + 0.16 - this.anchorTime) / secondsPerBeat;
+    const horizon = clock.beat(now + 0.16 - origin);
     while (this.index < this.events.length) {
       const { part, note } = this.events[this.index];
       if (note.start >= end || note.start > horizon) break;
@@ -613,7 +628,7 @@ export class PlaybackEngine {
       const start = Math.max(note.start, this.anchorBeat);
       const noteEnd = Math.min(note.start + note.duration, end);
       if (noteEnd <= start) continue;
-      const time = this.anchorTime + (start - this.anchorBeat) * secondsPerBeat;
+      const time = origin + clock.seconds(start);
       const lateness = Math.max(0, now - time);
       this.track(
         scheduleNote(
@@ -622,14 +637,14 @@ export class PlaybackEngine {
           part,
           note,
           Math.max(now, time),
-          Math.max(0, (noteEnd - start) * secondsPerBeat - lateness),
-          (start - note.start) * secondsPerBeat + lateness,
+          Math.max(0, clock.seconds(noteEnd) - clock.seconds(start) - lateness),
+          clock.seconds(start) - clock.seconds(note.start) + lateness,
         ),
       );
     }
     if (options.metronome)
       while (this.nextClick <= horizon && this.nextClick < end) {
-        const time = this.anchorTime + (this.nextClick - this.anchorBeat) * secondsPerBeat;
+        const time = origin + clock.seconds(this.nextClick);
         if (time >= now - 0.015)
           this.track([
             click(context, this.master!, Math.max(now, time), this.nextClick % quarterBeats(project) < 0.01),
@@ -640,14 +655,23 @@ export class PlaybackEngine {
   }
   updateMixer(parts: ScorePart[]) {
     const solo = parts.some((part) => part.solo);
+    const now = this.context?.currentTime ?? 0;
+    const levels = new Map<string, number>();
     for (const part of parts) {
-      const gain = this.partGains.get(part.id);
-      if (gain && this.context)
-        gain.gain.setTargetAtTime(
-          part.muted || (solo && !part.solo) ? 0 : part.volume,
-          this.context.currentTime,
-          0.015,
-        );
+      const target = part.muted || (solo && !part.solo) ? 0 : part.volume;
+      levels.set(part.id, target);
+      const param = this.partGains.get(part.id)?.gain;
+      if (!param || this.mixerLevels.get(part.id) === target) continue;
+      // Supersede any unfinished drag. A finite end point also makes a
+      // zero-volume channel truly silent after the short anti-click fade.
+      param.cancelScheduledValues?.(now);
+      param.setTargetAtTime(target, now, 0.015);
+      param.setValueAtTime(target, now + 0.09);
+    }
+    this.mixerLevels = levels;
+    if (this.project && this.project.parts !== parts && this.project.parts.length === parts.length &&
+        this.project.parts.every((part, i) => part.id === parts[i].id)) {
+      this.project = { ...this.project, parts };
     }
   }
   setMetronome(enabled: boolean) {
@@ -698,10 +722,13 @@ export class PlaybackEngine {
   async audition(part: ScorePart, midi: number) {
     const context = await this.ready();
     if (part.role !== 'percussion') await decodeSample(context, bankFor(part), midi);
+    const preview = context.createGain();
+    preview.gain.value = this.mixerLevels.get(part.id) ?? (part.muted ? 0 : part.volume);
+    preview.connect(this.master!);
     this.track(
       scheduleNote(
         context,
-        this.master!,
+        preview,
         part,
         { id: 'preview', midi, start: 0, duration: 1, velocity: 0.6 },
         context.currentTime + 0.01,
@@ -756,7 +783,9 @@ export async function renderProjectAudioBuffer(
 ): Promise<AudioBuffer> {
   const errors = validateProject(project);
   if (errors.length) throw new Error(errors[0]);
-  const duration = (project.measures * quarterBeats(project) * 60) / project.tempo + 0.75;
+  const hardEnd = project.arrangement?.options.grooveEndBar === project.measures;
+  const clock = scoreClock(project);
+  const duration = clock.seconds(project.measures * quarterBeats(project)) + (hardEnd ? 0.015 : 0.75);
   if (duration > 1200) throw new Error('离线音频导出最多支持 20 分钟，请先裁减工程。');
   const context = new OfflineAudioContext(2, Math.ceil(duration * 44100), 44100);
   const selected = {
@@ -785,8 +814,8 @@ export async function renderProjectAudioBuffer(
         gain,
         part,
         note,
-        (note.start * 60) / project.tempo + 0.015,
-        (note.duration * 60) / project.tempo,
+        clock.seconds(note.start) + 0.015,
+        clock.seconds(note.start + note.duration) - clock.seconds(note.start),
       );
   }
   const buffer = await context.startRendering();

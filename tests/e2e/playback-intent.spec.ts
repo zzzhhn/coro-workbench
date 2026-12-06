@@ -8,7 +8,7 @@ declare global {
   interface Window {
     pendingMedia: PendingMedia[];
     mediaPauses: number;
-    mixerTargets: number[];
+    mixerChannels: GainNode[];
     sourceStarts: { file: string; seconds: number }[];
   }
 }
@@ -153,12 +153,12 @@ test('the score starts with the audition mix chosen while the soundfonts load', 
   source.parts = source.parts.slice(0, 2).map((part, index) => ({ ...part, volume: index === 0 ? .7 : .53 }));
   await page.addInitScript((source) => {
     localStorage.setItem('coro.session.v1', JSON.stringify({ source, active: 'source', savedAt: source.updatedAt }));
-    window.mixerTargets = [];
-    const setTarget = AudioParam.prototype.setTargetAtTime;
-    AudioParam.prototype.setTargetAtTime = function (target, start, constant) {
-      if (constant === .015) window.mixerTargets.push(target);
-      return setTarget.call(this, target, start, constant);
-    };
+    window.mixerChannels = [];
+    const connect = AudioNode.prototype.connect;
+    AudioNode.prototype.connect = function (this: AudioNode, target: AudioNode, ...args: number[]) {
+      if (this instanceof GainNode && target instanceof StereoPannerNode) window.mixerChannels.push(this);
+      return Reflect.apply(connect, this, [target, ...args]);
+    } as typeof connect;
   }, source);
   let release!: () => void;
   const loading = new Promise<void>((resolve) => { release = resolve; });
@@ -176,8 +176,9 @@ test('the score starts with the audition mix chosen while the soundfonts load', 
     await expect(page.getByRole('button', { name: '恢复混音', exact: true })).toBeVisible();
     release();
     await expect(page.getByRole('button', { name: '暂停', exact: true })).toBeVisible();
-    const targets = await page.evaluate(() => window.mixerTargets.slice(-2));
-    expect(targets).toEqual([.7, 0]);
+    await expect.poll(() => page.evaluate(() =>
+      window.mixerChannels.slice(-2).map(channel => Number(channel.gain.value.toFixed(3))),
+    )).toEqual([.7, 0]);
   } finally {
     release();
   }
