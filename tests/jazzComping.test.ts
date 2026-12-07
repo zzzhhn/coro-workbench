@@ -1,3 +1,4 @@
+import { readPhraseGroove } from '../src/lib/phraseGroove';
 import { describe, expect, it } from 'vitest';
 import { createBlankProject } from '../src/lib/demo';
 import { recommendDraft, smallChoir } from '../src/lib/arrangementAdvisor';
@@ -148,5 +149,90 @@ describe('syncopated ballad ensemble', () => {
     expect(p.parts[2].notes[0].start).toBe(0.5);
     expect(q.parts[2].notes[0].start).toBe(0.75);
     expect(music(p)[0]).toEqual(music(q)[0]);
+  });
+});
+
+describe('phrase task groups', () => {
+  const grouped = (s: ScoreProject) =>
+    generateArrangementVersion(s, { ...suggest(s), engine: 'jazz-ballad', balladPhrasing: 'phrase-groups' })
+      .project;
+  it('preserves solo and chart, stays deterministic and leaves the earlier route selectable', () => {
+    const s = score(),
+      before = structuredClone(s),
+      p = grouped(s);
+    expect(s).toEqual(before);
+    expect(music(p)[0]).toEqual(music(s)[0]);
+    expect(p.chords).toEqual(s.chords);
+    expect(music(p)).toEqual(music(grouped(s)));
+    expect(music(p)).not.toEqual(music(gen(s)));
+    expect(suggest(s).balladPhrasing).toBe('comping');
+    for (const t of p.parts.slice(1))
+      for (const [i, n] of t.notes.entries()) {
+        expect(n.duration).toBeGreaterThanOrEqual(0.5 - 1e-6);
+        if (i) expect(t.notes[i - 1].start + t.notes[i - 1].duration).toBeLessThanOrEqual(n.start + 1e-6);
+      }
+  });
+  it('uses a local change of keyboard player, not a union of unrelated solo lines', () => {
+    const s = score(),
+      keys = s.parts[1],
+      other = { ...keys, id: 'other', notes: keys.notes.filter((n) => n.start >= 16) };
+    keys.notes = keys.notes.filter((n) => n.start < 16);
+    s.parts.push(other);
+    expect(music(grouped(s))).toEqual(music(grouped(score())));
+    const soloLines = [60, 64].map((midi) => ({
+      ...keys,
+      id: String(midi),
+      notes: keys.notes.filter((n) => n.midi === midi),
+    }));
+    s.parts = [s.parts[0], ...soloLines];
+    expect(readPhraseGroove(s, s.parts[0].id)).toBeUndefined();
+    expect(music(grouped(s))).toEqual(
+      music(
+        generateArrangementVersion(s, {
+          ...suggest(s),
+          engine: 'jazz-ballad',
+          balladPhrasing: 'source-phrases',
+        }).project,
+      ),
+    );
+  });
+  it('requires an independent clock to compensate for a consistent delay, never straightens triplets', () => {
+    const s = score(false),
+      keys = s.parts[1];
+    const low = { ...keys, role: 'bass' as const, id: 'low', notes: keys.notes.filter((n) => n.midi! < 52) };
+    keys.notes = keys.notes.filter((n) => n.midi! >= 52);
+    for (const n of keys.notes) n.start += 0.1;
+    expect(readPhraseGroove(s, s.parts[0].id)).toBeUndefined();
+    s.parts.push(low);
+    expect(readPhraseGroove(s, s.parts[0].id)).toBeDefined();
+    for (const n of keys.notes) n.start = Math.floor(n.start) + 1 / 3;
+    expect(readPhraseGroove(s, s.parts[0].id)).toBeUndefined();
+    s.timeSignature = [3, 4];
+    expect(readPhraseGroove(s, s.parts[0].id)).toBeUndefined();
+  });
+});
+
+describe('recurring bass and chord exchanges', () => {
+  it('keeps a repeating offbeat stack together instead of inventing passing notes or picking different hits under different lyrics', () => {
+    const s = score();
+    // A low ostinato alternates with the same chord. No new pitch is played on the repeats.
+    const keys = s.parts[1];
+    keys.notes = keys.notes.filter((n) => n.start % 4 !== 0 || n.midi! < 53);
+    const plan = readPhraseGroove(s, s.parts[0].id)!;
+    const pattern = [0.5, 1.25, 2.25, 2.75, 3.5];
+    expect(plan.plan(0, 4, s.parts[0].notes, false, 0, 16).hits).toEqual(pattern);
+    expect(plan.plan(0, 4, [], false, 0, 16).hits).toEqual(pattern);
+    expect(plan.plan(0, 4, [], true, 0, 16).hits.length).toBeLessThan(pattern.length);
+    const p = generateArrangementVersion(s, {
+      ...suggest(s),
+      engine: 'jazz-ballad',
+      balladPhrasing: 'phrase-groups',
+    }).project;
+    for (const voice of p.parts.slice(1, 4)) {
+      const row = voice.notes.filter((n) => n.start < 4);
+      expect(row.map((n) => n.start)).toEqual(pattern);
+      expect(new Set(row.map((n) => n.midi)).size).toBe(1);
+    }
+    expect(p.parts[4].notes.filter((n) => n.start < 4).map((n) => n.start)).toEqual([0, 1, 2, 3]);
   });
 });

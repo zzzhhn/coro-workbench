@@ -1,3 +1,4 @@
+import type { GroupPlan, readPhraseGroove } from './phraseGroove';
 import { parseChord } from './chordSymbols';
 import type { ArrangementSectionPlan, ChordEvent, NoteEvent, ScoreProject } from './types';
 
@@ -11,8 +12,15 @@ export interface JazzSlot extends ChordEvent {
   bassPc: number;
   root: number;
 }
+type Groove = ReturnType<typeof readPhraseGroove>;
 type Form = 'S' | 'A' | 'T' | 'B';
-type ChordStroke = JazzSlot & { target: number; lift: boolean; cadence: boolean; opening: boolean };
+type ChordStroke = JazzSlot & {
+  group?: GroupPlan;
+  target: number;
+  lift: boolean;
+  cadence: boolean;
+  opening: boolean;
+};
 type Notes = Record<Form, NoteEvent[]>;
 type Pulse = { beat: number; pitches: number[] };
 
@@ -72,7 +80,7 @@ function upperWindows(slots: JazzSlot[]) {
   return result;
 }
 
-function strokes(slots: JazzSlot[], pulses: Pulse[], lead: NoteEvent[], easy: boolean) {
+function strokes(slots: JazzSlot[], pulses: Pulse[], lead: NoteEvent[], easy: boolean, groove?: Groove) {
   const windows = upperWindows(slots);
   const rows: ChordStroke[] = [];
   const heard = new Set<string>();
@@ -102,7 +110,15 @@ function strokes(slots: JazzSlot[], pulses: Pulse[], lead: NoteEvent[], easy: bo
       // Leave a pocket after the bass attack. Subselect actual strokes by their
       // separation, lyric clearance and the location of the next phrase.
       const first = off.find((t) => t - start <= 1 + eps) ?? attacks[0]?.beat ?? start;
-      const hits = [first];
+      const group = groove?.plan(
+        start,
+        end,
+        lead,
+        easy,
+        (section.startBar - 1) * 4,
+        (section.startBar - 1 + section.bars) * 4,
+      );
+      const hits = group?.hits ?? [first];
       const limit =
         space || (cadence && end - start < 3)
           ? 1
@@ -114,7 +130,7 @@ function strokes(slots: JazzSlot[], pulses: Pulse[], lead: NoteEvent[], easy: bo
                 ? 3
                 : 2;
       const spacing = easy ? 1 : 0.75;
-      while (hits.length < limit) {
+      while (!group && hits.length < limit) {
         let best = -Infinity,
           pick: number | undefined;
         for (const t of off) {
@@ -151,12 +167,14 @@ function strokes(slots: JazzSlot[], pulses: Pulse[], lead: NoteEvent[], easy: bo
         // stroke, leaving the first statement of the extensions intact.
         const fifth = pc(w.root + 7);
         const fill =
+          !group?.lowHits &&
           j > 0 &&
           !easy &&
           !w.pitches.some((n) => pc(n) === fifth) &&
           parseChord(w.symbol)?.pitches.some((n) => pc(n) === fifth);
         rows.push({
           ...w,
+          group,
           pitches: fill ? [...w.pitches, 48 + fifth] : w.pitches,
           start: at,
           end: until,
@@ -202,6 +220,7 @@ function bassLine(
   easy: boolean,
   transpose: number,
   lead: NoteEvent[],
+  rows: ChordStroke[],
 ) {
   for (const [i, w] of slots.entries()) {
     const conflicts = (pitch: number) =>
@@ -222,6 +241,21 @@ function bassLine(
         (p) =>
           inside(p.beat, from, end) && p.pitches.length === 1 && pc(p.pitches[0] + transpose) === w.bassPc,
       );
+      const exchange = rows.find((r) => r.opening && r.group?.lowHits && inside(r.start, from, end));
+      if (exchange && exchange.end <= end && w.section.bass !== 'sustain' && w.section.kind !== 'outro') {
+        const attacks = [
+          from,
+          ...exchange.group!.lowHits!.filter(
+            (t) => t >= from + 0.75 && end - t >= 0.5 && local.some((p) => p.beat === t),
+          ),
+        ];
+        for (const [k, t] of attacks.entries()) {
+          const until = attacks[k + 1] ?? end;
+          add(notes, 'B', t, until, root, k ? 'dm' : 'Dum', gain * (k ? 0.86 : 1));
+        }
+        from = end;
+        continue;
+      }
       const down = local.find((p) => p.beat - from >= 1.5 && end - p.beat >= 1);
       const phraseEnd = end === w.end && (!next || next.start > end + eps);
       if (!down || phraseEnd || w.section.kind === 'outro' || w.section.bass === 'sustain') {
@@ -317,11 +351,24 @@ export function writeComping(
   transpose: number,
   tempo: number,
   voice: (frames: ChordStroke[]) => number[][],
+  groove?: Groove,
 ) {
   const notes: Notes = { S: [], A: [], T: [], B: [] };
-  bassLine(notes, slots, pulses, bass, easy, transpose, lead);
-  const rows = strokes(slots, pulses, lead, easy);
-  const stack = voice(rows);
+  const rows = strokes(slots, pulses, lead, easy, groove);
+  bassLine(notes, slots, pulses, bass, easy, transpose, lead, rows);
+  // Solve one voicing over the complete repeated figure. Repeated strokes
+  // change the articulation, not the chord or its inversion.
+  const frames: ChordStroke[] = [];
+  const frameIndex = rows.map((row) => {
+    const last = frames.at(-1);
+    if (row.group?.lowHits && last && last.group === row.group) {
+      last.end = row.end;
+      last.duration = last.end - last.start;
+    } else frames.push({ ...row });
+    return frames.length - 1;
+  });
+  const voicings = voice(frames);
+  const stack = frameIndex.map((i) => voicings[i]);
   for (const [i, row] of rows.entries()) {
     const gain = 0.39 + row.section.energy * 0.058;
     const quiet = row.section.kind === 'outro' || row.section.texture === 'sparse';
@@ -337,18 +384,32 @@ export function writeComping(
       );
       const previous = notes[key].at(-1);
       // Keep one guide tone in the air while the others re-articulate.
-      const carry =
-        (key === 'T' && !row.lift) ||
-        (key === 'A' && row.lift && row.section.energy < 4) ||
-        (key === 'S' && quiet) ||
-        (held && previous?.midi === pitch && notes[key].at(-2)?.midi === pitch);
-      const sustain = quiet || row.cadence || easy || (carry && held);
+      const carry = row.group?.lowHits
+        ? false
+        : row.group
+          ? key === row.group.anchor || row.group.task === 'hold'
+          : (key === 'T' && !row.lift) ||
+            (key === 'A' && row.lift && row.section.energy < 4) ||
+            (key === 'S' && quiet) ||
+            (held && previous?.midi === pitch && notes[key].at(-2)?.midi === pitch);
+      const sustain = row.group
+        ? !!row.group.lowHits || row.group.task === 'hold' || row.cadence || easy || carry
+        : quiet || row.cadence || easy || (carry && held);
       const gate = sustain
         ? row.duration
         : Math.min(row.duration, row.duration >= 1 ? row.duration - 0.25 : 0.5);
       const to = Math.min(row.start + gate, singer?.start ?? Infinity, bass?.start ?? Infinity);
       if (to - row.start < 0.5 - eps) continue;
-      if (!row.opening && carry && previous?.midi === pitch && Math.abs(finish(previous) - row.start) < eps) {
+      if (
+        (!row.opening ||
+          (row.group &&
+            previous &&
+            rows[i - 1]?.section.id === row.section.id &&
+            row.start - previous.start < tempo / 10)) &&
+        carry &&
+        previous?.midi === pitch &&
+        Math.abs(finish(previous) - row.start) < eps
+      ) {
         previous.duration = to - previous.start;
         continue;
       }
@@ -365,6 +426,6 @@ export function writeComping(
       );
     }
   }
-  if (!easy) relay(notes, rows, lead, tempo);
+  if (!easy && !groove) relay(notes, rows, lead, tempo);
   return notes;
 }

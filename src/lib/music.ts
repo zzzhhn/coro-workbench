@@ -537,7 +537,7 @@ export function validateProject(project: ScoreProject): string[] {
       (options.divisi !== undefined && (!Array.isArray(options.divisi) || options.divisi.length > 4 ||
         options.divisi.some(voice => !['S', 'A', 'T', 'B'].includes(voice)) || new Set(options.divisi).size !== options.divisi.length)) ||
       (options.balladPhrasing !== undefined && options.balladPhrasing !== 'source-phrases' &&
-        !(options.engine === 'jazz-ballad' && options.balladPhrasing === 'comping')) ||
+        !(options.engine === 'jazz-ballad' && (options.balladPhrasing === 'comping' || options.balladPhrasing === 'phrase-groups'))) ||
       (options.sourceInterludes !== undefined && options.sourceInterludes !== 'preserve' && options.sourceInterludes !== 'compact') ||
       (options.variant !== undefined && (!Number.isSafeInteger(options.variant) || options.variant < 0)) ||
       (options.engine !== undefined && !Object.hasOwn(arrangementMethods, options.engine)) ||

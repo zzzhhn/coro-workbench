@@ -255,7 +255,7 @@ export interface ArrangementOptions {
   divisi?: Array<'S' | 'A' | 'T' | 'B'>;
   /** The unpitched source part to reduce for one vocal percussionist. */
   vpSourceId?: string;
-  balladPhrasing?: 'source-phrases' | 'comping';
+  balladPhrasing?: 'source-phrases' | 'comping' | 'phrase-groups';
   /** Source chants can retain the source form or turn long instrumental gaps into vocal transitions. */
   sourceInterludes?: 'preserve' | 'compact';
   /** Opt into phrase-responsive Soprano and Bass writing on the groove engine. */

@@ -67,6 +67,7 @@ export default function ArrangementVersionBar({
     groove && options.sopranoRelay && options.divisi?.includes('S') && 'S2 接唱伴奏动机',
     groove && options.grooveEndBar && `唱至第 ${options.grooveEndBar} 小节`,
     groove && options.vocalSplit === 'upper' && options.divisi?.includes('S') && 'Solo 上声线，S2 与合唱接叠唱',
+    options.balladPhrasing === 'phrase-groups' && '按乐句分组伴唱',
     options.balladPhrasing === 'comping' && '弱拍和弦与接唱',
     options.balladPhrasing === 'source-phrases' && (options.engine === 'jazz-ballad' || options.engine === 'lyrical') && '随伴奏分句',
     sourceChant && options.variant && `变体 ${options.variant}`,
