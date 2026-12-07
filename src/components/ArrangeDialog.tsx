@@ -489,7 +489,10 @@ export default function ArrangeDialog({
             </div>
           </div>
         )}
-          {soloChoir && <ChoirRanges profile={profile} disabled={locked} onChange={changeProfile}/>}
+          {soloChoir && <ChoirRanges profile={profile} disabled={locked} onChange={changeProfile} onListen={midi => {
+            stopPreview.current?.();
+            return (previewEngine.current ??= new PlaybackEngine()).referencePitch(midi);
+          }}/>}
           <div className="arrange-fields">
             {(!soloChoir || engine === 'groove') && <label>
               编配风格

@@ -1,4 +1,7 @@
 import GlideSelect from './components/rehearsal/GlideSelect';
+import SwipeToast from './components/rehearsal/flow/SwipeToast';
+import { RangeClearButton } from './components/rehearsal/flow/RangeClearButton';
+import './components/rehearsal/flow/flow-controls.css';
 import SquishSwitch from './components/rehearsal/SquishSwitch';
 import { SymbolToolbox } from './components/SymbolToolbox';
 import { SymbolEntryDialog } from './components/SymbolEntryDialog';
@@ -245,6 +248,10 @@ export default function App({
   useEffect(()=>()=>draftWorker.current?.terminate(),[]);
   const [sourceRegionOpen, setSourceRegionOpen] = useState(false);
   const [range, setRange] = useState<RangeSelection>();
+  const [clearReceipt, setClearReceipt] = useState<{
+    before: ScoreProject; after: ScoreProject; range: RangeSelection; doc: ActiveDocument; id: number;
+  }>();
+  const clearId = useRef(0);
   /** First/last notes of a rhythm span in one lane (⌥-click), for tuplets and re-onset. */
   const [span, setSpan] = useState<{ anchor: Selection; last: Selection }>();
   const clipboard = useRef<Clip | undefined>(undefined);
@@ -270,7 +277,8 @@ export default function App({
   const [repairEntry, setRepairEntry] = useState<'staff' | 'beat'>('staff');
   const [pitchReviewSeconds, setPitchReviewSeconds] = useState(0);
   const [inspectorTab, setInspectorTab] = useState<'note' | 'check'>('note');
-  const [toast, setToast] = useState<{ text: string; error: boolean }>();
+  const [toast, setToast] = useState<{ text: string; error: boolean; id: number }>();
+  const toastId = useRef(0);
   const [saved, setSaved] = useState<'saved' | 'saving' | 'error'>('saved');
   const [audioBusy, setAudioBusy] = useState(false);
   const [playingState, setPlayingState] = useState<PlaybackState>({
@@ -430,10 +438,10 @@ export default function App({
     ),
   );
 
-  const notify = useCallback((text: string, error = false) => setToast({ text, error }), []);
+  const notify = useCallback((text: string, error = false) => setToast({ text, error, id: ++toastId.current }), []);
   useEffect(() => {
-    if (!toast) return;
-    const timer = setTimeout(() => setToast(undefined), toast.error ? 9000 : 3800);
+    if (!toast?.error) return;
+    const timer = setTimeout(() => setToast(current => current?.id === toast.id ? undefined : current), 9000);
     return () => clearTimeout(timer);
   }, [toast]);
   useEffect(() => {
@@ -681,6 +689,7 @@ export default function App({
         ? (workspaceRef.current.arrangement ?? workspaceRef.current.source)
         : workspaceRef.current.source;
     if (next === current) return;
+    setClearReceipt(undefined);
     if (record) {
       const stack = history.current[workspaceRef.current.active];
       stack.past.push(current);
@@ -698,6 +707,7 @@ export default function App({
     setPendingFullScore(large ? { projectId: next.id } : undefined);
   };
   const resetEditor = (next: ScoreProject) => {
+    setClearReceipt(undefined);
     setPaletteOpen(false);
     cancelSymbolTool();
     closeNoteEntry();
@@ -1055,9 +1065,19 @@ export default function App({
   };
   const deleteSelection = () => {
     if (!range) return;
-    updateProject(clearRange(project, range));
+    if (!rangeKeys?.size) {
+      const clip = copyRange(project, range);
+      if (!clip.chords?.length && !clip.parts.some(p => p.symbols?.length || p.pedals?.length || p.pedalSustain?.length)) return;
+    }
+    const next = clearRange(project, range);
+    updateProject(next);
+    setClearReceipt({ before: project, after: next, doc: active, range, id: ++clearId.current });
     notify(`已清空${describeRange(range)}的音符；小节保留。`);
   };
+  // A contextual undo may consume only its own entry, never a newer edit.
+  const clearIsCurrent = clearReceipt && active === clearReceipt.doc && range === clearReceipt.range &&
+    project === clearReceipt.after && history.current[active].past.at(-1) === clearReceipt.before;
+  useEffect(() => { if (!clearIsCurrent && clearReceipt) setClearReceipt(undefined); }, [clearIsCurrent, clearReceipt]);
   const applyVoice = (voice: 1 | 2 | 3 | 4) => {
     setEntryVoice(voice);
     const targets = placing || stepEntry || paperTool !== 'select' || activeSymbolTool
@@ -1759,7 +1779,7 @@ export default function App({
       const target = event.target as HTMLElement;
       if (
         switchingWorkspace.current ||
-        target.closest('[role=combobox], [role=slider], [role=switch], [role=radiogroup]') ||
+        target.closest('[role=combobox], [role=slider], [role=switch], [role=radiogroup], [role=listbox], .queue-detail, .swipe-toast') ||
         target.isContentEditable ||
         ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) ||
         dialog ||
@@ -2249,8 +2269,8 @@ export default function App({
       >
         {!audition && dialog !== 'import' && localStorage.getItem(PENDING_ANALYSIS_KEY) && (
           <div className="pending-analysis-banner">
-            <CircleNotch className="spin" size={16} />
-            <span>本地分析进行中，当前乐谱仍可编辑。</span>
+            <CircleNotch size={16} />
+            <span>有待查看的本地识别任务，当前乐谱仍可编辑。</span>
             <button onClick={() => setDialog('import')}>
               查看进度 <ArrowRight size={14} />
             </button>
@@ -2640,7 +2660,11 @@ export default function App({
             <button disabled={!clipboard.current} onClick={() => pasteSelection('insert')}>
               插入粘贴 ⌘⇧V
             </button>
-            <button onClick={deleteSelection}>清空</button>
+            <RangeClearButton receipt={clearIsCurrent ? clearReceipt.id : undefined} context={describeRange(range)}
+              onClear={deleteSelection} onUndo={() => {
+                if (!clearIsCurrent) return;
+                undo(); notify(`已撤销清空${describeRange(range)}。`);
+              }} onExpire={id => setClearReceipt(current => current?.id === id ? undefined : current)} />
             <button onClick={deleteBars} title="连同小节一起删除，后面的小节前移（全部声部）">删除小节 ⌘⌫</button>
             <button className="range-close" aria-label="取消范围选择" onClick={() => setRange(undefined)}>
               Esc
@@ -2912,6 +2936,19 @@ export default function App({
         onAudition={(midi) => {
           void engine.current?.audition(auditionPart(part, backgroundTimbre), midi).catch((error) => notify(cleanError(error), true));
         }}
+        onReviewLocate={target => {
+          const note = project.parts.find(p => p.id === target.partId)?.notes.find(n => n.id === target.noteId);
+          if (!note) return;
+          const measure = measureOfBeat(project, note.start);
+          dismissNoteWheel(); setRange(undefined); setSpan(undefined); setVisitedIssue(undefined);
+          setSelectedPartId(target.partId); setSelection(target);
+          if (visiblePart !== 'all') setVisiblePart(target.partId);
+          setBarDraft(undefined); setBrowsedBar(measure); setScoreFocus({ ...target, measure, review: true });
+          stopPlayback(note.start);
+        }}
+        onReviewListen={(voice, midi) => {
+          void engine.current?.audition(auditionPart(voice, backgroundTimbre), midi).catch(e => notify(cleanError(e), true));
+        }}
         onSelect={selectNote}
         onLyricStep={stepLyric}
       />}
@@ -2944,15 +2981,17 @@ export default function App({
         onRange={setRehearsalRange}
       />
 
-      {toast && (
-        <div className={`toast ${toast.error ? 'error' : ''}`} role={toast.error ? 'alert' : 'status'}>
-          {toast.error ? <WarningCircle size={19} /> : <CheckCircle size={19} />}
+      {toast && (toast.error ? (
+        <div className="toast error" role="alert">
+          <WarningCircle size={19} />
           <span>{toast.text}</span>
           <button aria-label="关闭提示" onClick={() => setToast(undefined)}>
             <X size={15} />
           </button>
         </div>
-      )}
+      ) : <SwipeToast key={toast.id} className="toast" title={toast.text} closeButton icon={<CheckCircle size={18} />}
+        duration={3800} slideMs={180} background="var(--panel)" color="var(--ink)" fuseColor="var(--accent)"
+        onClose={() => setToast(current => current?.id === toast.id ? undefined : current)} />)}
       {inspectedSymbol && <Modal title={inspectedSymbol.text || inspectedSymbol.tool.label}
         onClose={() => setInspectedSymbol(undefined)}>
         <p>第 {measureOfBeat(project, inspectedSymbol.at.beat)} 小节 · 第 {+(inspectedSymbol.at.beat % barLength + 1).toFixed(2)} 拍</p>

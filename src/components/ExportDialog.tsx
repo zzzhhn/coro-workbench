@@ -13,6 +13,7 @@ import {
   Package,
 } from '@phosphor-icons/react';
 import Modal from './Modal';
+import { JobStateLine } from './rehearsal/flow/JobStateLine';
 import type { ScoreProject } from '../lib/types';
 import { toAbc, toMidi, toMusicXml } from '../lib/music';
 import { downloadFile, serializeProject, type WorkspaceState } from '../lib/storage';
@@ -140,7 +141,7 @@ export default function ExportDialog({
           setVideoJob(activeVideo);
         }
         while (activeVideo.status === 'queued' || activeVideo.status === 'running') {
-          setProgress(`${activeVideo.message} ${Math.round(activeVideo.progress)}%`);
+          setProgress(activeVideo.message);
           await new Promise((resolve) => setTimeout(resolve, 700));
           activeVideo = await getVideoJob(activeVideo.id);
           setVideoJob(activeVideo);
@@ -269,7 +270,9 @@ export default function ExportDialog({
       )}
       {(busy || notice) && (
         <p className="export-progress" role="status">
-          {busy ? progress : notice}
+          <JobStateLine status={!busy ? 'cancelled' : encoding && videoJob?.status === 'queued' ? 'pending' : 'running'}
+            title={busy ? '导出' : '视频导出'} detail={busy ? progress : notice}
+            percent={busy && encoding && videoJob?.status === 'running' && Number.isFinite(videoJob.progress) ? Math.max(0, Math.min(100, Math.round(videoJob.progress))) : undefined} />
         </p>
       )}
       <div className="modal-actions">

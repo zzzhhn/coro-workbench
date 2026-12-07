@@ -749,6 +749,23 @@ export class PlaybackEngine {
     this.beat = Math.max(0, beat);
     this.emit();
   }
+  /** One user-requested tuning note; scrolling the pitch wheel is always silent. */
+  async referencePitch(midi: number) {
+    this.pause();
+    const token = this.generation;
+    const ctx = await this.ready();
+    if (token !== this.generation) return;
+    const osc = ctx.createOscillator(), gain = ctx.createGain(), at = ctx.currentTime;
+    osc.type = 'triangle';
+    osc.frequency.value = 440 * 2 ** ((midi - 69) / 12);
+    osc.connect(gain); gain.connect(this.master!);
+    gain.gain.setValueAtTime(.001, at);
+    gain.gain.exponentialRampToValueAtTime(.13, at + .012);
+    gain.gain.exponentialRampToValueAtTime(.001, at + .46);
+    osc.onended = () => gain.disconnect();
+    this.track([osc]); osc.start(at); osc.stop(at + .48);
+    this.scheduleIdleSuspend();
+  }
   async audition(part: ScorePart, midi: number) {
     const context = await this.ready();
     if (part.role !== 'percussion') await decodeSample(context, bankFor(part), midi);
