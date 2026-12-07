@@ -14,6 +14,7 @@
     "start": "node scripts/start.mjs",
     "doctor": "node scripts/doctor.mjs",
     "audit:notation": "node scripts/audit-audition-notation.mjs --check",
+    "review:controls": "node scripts/enhance-listening-page.mjs",
     "test:scripts": "node --test tests/runtime.test.mjs"
   },
   "dependencies": {
@@ -28,6 +29,7 @@
     "fflate": "^0.8.3",
     "jspdf": "^4.2.1",
     "midi-file": "^1.2.4",
+    "motion": "12.43.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "svg2pdf.js": "^2.9.0"

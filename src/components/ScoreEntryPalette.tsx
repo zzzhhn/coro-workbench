@@ -10,6 +10,7 @@ import {
 } from '@phosphor-icons/react';
 import type { KeyboardEvent, Ref } from 'react';
 import './score-entry-palette.css';
+import WarmTooltip, { WarmTooltipGroup } from './rehearsal/WarmTooltip';
 
 export type PaperTool = 'select' | 'barline' | 'pan' | 'zoom' | 'triplet' | 'slur' | 'tie';
 export type EntryMode = 'closed' | 'ready' | 'placing' | 'step';
@@ -110,13 +111,19 @@ export default function ScoreEntryPalette({
     <aside className="note-palette editing-toolbar score-entry-palette" aria-label="音符工具箱">
       <h2 className="desk-palette-heading"><NotePencil size={16} aria-hidden="true" />写谱</h2>
       <div className="entry-actions" role="group" aria-label="谱面操作">
-        {paperTools.map(({ id, label, hint, Icon }) => (
-          <button type="button" key={id} className="entry-key" aria-label={label} title={hint}
-            aria-keyshortcuts={id === 'barline' ? 'B' : undefined}
-            aria-pressed={tool === id && (id !== 'select' || selecting)} onClick={() => onTool(id)}>
-            <Icon size={17} aria-hidden="true" />
-          </button>
-        ))}
+        <WarmTooltipGroup delay={380} warmWindow={650}>
+          {paperTools.map(({ id, label, hint, Icon }) => (
+            <WarmTooltip key={id} content={id === 'barline' ? '在小节边界插入空小节' : hint}
+              shortcut={id === 'barline' ? 'B' : undefined} side="right" size="sm" radius={5} gap={6}
+              surfaceColor="var(--mast)" inkColor="var(--mast-text)" popBlur={0}>
+              <button type="button" className="entry-key" aria-label={label}
+                aria-keyshortcuts={id === 'barline' ? 'B' : undefined}
+                aria-pressed={tool === id && (id !== 'select' || selecting)} onClick={() => onTool(id)}>
+                <Icon size={17} aria-hidden="true" />
+              </button>
+            </WarmTooltip>
+          ))}
+        </WarmTooltipGroup>
       </div>
       <div className="entry-grid entry-section" role="group" aria-label="音符输入工具">
         <div className="entry-duration-row entry-label" aria-hidden="true">

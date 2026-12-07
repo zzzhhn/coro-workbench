@@ -54,7 +54,8 @@ for (const id of ['Track00009', 'Track00010']) {
     await page.getByRole('button', { name: '导入音乐', exact: true }).click();
     await page.getByLabel('选择音乐文件').setInputFiles(file);
     await page.getByRole('button', { name: '导入乐谱', exact: true }).click();
-    await page.getByRole('combobox', { name: '谱面声部', exact: true }).selectOption({ label: id === 'Track00009' ? '有音高打击乐候选' : '原声吉他候选' });
+    await page.getByRole('combobox', { name: '谱面声部', exact: true }).click();
+    await page.getByRole('option', { name: new RegExp(id === 'Track00009' ? '有音高打击乐候选' : '原声吉他候选') }).click();
     const jump = page.getByRole('spinbutton', { name: '跳转小节', exact: true });
     await jump.fill(id === 'Track00009' ? '52' : '13');
     await jump.press('Enter');

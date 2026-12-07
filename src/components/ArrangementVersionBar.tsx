@@ -1,10 +1,11 @@
 import { arrangementMethods } from '../lib/arrangementEngines';
-import { ArrowsLeftRight, LockSimple, Sparkle } from '@phosphor-icons/react';
+import { LockSimple, Sparkle } from '@phosphor-icons/react';
 import { useMemo } from 'react';
 import type { ScoreProject } from '../lib/types';
 import { chantSourceOptions } from '../lib/arrangeSourceChant';
 import { comparisonWindow } from '../lib/arrangementAdvisor';
 import './arrangement-controls.css';
+import { VersionSwitch } from './rehearsal/VersionSwitch';
 
 export default function ArrangementVersionBar({
   source,
@@ -52,6 +53,12 @@ export default function ArrangementVersionBar({
   const cues = groove ? source.parts.filter(p => p.role === 'instrument' && p.id !== grooveBass?.id
     && p.id !== options.leadPartId && options.accompanimentIds?.includes(p.id)) : [];
   const locks = arrangement.locks ?? [];
+  const revisions = previous?.arrangement ? [current, previous].sort((a, b) =>
+    (a.arrangement!.revision ?? 1) - (b.arrangement!.revision ?? 1) || a.id.localeCompare(b.id)
+  ).map(p => ({
+    value: p.id,
+    label: `V${p.arrangement!.revision ?? 1}${revision === otherRevision ? ` · ${p.title}` : ''}${p.arrangement!.preferred ? ' · 已选用' : ''}`,
+  })) : [];
   const method = [
     arrangementMethods[options.engine ?? 'v2'],
     kept && (options.variant ? '错开重复句的换音' : '原样保留'),
@@ -105,9 +112,8 @@ export default function ArrangementVersionBar({
         {onListen && <button type="button" className="secondary-button" onClick={onListen}>试听重点</button>}
         {onAdjust && !kept && options.preset==='solo-satb' && <button type="button" className="secondary-button" onClick={onAdjust}>调整编配</button>}
         {previous?.arrangement && (
-          <button type="button" className="secondary-button" onClick={onSwitch} aria-label={`切换至${isLatest ? '上一版' : '当前版'} V${otherRevision} 试听`}>
-            <ArrowsLeftRight size={15} aria-hidden="true" /> 试听 V{otherRevision}{previous.arrangement.preferred ? '（已选用）' : ''}
-          </button>
+          <VersionSwitch versions={revisions} value={current.id}
+            onChange={id => { if (id !== current.id) onSwitch(); }} />
         )}
         {previous?.arrangement && onKeep && !arrangement.preferred && <button type="button" className="secondary-button" onClick={onKeep}>保留此版</button>}
         {onEditLocks && (

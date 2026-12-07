@@ -85,3 +85,6 @@ button[aria-pressed='true']:hover:not(:disabled) {
   background: #30343b;
   color: #fff;
 }
+
+.versions .version-switch .rubber-segment__item { min-width: 2.8em; padding: 0 10px; }
+.versions .version-switch button:hover { background: transparent; }

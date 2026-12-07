@@ -71,7 +71,7 @@ test('anonymous comments resolve to the same score after a reviewer shuffle', as
     ? route.fulfill({ status: 404 })
     : route.fulfill({ json: route.request().url().endsWith('manifest.json') ? manifest : score }));
   await page.goto('/review/arrangements.html?manifest=' + root + 'manifest.json');
-  await expect(page.getByRole('radio', { name: 'Y', exact: true })).toBeChecked();
+  await expect(page.locator('input[name=preference][value=Y]')).toBeChecked();
   await expect(page.getByRole('group', { name: 'Y', exact: true }).getByRole('textbox', { name: '最喜欢的地方' })).toHaveValue('Legacy preference');
   await expect(page.locator('body')).not.toContainText(/Identifying hint|Private revision round|Internal prior revision|Old approach|New approach/);
   await page.locator('#part').selectOption('solo');
@@ -95,7 +95,7 @@ test('anonymous comments resolve to the same score after a reviewer shuffle', as
     localStorage.removeItem(storageKey);
   }, { seedKey, other, storageKey });
   await page.goto(anchorUrl!);
-  await expect(page.getByRole('button', { name: 'Y', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#versions').getByRole('radio', { name: 'Y', exact: true })).toBeChecked();
   await expect(page.locator('#part')).toHaveValue('solo');
   await expect(page.locator('#play-position')).toHaveText(/第 [2-9]\d* 小节 · 第 1 拍/);
   await expect(page.getByText('Identifying hint')).toHaveCount(0);

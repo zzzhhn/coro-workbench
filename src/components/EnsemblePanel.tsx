@@ -1,8 +1,9 @@
 import { Eye, Plus } from '@phosphor-icons/react';
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { ScorePart, ScoreProject } from '../lib/types';
 import { beatsPerBar } from '../lib/music';
+import WakeSlider from './rehearsal/WakeSlider';
 import { partActivity, partRoleName } from './workspaceView';
 
 interface Props {
@@ -20,33 +21,15 @@ interface Props {
 // Send every input to Web Audio. Avoid rebuilding the whole score and its
 // review index for every pixel while dragging a channel fader.
 function ChannelFader({ part, onLevel, onMix }: Pick<Props, 'onLevel' | 'onMix'> & { part: ScorePart }) {
-  const dragging = useRef(false);
   const [draft, setDraft] = useState<number>();
-  const finish = (input: HTMLInputElement) => {
-    if (!dragging.current) return;
-    dragging.current = false;
-    setDraft(undefined);
-    if (input.valueAsNumber !== part.volume) onMix(part.id, { volume: input.valueAsNumber });
-  };
-  return <input type="range" min={0} max={1} step={0.01}
-    value={draft ?? part.volume} aria-label={`${part.name} 音量`}
-    aria-valuetext={`${Math.round((draft ?? part.volume) * 100)}%`}
-    onPointerDown={event => {
-      if (event.button !== 0) return;
-      dragging.current = true;
-      event.currentTarget.setPointerCapture(event.pointerId);
-    }}
-    onChange={event => {
-      const volume = event.currentTarget.valueAsNumber;
-      onLevel(part.id, volume);
-      if (dragging.current) setDraft(volume);
-      else onMix(part.id, { volume });
-    }}
-    onLostPointerCapture={event => finish(event.currentTarget)}
-    onPointerUp={event => finish(event.currentTarget)}
-    onPointerCancel={event => finish(event.currentTarget)}
-    onBlur={event => finish(event.currentTarget)}
-  />;
+  return <WakeSlider className="channel-fader" min={0} max={1} step={0.01} value={draft ?? part.volume}
+    bars={22} gap={2} height={25} restHeight={8} fillColor="var(--action)" trackColor="var(--line)"
+    showValue formatValue={n => `${Math.round(n * 100)}%`} ariaLabel={`${part.name} 音量`}
+    onChange={volume => { onLevel(part.id, volume); setDraft(volume); }}
+    onCommit={volume => {
+      setDraft(undefined);
+      if (volume !== part.volume) onMix(part.id, { volume });
+    }} />;
 }
 
 export default function EnsemblePanel({

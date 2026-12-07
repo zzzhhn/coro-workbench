@@ -20,8 +20,8 @@ test('a resting part can disappear per line without moving chord or note ownersh
   }, source);
   await page.goto('/');
   await page.getByRole('combobox', { name: '每段显示小节' }).selectOption('all');
-  const toggle = page.getByRole('button', { name: '隐藏休止声部' });
-  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  const toggle = page.getByRole('switch', { name: '隐藏休止声部' });
+  await expect(toggle).not.toBeChecked();
   const first = page.locator('.notation svg[data-first-measure="1"]');
   await expect(first.locator('g.abcjs-staff')).toHaveCount(2);
   await toggle.click();
