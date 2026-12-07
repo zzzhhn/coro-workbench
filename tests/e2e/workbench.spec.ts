@@ -62,7 +62,8 @@ test('practice WAV exports the selected part independently of the playback mix',
   }, score);
   await page.goto('/');
   await page.getByRole('button', { name: '排练室', exact: true }).click();
-  await page.getByRole('combobox', { name: '谱面声部', exact: true }).selectOption('flute');
+  await page.getByRole('combobox', { name: '谱面声部', exact: true }).click();
+  await page.getByRole('option', { name: /长笛练习声部/ }).click();
   await page.getByRole('button', { name: '导出', exact: true }).click();
 
   const dialog = page.getByRole('dialog', { name: '导出', exact: true });

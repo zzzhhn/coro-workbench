@@ -202,11 +202,6 @@
   .palette-launcher { display: inline-grid; flex: none; place-items: center; width: 29px; height: 29px; color: var(--ink); border-radius: 4px; }
   .palette-launcher[aria-expanded=true] { background: var(--soft); color: var(--accent); }
 }
-@container scorework (max-width: 1000px) {
-  .desk-navigation .score-hide-rests > span { display: none; }
-  .desk-navigation .score-hide-rests > svg { display: block; }
-  .desk-navigation .score-hide-rests { justify-content: center; min-width: 27px; padding-inline: 3px; }
-}
 @container scorework (max-width: 840px) {
   .desk-reading-actions .zoom-tools, .desk-reading-actions .next-review-issue { display: none; }
 }

@@ -1,0 +1,7 @@
+# React Bits in the Coro workbench
+
+Coro adapts six [React Bits](https://reactbits.dev) Micro controls by David Haz from [revision c58b18c](https://github.com/DavidHDev/react-bits/tree/c58b18c20c0ef0e22a22b01fec3ae2ff59f5d5e3/src/ts-default/Micro). The originals are the TypeScript/CSS variants of RubberSegment, ScrubField, GlideSelect, WakeSlider, SquishSwitch and WarmTooltip. The [upstream license](../../public/licenses/React-Bits.txt) is included in every workbench build at `/licenses/React-Bits.txt`. These adaptations are part of the Coro application, not a standalone component distribution.
+
+Version selection still uses the existing playback/section alignment and does not change a reviewer's preference. The workbench tempo field keeps a direct decimal input and defers document changes until commit. The part menu uses Coro's icons and escapes the toolbar in a viewport-bounded portal. Channel levels update the audio engine immediately during a drag but commit to score history once. The switch affects only visible staves, and grouped tool hints never replace the tool names or editing shortcuts.
+
+For a private, exported comparison sheet using `#versions` buttons with `aria-pressed`, run `npm run review:controls -- path/index.html path/controls.html`. This builds a local sibling, reuses its original version labels, media and callbacks, and never overwrites the input or embeds the media. Open the sibling on the same local server as the original. The built-in `/review/arrangements.html` and workbench version menu need no conversion.

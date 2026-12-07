@@ -8,6 +8,7 @@ import type { ScoreSystem, TimelineSegment } from './playback';
 import { exportRating, positionLink, positionTime, readPosition, reviewChoices, reviewParts } from './ratings';
 import type { CommentField, Rating, Readiness, ReviewPart, ReviewPosition } from './ratings';
 import './arrangements.css';
+import { mountVersionSwitch } from './versionSwitch';
 
 interface Version { label: string; dir: string; identity?: string; segments?: TimelineSegment[] }
 interface Song { id: string; title: string; kind?: 'drum-source'; feature?: string; issue?: string; versions: Version[] }
@@ -100,6 +101,7 @@ function renderNavigation() {
   const completed = manifest.songs.filter(s => rating(s).blindSubmittedAt).length;
   element('progress').textContent = `${completed} / ${manifest.songs.length} 已评分`;
 }
+let versionSwitch: ReturnType<typeof mountVersionSwitch> | undefined;
 function renderSong(position?: ReviewPosition) {
   generation++;
   releaseAudio();
@@ -119,6 +121,8 @@ function renderSong(position?: ReviewPosition) {
   sectionId = position ? 'all' : savedView?.sectionId ?? 'all';
   if (position) following = true;
   pendingAudio = { time: savedView?.time ?? 0, playing: false };
+  versionSwitch?.dispose();
+  versionSwitch = undefined;
   element('main').innerHTML = `<div class="song-heading"><div><h2>${esc(song().title)}</h2><div id="song-context"></div></div></div><p id="position-error" class="audio-error" role="status"></p>
   <div class="workspace"><section class="listening" aria-label="试听与读谱">
     <div class="listening-top"><div id="versions" class="row versions" aria-label="试听版本"></div>
@@ -212,8 +216,9 @@ function renderSong(position?: ReviewPosition) {
   void loadVersion(pendingAudio, undefined, position);
 }
 function renderVersions() {
-  element('versions').innerHTML = choices().map(({ alias }, i) => `<button type="button" data-version="${i}" aria-pressed="${i === versionIndex}">${alias}</button>`).join('');
-  element('versions').querySelectorAll<HTMLButtonElement>('button').forEach(button => button.addEventListener('click', () => selectVersion(Number(button.dataset.version))));
+  versionSwitch ??= mountVersionSwitch(element('versions'));
+  versionSwitch.update(choices().map(({ alias }, i) => ({ value: String(i), label: alias })),
+    String(versionIndex), value => selectVersion(Number(value)));
 }
 function selectVersion(index: number) {
   if (versionIndex === index) return;

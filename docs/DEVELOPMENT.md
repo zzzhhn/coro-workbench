@@ -1,5 +1,11 @@
 # Development map
 
+## 排练控件
+
+速度栏一直保留可直接键入的 BPM 数字（支持小数）：Enter 或离开输入框提交，Esc 取消。横拖「速度」是另一条入口；只在松手时改工程。拖动声部音量则即时改监听增益，松手才写工程。切分谱和隐藏休止声部只改阅览，不等于静音或选用了某个编配。
+
+工作台「试听与调整」和盲评页的版本分段控件沿用各自原有的拍位/段落映射。对于已有的本地 HTML 对照页，见[保留原页并生成新版控件副本](../third-party/react-bits/README.md)。正式构建不依赖外部 CDN。
+
 ## Application
 
 - `src/App.tsx`: separate source/arrangement documents, history, editor and rehearsal.

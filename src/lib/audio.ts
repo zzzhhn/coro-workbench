@@ -504,9 +504,7 @@ export class PlaybackEngine {
       this.mixerLevels.clear();
       this.updateMixer(project.parts);
     }
-    this.events = project.parts
-      .flatMap((part) => performanceNotes(part, project.tempo, project.measures * quarterBeats(project), project.key).filter((note) => note.midi !== null).map((note) => ({ part, note })))
-      .sort((a, b) => a.note.start - b.note.start);
+    this.prepareEvents(project);
     this.anchorBeat = this.beat;
     const preRoll = options.countIn && options.mode === 'score' ? quarterBeats(project) : 0;
     this.anchorTime = context.currentTime + 0.065 + (preRoll * 60) / project.tempo;
@@ -549,6 +547,11 @@ export class PlaybackEngine {
   private restartedForClock = false;
   /** Called with a user-facing message when audio output cannot be recovered. */
   onOutputProblem?: (message: string) => void;
+  private prepareEvents(project: ScoreProject) {
+    this.events = project.parts
+      .flatMap((part) => performanceNotes(part, project.tempo, project.measures * quarterBeats(project), project.key).filter((note) => note.midi !== null).map((note) => ({ part, note })))
+      .sort((a, b) => a.note.start - b.note.start);
+  }
   private resetIndex() {
     this.index = this.events.findIndex(
       (event) => event.note.start + event.note.duration > this.anchorBeat + 1e-6,
@@ -674,6 +677,30 @@ export class PlaybackEngine {
       this.project = { ...this.project, parts };
     }
   }
+  /** Retiming is one edit, not a fresh transport request: keep the active loop,
+   * excerpt endpoint, mix and device (including the current source recording). */
+  retime(tempo: number) {
+    const project = this.project, context = this.context, options = this.options;
+    if (!this.playing || !project || !context || !options) return;
+    if (options.mode === 'source') {
+      const sourceTempo = project.originalAudio?.tempo ?? project.tempo;
+      const rate = tempo / sourceTempo;
+      if (rate < 0.25 || rate > 4) throw new Error('原音频变速支持原速的 0.25–4 倍。');
+      if (this.source) this.source.playbackRate = rate;
+      this.project = { ...project, tempo, originalAudio: project.originalAudio && { ...project.originalAudio, tempo: sourceTempo } };
+      return;
+    }
+    const now = context.currentTime;
+    const beat = Math.max(this.anchorBeat, this.clock.beat(now - this.anchorTime + this.clock.seconds(this.anchorBeat)));
+    this.clearScheduledNotes();
+    this.project = { ...project, tempo };
+    this.clock = scoreClock(this.project);
+    this.prepareEvents(this.project);
+    this.anchorTime = now;
+    this.beat = this.anchorBeat = beat;
+    this.resetIndex();
+    this.tick();
+  }
   setMetronome(enabled: boolean) {
     if (this.options) this.options.metronome = enabled;
     const step = this.project ? metronomeGrid(this.project).step : 1;
@@ -695,11 +722,7 @@ export class PlaybackEngine {
     }, IDLE_SUSPEND_MS);
   }
   private idleTimer?: ReturnType<typeof setTimeout>;
-  pause() {
-    this.generation++;
-    this.mediaPlaybackGeneration = undefined;
-    if (this.timer) clearInterval(this.timer);
-    this.timer = undefined;
+  private clearScheduledNotes() {
     for (const source of this.nodes) {
       try {
         source.stop();
@@ -709,6 +732,13 @@ export class PlaybackEngine {
       }
     }
     this.nodes.clear();
+  }
+  pause() {
+    this.generation++;
+    this.mediaPlaybackGeneration = undefined;
+    if (this.timer) clearInterval(this.timer);
+    this.timer = undefined;
+    this.clearScheduledNotes();
     this.source?.pause();
     this.playing = false;
     this.scheduleIdleSuspend();

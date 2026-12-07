@@ -1,3 +1,5 @@
+import GlideSelect from './components/rehearsal/GlideSelect';
+import SquishSwitch from './components/rehearsal/SquishSwitch';
 import { SymbolToolbox } from './components/SymbolToolbox';
 import { SymbolEntryDialog } from './components/SymbolEntryDialog';
 import type { SymbolTool } from './lib/symbolTools';
@@ -20,7 +22,6 @@ import {
   DotsThree,
   FilePlus,
   Crosshair,
-  EyeSlash,
   FileArrowDown,
   FolderOpen,
   Headphones,
@@ -1468,8 +1469,13 @@ export default function App({
     else stopPlayback(next);
   };
   const setTempo = (tempo: number) => {
-    if (!Number.isFinite(tempo) || tempo < 30 || tempo > 240) return;
-    updateProject({ ...project, tempo, updatedAt: new Date().toISOString() });
+    if (!Number.isFinite(tempo) || tempo < 30 || tempo > 240 || tempo === project.tempo) return;
+    try {
+      engine.current?.retime(tempo);
+      const originalAudio = project.originalAudio;
+      updateProject({ ...project, tempo, originalAudio: originalAudio && { ...originalAudio, tempo: originalAudio.tempo ?? project.tempo },
+        updatedAt: new Date().toISOString() }, true, Boolean(pendingPlayback.current));
+    } catch (error) { notify(cleanError(error), true); return false; }
   };
   const changeWorkspaceMode = (mode: 'workbench' | 'practice') => {
     if (mode === tab) return;
@@ -1753,6 +1759,7 @@ export default function App({
       const target = event.target as HTMLElement;
       if (
         switchingWorkspace.current ||
+        target.closest('[role=combobox], [role=slider], [role=switch], [role=radiogroup]') ||
         target.isContentEditable ||
         ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) ||
         dialog ||
@@ -2445,12 +2452,13 @@ export default function App({
               <option value={8}>每段 8 小节</option>
               <option value="all">全曲</option>
             </select>
-            <select
-              className="score-scope-select"
-              aria-label="谱面声部"
+            <GlideSelect className="score-scope-select" ariaLabel="谱面声部" size="sm" radius={6} menuWidth={220}
+              accentColor="var(--accent)" surfaceColor="var(--panel)" highlightColor="var(--selection-bg)" textColor="var(--ink)"
+              options={[{ value: 'all', label: '完整总谱', tag: 'ALL' }, ...project.parts.map(item => ({
+                value: item.id, label: item.name, tag: item.shortName,
+              }))]}
               value={tab === 'practice' ? practicePartId : visiblePart}
-              onChange={(event) => {
-                const id = event.target.value;
+              onChange={id => {
                 setVisitedIssue(undefined);
                 setScoreFocus(undefined);
                 if (tab === 'practice') setPracticePartId(id);
@@ -2459,21 +2467,12 @@ export default function App({
                   setSelection(undefined);
                   if (id !== 'all') setSelectedPartId(id);
                 }
-              }}
-            >
-              <option value="all">完整总谱</option>
-              {project.parts.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                </option>
-              ))}
-            </select>
+              }} />
             {project.parts.length > 1 && (tab === 'practice' ? practicePartId : visiblePart) === 'all' && (
-              <button className="score-follow score-hide-rests" type="button" aria-label="隐藏休止声部"
-                aria-pressed={hideEmptyParts} title="仅隐藏本行全程休止的声部，不影响播放和导出"
-                onClick={() => setHideEmptyParts(value => !value)}>
-                <EyeSlash size={15} aria-hidden="true" /><span>隐藏休止声部</span>
-              </button>
+              <SquishSwitch className="score-rest-toggle" label="隐藏休止声部" ariaLabel="隐藏休止声部"
+                title="仅隐藏本行全程休止的声部，不影响播放和导出" checked={hideEmptyParts} onChange={setHideEmptyParts}
+                width={34} height={20} stretch={24} trackColor="var(--line-strong)" trackOnColor="var(--action)"
+                thumbOnColor="#fff9ee" thumbColor="var(--paper)" />
             )}
             <button className="score-follow" type="button" aria-label="跟随播放" aria-pressed={followPlayback}
               title={followPlayback ? '关闭自动滚谱，可以自由翻谱' : '开启自动滚谱，回到当前播放位置'}

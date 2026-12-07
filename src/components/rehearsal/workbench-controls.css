@@ -1,0 +1,32 @@
+/* Keep the paper, not the control, at the top of the visual hierarchy. */
+.transport .tempo-scrub { width: 113px; height: 27px; padding: 0 5px 0 2px; gap: 3px; color: var(--dock-text); border: 1px solid #6d6c60; }
+.tempo-scrub .scrub-field__handle { color: var(--dock-muted); padding: 0 4px; font-size: 10px; }
+.transport .tempo-scrub input { width: 4.8ch; height: 22px; padding: 0 2px; text-align: center; color: var(--dock-text); background: #302f29; border: 0; border-bottom: 1px solid #b0a89b; border-radius: 2px; font: 12px 'DM Mono', monospace; cursor: text; user-select: text; }
+.transport .tempo-scrub input:focus-visible { outline: 2px solid #f4af94; outline-offset: 0; }
+.tempo-scrub .scrub-field__suffix { color: var(--dock-muted); font: 9px 'DM Mono', monospace; }
+.transport-tempo:has(.tempo-scrub) { display: grid; gap: 3px; align-items: center; }
+.score-scope-select { padding: 0; }
+.score-scope-select .glide-select__trigger { max-width: 100%; width: 100%; justify-content: space-between; gap: 3px; font-size: 11px; }
+.score-scope-select .glide-select__label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.part-scope-menu { z-index: 32; border: 1px solid var(--line-strong); scrollbar-width: thin; }
+.part-scope-menu .glide-select__list { touch-action: pan-y; }
+.score-rest-toggle { flex: none; gap: 5px; font-size: 11px; color: var(--muted); white-space: nowrap; }
+.score-rest-toggle .squish-switch::after { inset: -3px; }
+.score-rest-toggle .squish-switch__label { padding-block: 4px; }
+.channel-controls .channel-fader { flex: 1; min-width: 0; gap: 3px; }
+.channel-fader .wake-slider__track { min-height: 28px; }
+.channel-controls .wake-slider__handle { width: 100%; height: 100%; inset: 0; border: 0; background: transparent; border-radius: 3px; }
+.channel-fader .wake-slider__value { width: 4ch; font: 10px 'DM Mono', monospace; opacity: 1; color: var(--muted); }
+.entry-actions .warm-tooltip__trigger { display: flex; min-width: 0; }
+:is(.part-scope-menu,.score-scope-select,.score-rest-toggle,.channel-fader) button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@container scorework (max-width: 1000px) {
+  .score-rest-toggle { gap: 3px; }
+  .score-rest-toggle .squish-switch__label { font-size: 10px; }
+}
+@container scorework (max-width: 600px) {
+  .desk-navigation .measure-rail { flex-wrap: wrap; gap: 2px 4px; padding: 3px 8px; }
+  .desk-navigation .score-scope-select { flex: none; max-width: 92px; min-width: 72px; }
+  .desk-navigation .measure-pages, .desk-navigation .measure-jump { flex-shrink: 0; }
+  .desk-navigation .measure-jump > span { display: none; }
+}
+@media (max-width: 760px) { .transport .tempo-scrub { width: min(110px,100%); } .transport-tempo:has(.tempo-scrub) { gap: 1px; } }

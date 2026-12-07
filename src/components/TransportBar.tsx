@@ -21,6 +21,7 @@ import ScoreNavigator from './ScoreNavigator';
 import { timeLabel } from './Waveform';
 import BackgroundTimbreSelect from './BackgroundTimbreSelect';
 import type { BackgroundTimbre } from '../lib/auditionTimbre';
+import ScrubField from './rehearsal/ScrubField';
 
 function NumberSetting({
   value,
@@ -112,7 +113,7 @@ interface Props {
   onStop: () => void;
   onPrevious: () => void;
   onSeekBar: (bar: number) => void;
-  onTempo: (tempo: number) => void;
+  onTempo: (tempo: number) => void | boolean;
   onMetronome: () => void;
   onCountIn: (enabled: boolean) => void;
   onLoop: () => void;
@@ -202,7 +203,7 @@ export default function TransportBar({
           aria-busy={busy}
           disabled={busy}
           onPointerDown={() => {
-            // Committing a focused tempo/range input pauses audio on blur.
+            // Committing a focused loop range can pause audio on blur.
             // Preserve the action the button showed when the user pressed it.
             playIntent.current = !state.playing;
           }}
@@ -245,11 +246,9 @@ export default function TransportBar({
         <Headphones size={16} /><span>{mode === 'source' ? stemName ?? '原录音' : '原声对照'}</span>
       </button>}
       <div className="transport-tempo">
-        <label className="tempo-control">
-          <span>速度</span>
-          <NumberSetting value={project.tempo} min={30} max={240} label="播放速度 BPM" onCommit={onTempo} />
-          <small>BPM</small>
-        </label>
+        <ScrubField key={project.id} className="tempo-scrub" label="速度" ariaLabel="播放速度 BPM" suffix="BPM"
+          size="sm" value={project.tempo} min={30} max={240} sensitivity={4} step={1} fineMultiplier={0.1}
+          chipColor="#393a33" accent="#e7a087" onCommit={onTempo} />
         {backgroundTimbre && onBackgroundTimbre ? <BackgroundTimbreSelect
           value={backgroundTimbre} onChange={onBackgroundTimbre} disabled={busy || mode !== 'score'} /> : <div className="beat-dots" aria-hidden="true">
           {Array.from({ length: Math.ceil(barLength / grid.step) }, (_, i) => (
