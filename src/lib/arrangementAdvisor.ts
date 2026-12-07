@@ -279,6 +279,8 @@ export function explainDraft(o: ArrangementOptions, a: SongAnalysis) {
         .filter(Boolean)
         .join('，') + '。'
     );
+  if (o.engine === 'jazz-ballad' && o.balladPhrasing === 'phrase-groups')
+    return '按伴奏重音分组，留出主唱字头，空隙处接唱。';
   if (o.engine === 'jazz-ballad' && o.balladPhrasing === 'comping')
     return '低音稳住拍子，女高、女低和男高一起唱原谱的弱拍和弦，在主唱长音间接句。';
   if (o.engine === 'jazz-ballad') return '用错开的起音托住主唱，保留谱上和弦的色彩。';

@@ -540,11 +540,12 @@ export default function ArrangeDialog({
           </div>
           {soloChoir && (sourceChant || engine !== 'v2' || options.formPlan) && (
             <div className="arrange-method-settings">
-              {options.engine === 'jazz-ballad' && (analysis?.compingPart || options.balladPhrasing==='comping') ? (
+              {options.engine === 'jazz-ballad' && (analysis?.compingPart || options.balladPhrasing==='comping' || options.balladPhrasing==='phrase-groups' || (project.timeSignature[0]===4 && project.timeSignature[1]===4)) ? (
                 <label className="field-label">
                   伴唱节奏
                   <select value={options.balladPhrasing ?? 'classic'}
                     onChange={event=>customizeMethod({balladPhrasing:event.target.value==='classic'?undefined:event.target.value as ArrangementOptions['balladPhrasing']})}>
+                    <option value="phrase-groups">按乐句分组伴唱（试听）</option>
                     <option value="comping" disabled={!analysis?.compingPart}>弱拍和弦与接唱</option>
                     <option value="source-phrases">随伴奏分句</option>
                     <option value="classic">基础节奏</option>

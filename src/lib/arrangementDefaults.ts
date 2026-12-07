@@ -145,7 +145,7 @@ export function changeArrangementMethod(
     grooveHarmony: method.engine === 'groove' ? options.grooveHarmony : undefined,
     harmonyColours: method.engine === 'groove' ? options.harmonyColours : undefined,
     groovePhrasing: method.engine === 'groove' ? options.groovePhrasing : undefined,
-    balladPhrasing: method.engine === 'jazz-ballad' || (method.engine === 'lyrical' && options.balladPhrasing !== 'comping')
+    balladPhrasing: method.engine === 'jazz-ballad' || (method.engine === 'lyrical' && options.balladPhrasing === 'source-phrases')
       ? options.balladPhrasing : undefined,
     bassDevelopment: method.engine === 'groove' ? options.bassDevelopment : undefined,
     vocalSplit: method.engine === 'groove' ? options.vocalSplit : undefined,

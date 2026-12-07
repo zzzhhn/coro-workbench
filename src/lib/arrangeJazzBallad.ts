@@ -4,6 +4,7 @@ import { breathLength, leadClearings, leadShelter, type BeatWindow } from './bal
 import { beatsPerBar, newId, transposeChordSymbol, transposeKey, validateProject } from './music';
 import type { ArrangementOptions, ArrangementSectionPlan, ChordEvent, NoteEvent, ScorePart, ScoreProject } from './types';
 import { planVocalBreaths, vocalPhrases } from './vocalBreathing';
+import { readPhraseGroove } from './phraseGroove';
 import { readComping, writeComping, type JazzSlot } from './jazzComping';
 
 const epsilon = 1e-7;
@@ -323,15 +324,17 @@ export function arrangeJazzBallad(source: ScoreProject, options: ArrangementOpti
     return [{ ...chord, root, end: chord.start + chord.duration, section: sectionAt(chord.start), bassPc: bass ? pitchClass(bass) : root }];
   });
   if (!slots.length) throw new Error('需要有音高的可用和弦。');
-  const sourcePhrasing = options.balladPhrasing === 'source-phrases';
+  const grouped = options.balladPhrasing === 'phrase-groups';
+  const groove = grouped ? readPhraseGroove(source, original.id) : undefined;
+  const sourcePhrasing = options.balladPhrasing === 'source-phrases' || (grouped && !groove);
   const comping = options.balladPhrasing === 'comping' ? readComping(source, original.id) : undefined;
   if (options.balladPhrasing === 'comping' && !comping)
     throw new Error('原谱中没有足够的四拍子弱拍和弦，请改用随伴奏分句。');
   const harmony = voiceHarmony(slots, lead, sourcePhrasing);
   const leadPhrases = vocalPhrases(lead, source.tempo);
-  const available: Record<Voice, NoteEvent[]> = comping
-    ? writeComping(slots, comping.pulses, lead, harmony.map(row => row[3]), options.difficulty === 'easy',
-      options.transpose, source.tempo, frames => voiceHarmony(frames, lead, false))
+  const available: Record<Voice, NoteEvent[]> = groove || comping
+    ? writeComping(slots, groove?.bass ?? comping!.pulses, lead, harmony.map(row => row[3]), options.difficulty === 'easy',
+      options.transpose, source.tempo, frames => voiceHarmony(frames, lead, false), groove)
     : { S: [], A: [], T: [], B: [] };
   const pulseUnit = barLength / 4;
   const grid = Math.min(0.25, pulseUnit / 4);
@@ -341,7 +344,7 @@ export function arrangeJazzBallad(source: ScoreProject, options: ArrangementOpti
   const clearings = sourcePhrasing ? leadClearings(lead, source.tempo, source.measures * barLength) : [];
   const shelter = sourcePhrasing ? leadShelter(lead, Math.max(0.75, barLength * 0.225), barLength * 0.125) : [];
   const breath = breathLength(source.tempo, grid);
-  for (let measure = 0; !comping && measure < source.measures; measure++) {
+  for (let measure = 0; !groove && !comping && measure < source.measures; measure++) {
     const start = measure * barLength;
     const end = start + barLength;
     const section = sectionAt(start);
@@ -413,7 +416,7 @@ export function arrangeJazzBallad(source: ScoreProject, options: ArrangementOpti
     }
     let cutIndex = 0;
     const result = planVocalBreaths(connected, source.tempo, barLength, targetPhrase, () => `jazz-${key}-breath-${++cutIndex}`,
-      comping ? 30 / source.tempo : 0.20);
+      groove || comping ? 30 / source.tempo : 0.20);
     let previousSection: string | undefined;
     for (const note of result.notes) {
       const section = sectionAt(note.start);
@@ -430,7 +433,9 @@ export function arrangeJazzBallad(source: ScoreProject, options: ArrangementOpti
   dry.parts = [solo, ...backing];
   const changes = [
     `保留 Solo 的 ${lead.length} 个音头、时值和已有字位。`,
-    comping ? `从「${source.parts.find(p => p.id === comping.id)?.name}」选取切分，低音独立撑拍，上三部合唱和弦并轮流接句。`
+    groove ? '用原谱伴奏的重复落点组织合唱，低音独立撑拍，内声保持共同音。'
+    : grouped ? '可用伴奏落点不足，已回退到随伴奏分句。'
+    : comping ? `从「${source.parts.find(p => p.id === comping.id)?.name}」选取切分，低音独立撑拍，上三部合唱和弦并轮流接句。`
     : sourcePhrasing ? '低音保留和声换点，内声选取伴奏中的错拍；和声短收时一起让开弱起，副歌上声部随独唱长音打开。'
       : '低声独立踩拍和处理和声到达，内声错开切分，在较密的主唱下留长元音。',
     '联合安排 SATB 音区、共同音和换气，保留源谱提供的段落与和声边界。',
