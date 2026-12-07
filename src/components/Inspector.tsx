@@ -15,6 +15,7 @@ import type { NoteEvent, ScorePart, ScoreProject } from '../lib/types';
 import type { Selection } from '../lib/editor';
 import { beatsPerBar, pitchName } from '../lib/music';
 import { inspectArrangement } from '../lib/arrange';
+import { ReviewNoteQueue } from './rehearsal/flow/ReviewNoteQueue';
 import { playbackInstruments } from '../lib/instruments';
 
 export const durationOptions = [
@@ -52,6 +53,8 @@ interface Props {
   onDuplicate: () => void;
   onAudition: (midi: number) => void;
   onSelect: (selection: Selection) => void;
+  onReviewLocate: (selection: Selection) => void;
+  onReviewListen: (part: ScorePart, midi: number) => void;
   /** Commit the syllable and move to the next/previous sung note (lyric flow). */
   onLyricStep?: (text: string, direction: 1 | -1) => void;
 }
@@ -68,7 +71,7 @@ export default function Inspector({
   onDelete,
   onDuplicate,
   onAudition,
-  onSelect,
+  onSelect, onReviewLocate, onReviewListen,
   onLyricStep,
 }: Props) {
   const note = selection ? part.notes.find((note) => note.id === selection.noteId) : undefined;
@@ -77,11 +80,11 @@ export default function Inspector({
   const duration = note
     ? durationOptions.find((option) => Math.abs(option.value - note.duration) < 0.001)
     : undefined;
-  const lowConfidence = project.parts.flatMap((part) =>
+  const lowConfidence = useMemo(() => project.parts.flatMap((part) =>
     part.notes
       .filter((note) => note.confidence !== undefined && note.confidence < 0.6)
       .map((note) => ({ part, note })),
-  );
+  ), [project.parts]);
   const outOfRange = project.parts.flatMap((part) =>
     part.range
       ? part.notes
@@ -133,6 +136,11 @@ export default function Inspector({
                 <span>声域外音符</span>
               </div>
             </div>
+            <ReviewNoteQueue key={project.id} rows={lowConfidence} bar={beatsPerBar(project)}
+              onLocate={onReviewLocate} onListen={onReviewListen} onEdit={() => {
+                setTab('note');
+                requestAnimationFrame(() => document.querySelector<HTMLElement>('#score-inspector [aria-label="音符时值"]')?.focus());
+              }}/>
             {liveInspection?.breathing && (
               <section className="breathing-check" aria-label="人声换气检查">
                 <h4>连续乐句 · 按当前排练速度</h4>
@@ -173,24 +181,6 @@ export default function Inspector({
                 <WarningCircle size={17} />
                 <p>{warning}</p>
               </div>
-            ))}
-            {lowConfidence.slice(0, 30).map(({ note, part }) => (
-              <button
-                className="review-note"
-                key={note.id}
-                onClick={() => {
-                  onSelect({ partId: part.id, noteId: note.id });
-                  setTab('note');
-                }}
-              >
-                <span>
-                  {part.shortName} · 第 {Math.floor(note.start / beatsPerBar(project)) + 1} 小节
-                </span>
-                <strong>
-                  {note.midi === null ? '休止' : pitchName(note.midi)}{' '}
-                  <small>{Math.round((note.confidence ?? 0) * 100)} 分</small>
-                </strong>
-              </button>
             ))}
             <p className="subtle-note">
               置信分是模型内部得分，未经校准，不等于准确率。仪器标签同样只是候选。

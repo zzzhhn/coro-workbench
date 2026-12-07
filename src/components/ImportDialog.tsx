@@ -11,6 +11,7 @@ import {
   Waveform,
 } from '@phosphor-icons/react';
 import Modal from './Modal';
+import { JobStateLine } from './rehearsal/flow/JobStateLine';
 import {
   analyzeAudio,
   cancelJob,
@@ -81,6 +82,7 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
   const [completedJob, setCompletedJob] = useState<AnalysisJob | OmrJob>();
   const [needsTempo, setNeedsTempo] = useState(false);
   const [opening, setOpening] = useState(false);
+  const [openFailed, setOpenFailed] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [canDismiss, setCanDismiss] = useState(false);
   const [tempoChoice, setTempoChoice] = useState('');
@@ -205,12 +207,14 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
     setLastPage('');
     setJob(undefined);
     setCompletedJob(undefined);
+    setOpenFailed(false);
     setNeedsTempo(false);
   };
   const openResult = async (result: AnalysisJob | OmrJob, bpm?: number) => {
     if (openingResult.current) return;
     openingResult.current = true;
     setOpening(true);
+    setOpenFailed(false);
     setError('');
     try {
       const project =
@@ -221,8 +225,12 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
             : undefined;
       if (!project) throw new Error('任务未返回可读取的乐谱。');
       if (await onImport(project)) forgetPending(result.id);
-      else setError('当前工程未能切换。识别结果已保留，可以重试打开。');
+      else {
+        setOpenFailed(true);
+        setError('当前工程未能切换。识别结果已保留，可以重试打开。');
+      }
     } catch (cause) {
+      setOpenFailed(true);
       setError(cause instanceof Error ? cause.message : '打开识别结果失败。');
     } finally {
       openingResult.current = false;
@@ -235,6 +243,11 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
     if (current.status === 'complete') {
       activeJob.current = undefined;
       setBusy(false);
+      if (!(('musicxml' in current && current.musicxml) || ('project' in current && current.project))) {
+        forgetPending(current.id);
+        setError('任务未返回可读取的乐谱。请重新识别。');
+        return;
+      }
       setCompletedJob(current);
       if ('musicxml' in current && current.musicxml && !omrHasWrittenTempo(current)) {
         setTempoChoice('');
@@ -259,6 +272,7 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
         forgetPending(id);
         activeJob.current = undefined;
         setBusy(false);
+        setJob(undefined);
         setError('本地引擎找不到上次任务。请重新选择文件。');
         return;
       }
@@ -370,11 +384,22 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
     if (!completedJob) return;
     forgetPending(completedJob.id);
     setCompletedJob(undefined);
+    setOpenFailed(false);
     setNeedsTempo(false);
     setJob(undefined);
     setError('');
   };
   const processing = busy || opening || stopping;
+  const omr = job ? jobKind.current === 'omr' : imageScore;
+  const recognition = omr ? '识别谱页' : '音频转谱';
+  const recovering = job?.stage === '恢复任务';
+  const jobState = completedJob ? 'done' : job?.status === 'cancelled' ? 'cancelled'
+    : job?.status === 'error' || job?.status === 'complete' ? 'failed'
+    : !job || recovering || job.status === 'queued' ? 'pending' : 'running';
+  const percent = jobState === 'running' && Number.isFinite(job?.progress) ? Math.max(0, Math.min(100, Math.round(job!.progress))) : undefined;
+  const omrStages: Record<string, string> = { preparing: '准备谱页', resampling: '调整谱页分辨率', recognizing: '识别谱页', transcribing: '识别谱页', 'reading-text': '读取歌词与和弦', merging: '合并谱页', routing: '整理声部' };
+  const phase = !job ? '正在提交文件…' : recovering ? '正在核实上次任务…' : jobState === 'done' ? '结果已就绪'
+    : jobState === 'failed' ? '未取得可用结果' : jobState === 'cancelled' ? '已取消' : (omr ? omrStages[job.stage] : undefined) ?? stageLabels[job.stage] ?? job.stage;
   const showFile = !processing && !completedJob;
   const showAudioOptions = showFile && file && !scoreFile && !imageScore;
   const audioSummary = mode === 'multi' ? '多声部总谱' : mode === 'separate' ? '分轨转谱' : '直接转谱';
@@ -761,25 +786,24 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
           </p>
         </div>
       )}
-      {busy && (
-        <div className="job-progress" role="status">
-          <div>
-            <strong>
-              {job ? (stageLabels[job.stage] ?? job.stage) : scoreFile ? '正在打开文件…' : '正在提交文件…'}
-            </strong>
-            {job && <span>{Math.round(job.progress)}%</span>}
-          </div>
+      {(busy || job) && (
+        <div className="job-progress">
+          <section role="status" aria-label="导入状态">
+            {!(scoreFile && !job) && <JobStateLine status={jobState} title={recognition} detail={phase} percent={percent} />}
+            <JobStateLine status={openFailed ? 'failed' : opening || (busy && scoreFile && !job) ? 'running' : 'pending'} title="打开工程"
+              detail={openFailed ? '打开失败，可重试' : opening || (busy && scoreFile && !job) ? '正在保存并打开…' : needsTempo ? '等待确认速度' : jobState === 'failed' || jobState === 'cancelled' ? '未打开' : '等待识别结果'} />
+          </section>
           {file && <p className="workflow-filename">{file.name}</p>}
-          {job && <progress value={job.progress} max={100} />}
+          {percent !== undefined && <progress value={percent} max={100} aria-label="识别进度" />}
           {job?.message && <p>{job.message}</p>}
-          {job && (
+          {busy && job && (
             <p>
               {canDismiss
                 ? '可以先返回工作台。稍后从工作台继续查看，刷新后也能恢复。'
                 : '本次任务无法在浏览器中保留，请保持窗口开启。'}
             </p>
           )}
-          {job && (
+          {busy && job && (
             <button className="text-button" disabled={stopping} onClick={() => void stop()}>
               {stopping ? '正在取消…' : jobKind.current === 'omr' ? '取消识谱' : '取消分析'}
             </button>
@@ -812,11 +836,6 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
           </label>
         </section>
       )}
-      {completedJob && !needsTempo && (
-        <p className="workflow-status" role="status">
-          {opening ? '正在保存当前工程并打开识别结果…' : '识别结果可重新打开。'}
-        </p>
-      )}
       {error && (
         <div className="error-message" role="alert">
           <WarningCircle size={19} />
@@ -836,7 +855,7 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
                 needsTempo ? void confirmTempo(tempoChoice === '') : void openResult(completedJob)
               }
             >
-              {opening ? '正在打开…' : needsTempo && !tempoChoice ? '以 100 BPM 打开' : '打开识别结果'}{' '}
+              {opening ? '正在打开…' : openFailed ? '重试打开' : needsTempo && !tempoChoice ? '以 100 BPM 打开' : '打开识别结果'}{' '}
               <ArrowRight size={18} />
             </button>
           </>
