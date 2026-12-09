@@ -2488,10 +2488,16 @@ export function fromMusicXml(xml: string): ScoreProject {
 }
 
 export function transposeChordSymbol(symbol: string, semitones: number): string {
+  if (semitones % 12 === 0) return symbol;
+  // A chord root need not be a supported major key. G# and B# are legal roots.
   return symbol.replace(
-    /(^|\/)([A-G])([#b]?)/g,
-    (_match, prefix: string, step: string, accidental: string) =>
-      `${prefix}${transposeKey(step + accidental, semitones)}`,
+    /(^|\/)([A-G])([#b♯♭]{0,2})/g,
+    (_match, prefix: string, step: string, accidental: string) => {
+      const alter = [...accidental].reduce((n, sign) => n + ('#♯'.includes(sign) ? 1 : -1), 0);
+      const pitch = SHARP_NAMES.indexOf(step) + alter + semitones;
+      const names = semitones < 0 || alter < 0 || (!alter && step === 'F') ? FLAT_NAMES : SHARP_NAMES;
+      return prefix + names[((pitch % 12) + 12) % 12];
+    },
   );
 }
 

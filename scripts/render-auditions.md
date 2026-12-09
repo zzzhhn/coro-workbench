@@ -1,5 +1,30 @@
 # Audition renderer
 
+## 从一首歌做一份可分声部试听的草稿
+
+用本机正式工作台导入自己的音频，选择「多声部总谱」。保存**已完成**的 `/api/jobs/<id>` JSON；不要把旧阿卡贝拉编配当作源谱。有可用的原谱时，也可直接传入 MIDI、MusicXML 或源工程 JSON。
+
+```sh
+node scripts/pop-audition.mjs my-source.json output/my-draft
+node scripts/render-auditions.mjs output/my-draft
+```
+
+第一步走工作台相同的 `recommendDraft` / `generateRecommendedVersion`，固定五人 Solo + SATB、无 VP、不移调、不截前后段，检查 Solo 和小节边界、导出经语义校验的 MusicXML 和不含母带的便携工程。默认按源谱推荐；如果要**明确试律动版**，在第一条命令末加 `--groove`（要求源谱中有低音声部及和弦），可加 `--lead=声部ID` 指定已确认的主旋律。音频来源仍标为音频，不会伪装成已校订的书面谱。每次使用新目录，绝不覆盖前版。第二步输出 `solo.m4a`、`s.m4a`、`a.m4a`、`t.m4a`、`b.m4a` 和 `mix.m4a`。先听 Solo 检查转写，再听低音或一个内声部，最后才放回合唱。合唱音色是无词采样，不能用来检验歌词咬字。
+
+**此次试编的输入边界。** NewJeans《Attention》和 Ariana Grande《bye》用本地完整录音从正式入口重新转写，以 GAME Medium（8 步）取主唱、YourMT3+ 及声源复核取伴奏，试验律动版。《Attention》源谱的低音轨只有少量起音：生成的低音补了和弦，不能说它还原了原录音的贝斯。《7 rings》没有本机原唱，采用 Ryan 的 [TheoryTab](https://www.hooktheory.com/theorytab/view/ariana-grande/7-rings) 公开标注，从 [Sheet Sage 数据集](https://github.com/chrisdonahue/sheetsage#hooktheory-dataset) 取条目 `d_gwEvyboGV`。该条目只覆盖视频 14.41–28.07 秒、8 个 6/4 小节。按示例八度读取音高、保留转位，按两个对齐点换算速度，不推断整首或添加歌词。数据集发布者为 Chris Donahue 等，标注按 [CC BY-NC-SA 3.0](https://creativecommons.org/licenses/by-nc-sa/3.0/)；不意味着歌曲获准公开发行。下载数据后的复现命令：
+
+```sh
+python3 scripts/hooktheory-excerpt.py Hooktheory.json.gz d_gwEvyboGV output/seven-source.json
+node scripts/pop-audition.mjs output/seven-source.json output/seven-draft --lead=lead
+node scripts/render-auditions.mjs output/seven-draft
+```
+
+原始 `Hooktheory.json.gz` 的 SHA-256 为 `917b7cd58f5f4e07d6c36acf7bfad958c99ee05472dab3555399141094698e0c`。公开仓库只保存复现工具和输入说明，不包含商业原唱、个人工程、音符标注、成谱或试听音频。
+
+读这份选段时发现了一个可复现的通用错误：原先不移调也会将不在大调调号表里的和弦根音（如 G#）改写为 C，连带影响按和弦名编写的低音。当前版本在不移调时保留原拼写；移调时按根音和斜线低音的实际音级分别计算。回归覆盖升号、降号、升 B、带转位与扩展音的符号。修订后的选段 11 个和弦与来源逐一相同，主唱未改。
+
+## Render an existing arrangement
+
 ```sh
 node scripts/render-auditions.mjs /absolute/path/to/arrangement-directory
 ```
