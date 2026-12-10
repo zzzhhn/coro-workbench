@@ -4,6 +4,7 @@ import { shiftLayout } from './layout';
 import { insertFormBars } from './arrangementForm';
 import { copyNoteAssociations, copyPedalSpans, copyStaffSymbols, pruneNoteConnections } from './editAssociations';
 import { roundWrittenBeat } from './writtenDuration';
+import { gracePitch } from './graceNotes';
 
 export interface Selection {
   partId: string;
@@ -17,6 +18,7 @@ export function replaceNotePitch(note: NoteEvent, midi: number | null): void {
   if ((note.midi === null) !== (midi === null)) {
     delete note.articulation;
     delete note.ornament;
+    delete note.graceBefore;
     delete note.arpeggio;
     delete note.arpeggioDirection;
     delete note.arpeggioNumber;
@@ -107,12 +109,19 @@ export function transposeProject(project: ScoreProject, semitones: number): Scor
   const next = structuredClone(project);
   for (const part of next.parts)
     if (part.role !== 'percussion') {
-      for (const note of part.notes)
+      for (const note of part.notes) {
+        if (note.graceBefore?.some(g=>gracePitch(g,note.midi)+semitones<0 || gracePitch(g,note.midi)+semitones>127))
+          throw new Error('移调会让倚音超出 MIDI 音高范围。原乐谱未改变。');
+        if (note.midi === null && semitones && note.graceBefore) {
+          // No pitched host for these grace heads to follow.
+          note.graceBefore=note.graceBefore.map(({writtenPitch:_spelling,...g})=>({...g,midi:g.midi+semitones}));
+        }
         if (note.midi !== null) {
           if (note.midi + semitones < 0 || note.midi + semitones > 127)
             throw new Error('移调会超出 MIDI 音高范围。原乐谱未改变。');
           replaceNotePitch(note, note.midi + semitones);
         }
+      }
     }
   next.key = transposeKey(next.key, semitones);
   for (const chord of next.chords) {

@@ -13,6 +13,21 @@ export interface WrittenPitch {
   explicit?: boolean;
 }
 
+/** An explicitly written grace head. No score beat is consumed by this head. */
+export interface GraceNote {
+  midi: number;
+  /** Move the grace interval with a transposed host; absent for a rest. */
+  hostMidi?: number;
+  writtenPitch?: WrittenPitch;
+  type?: 'whole' | 'half' | 'quarter' | 'eighth' | '16th' | '32nd' | '64th' | '128th';
+  dots?: number;
+  slash?: boolean;
+  stealFollowing?: number;
+  stealPrevious?: number;
+  makeTimeBeats?: number;
+  slurToHost?: boolean;
+}
+
 /** Written rhythm of a MusicXML tuplet. The note's own time remains the playback clock. */
 export interface SourceTuplet {
   group: string;
@@ -31,6 +46,7 @@ export interface NoteEvent {
   writtenPitch?: WrittenPitch;
   /** Last pitch of a manually converted rest, restored when it becomes a note. */
   restMidi?: number;
+  graceBefore?: GraceNote[];
   start: number;
   duration: number;
   velocity: number;
@@ -461,6 +477,7 @@ export interface WrittenRest {
 
 export interface AbcRenderResult {
   abc: string;
+  hasGraceHeads?: boolean;
   noteMap: Record<number, { partId: string; noteId: string }>;
   writtenRests?: Record<number, { partId: string; noteId: string; writtenRest: WrittenRest }>;
   /** Explicit event connections, separate from automatic duration-splitting ties. */
@@ -483,6 +500,8 @@ export interface AbcRenderResult {
       start: number;
       duration: number;
       midiPitches?: number[];
+      graceHeads?: Array<{ type: NonNullable<GraceNote['type']>; duration: number; dots: number; slurToHost: boolean }>;
+      graceHostIndex?: number;
       marks?: Array<{ noteId: string; articulation?: NoteArticulation; ornament?: NoteOrnament }>;
       arpeggioDirection?: NoteEvent['arpeggioDirection'];
       /** The original playback span when this glyph uses an inferred rhythm. */

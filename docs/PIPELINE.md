@@ -8,6 +8,28 @@ acceptance. Bobby's ear and the human reference score are.
 Legend: solid = runs in production; dashed = in progress on a branch;
 `(eval)` = evaluation only, never feeds inference.
 
+## 2026-12-10 · 倚音已经写对时，不能在识谱之后丢掉
+
+**这是读谱、排版和回放修复，不是声学识别的提升。** 旧的 MusicXML 导入器遇到 `<grace>` 就跳过。用实际 [LilyPond 24a 示例](https://github.com/lilypond/lilypond/blob/6585b76659a42f46040cd8ff12b52c1e2ef94702/input/regression/musicxml/24a-GraceNotes.xml)复现：文件明写 14 枚倚音，旧版再导出只剩 0 枚。即使上游已经给出正确符号，歌手看到的谱和听到的回放也只剩主音。
+
+```mermaid
+flowchart LR
+    xml[直接导入 MusicXML / MXL 或 OCR 产出的 MusicXML] --> marks{原谱有明确的倚音符头？}
+    marks -->|有| group[按谱表、声部和拍位绑定落音，保留顺序与升降]
+    group --> paper[五线谱小符头、斜线、成组和连线]
+    group --> export[MusicXML：零拍位倚音，不冒充独立节奏音]
+    group --> play[单声部回放及 MIDI：在写定的时间窗内发声]
+    marks -->|没有| ordinary[不凭短音或滑音补记]
+    audio[商业录音中的声学候选] -. 归属和写法另验，不跨层背书 .-> ordinary
+```
+
+- 倚音绑定在本声部的落音，可以跨相接的小节线，也可以落在休止符前；不会把休止符唱成主音或把倚音挂到另一声部的下一个字。主音写定的起拍、时值、歌词和其它声部不改。移调时倚音跟随主音，阿卡贝拉 Solo 保留源旋律时也随行。转换成休止符的主动编辑会清掉旧音的装饰。
+- 回放优先使用原谱明确标出的 `steal-time-following`。若原谱没指定占用比例，快速斜线与非斜线倚音使用有界的排练默认值；这不是录音测得的时长。要求向前一音借时或另加时长的指示保留在谱与 MusicXML 并提示，本机不会假装按后音借时演奏。复合倚音和弦、打击乐倚音等尚不支持，不冒充已还原。
+- 真实验收取 [OpenScore Lieder](https://github.com/OpenScore/Lieder/tree/38c5db510224d9facdc4b08d741fc788cfb58ea8) 固定提交、路径排序的前 20 份谱。10 份含倚音，其中 8 份在歌唱声部写有 **130 枚**：旧版 0 枚，新版 130 枚进入五线谱。用独立读取器 music21 分别读取原始 XML 与再导出的 XML，逐枚核对音高、绝对拍位、书写音值、附点、斜线、落音及第一段歌词，**130/130 相符**。含器乐的全部 187 枚还原 **180 枚**；另外 7 枚为不支持的倚音和弦成员，有提示。普通音符、休止、写定时值和歌词未被改写。原曲中的不完整小节后紧接互补的隐式小节时，旧导入会在中间多等一段：现按实长衔接，不把独立反复段的弱起当成前小节的延续。这不是 PDF 图像识别率，也不是从人声录音判断装饰写法的准确率。
+- 可听例：[Harriett Abrams《The Orphan’s Prayer》乐谱](https://github.com/OpenScore/Lieder/tree/38c5db510224d9facdc4b08d741fc788cfb58ea8/scores/Abrams%2C_Harriett/_/The_Orphan%E2%80%99s_Prayer)，第 3 小节“long”前的 D5、E5 倚音落到 F♯5，下一字保持原拍。对照使用同一源谱、92 BPM 和同一独唱音色。独立读取器 music21 和浏览器渲染分别检验结构；不据此替《Attention》未核准的音符定性。
+
+另一次独立的**声学边界**实验只换 GAME 的语言条件，在 Vocadito 元数据明确为 English 的 5 条原开发录音、12 条原留出录音上比较 `zh` 与 `en`；无歌词、Medium 8 步、阈值与整条输入固定。留出组两位标注者的起音＋音高微 F1 分别为 .5680→.5687、.6851→.6925；但 A2 加上收音的 F1 从 .3375 降至 .3324，同音重唱命中 80→79。未达到事先定下的“不吞真重唱且收音不退步”，因此不切默认语言。词的语言、是谁唱、是否把音高经过写成倚音是三个不同问题；本试验不把韩英混唱的《Attention》当成英文干唱。
+
 ## 2026-12-10 · 有音高不等于有人唱主旋律
 
 **复现。** 《Attention》旧稿前 4 小节把总人声中的 22 个起音交给了 Solo；同一模型只看 KARA2 主唱分支时，这个窗口为 0。第 28–30 小节旧稿的 16 个音全部传入了编配。原先的离线裁决还能在伴唱有该音、主唱分支证据不足时给出 `A-supported`。这只能证明录音中有人唱了该音，不能证明唱的是前景旋律。用户明确否决的是旧线，不是确认另一个分离模型的全部音符，也不是确认歌手在休止。

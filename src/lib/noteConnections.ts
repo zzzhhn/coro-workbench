@@ -32,7 +32,7 @@ export function noteConnections(notes: readonly NoteEvent[], kind: 'slurTo' | 't
 export function tiedPerformanceNotes(notes: NoteEvent[]): NoteEvent[] {
   // An explicit ornament on a continuation creates fresh attacks at that
   // point. The written tie remains attached to its original endpoints.
-  const connections = noteConnections(notes, 'tieTo').filter(({ to }) => !to.ornament);
+  const connections = noteConnections(notes, 'tieTo').filter(({ to }) => !to.ornament && !to.graceBefore?.length);
   if (!connections.length) return notes;
   const next = new Map(connections.map(({ from, to }) => [from.id, to]));
   const continuations = new Set(connections.map(({ to }) => to.id));
