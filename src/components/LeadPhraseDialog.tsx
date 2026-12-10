@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import Modal from './Modal';
 import { PlaybackEngine } from '../lib/audio';
-import { isolatedLeadAudioUrl, leadPhraseReasonLabels, originalPhraseAudioUrl, recordingBeatRange, selectLeadPhraseCards } from '../lib/leadPhraseReview';
+import { isolatedLeadAudioUrl, isolatedBackingAudioUrl, leadPhraseReasonLabels, originalPhraseAudioUrl, recordingBeatRange, selectedListeningRange, selectLeadPhraseCards } from '../lib/leadPhraseReview';
 import { resolveLocalAsset } from '../lib/projectBundle';
 import type { ScoreProject } from '../lib/types';
 import { leadOwnershipForPart } from '../lib/leadOwnership';
 import { beatsPerBar } from '../lib/music';
 import './lead-phrase.css';
 
-const labels = { original: '原唱', lead: '分离主唱', score: '当前 Solo' };
+const labels = { original: '原唱', lead: '分离主唱', backing: '分离伴唱', score: '当前 Solo' };
 type Mode = keyof typeof labels;
+type ListeningSpan = Pick<ReturnType<typeof selectLeadPhraseCards>[number], 'id' | 'startBeat' | 'endBeat' | 'startSeconds' | 'endSeconds'>;
 type Session = { id: string; mode: Mode; beat: number; started: boolean };
 
 /** Listening only. The source document, including its score and global transport position, is never edited. */
@@ -27,7 +28,8 @@ export default function LeadPhraseDialog({ source, onClose, initialRange, onReje
         x.startBeat>=0 && x.endBeat>x.startBeat && x.endBeat<=source.measures*bar+.001) : [];
   const [bars,setBars] = useState<[string,string]>(()=>[String(initialRange?.[0]??1),String(initialRange?.[1]??1)]);
   const [feedback,setFeedback] = useState('');
-  const urls = { original: originalPhraseAudioUrl(source), lead: isolatedLeadAudioUrl(source) };
+  const selection = selectedListeningRange(source,Number(bars[0]),Number(bars[1]));
+  const urls = { original: originalPhraseAudioUrl(source), lead: isolatedLeadAudioUrl(source), backing: isolatedBackingAudioUrl(source) };
   const engine = useRef<PlaybackEngine | undefined>(undefined);
   const session = useRef<Session | undefined>(undefined);
   const owned = useRef(new Set<string>());
@@ -49,7 +51,7 @@ export default function LeadPhraseDialog({ source, onClose, initialRange, onReje
       for (const u of owned.current) URL.revokeObjectURL(u); owned.current.clear(); };
   }, []);
 
-  async function hear(phrase: typeof cards[number], mode: Mode) {
+  async function hear(phrase: ListeningSpan, mode: Mode) {
     const player = engine.current; if (!player) return;
     const previous = session.current;
     if (previous?.id === phrase.id && previous.mode === mode) { stop(); return; }
@@ -75,6 +77,13 @@ export default function LeadPhraseDialog({ source, onClose, initialRange, onReje
         setError(`${labels[mode]}未能播放，请检查本机素材或音频输出。未改播其他音轨。`); }
     }
   }
+  function listeningButtons(p?: ListeningSpan) {
+    return <div className="lead-phrase-buttons">{(Object.keys(labels) as Mode[]).map(m=>{
+      const on=!!p && active?.id===p.id && active.mode===m;
+      return <button type="button" className="secondary-button" key={m} aria-pressed={on}
+        disabled={!p || (m==='score' ? !part : !urls[m] || failed[m])} onClick={()=>p && void hear(p,m)}>{on?(active.started?'停止':'取消载入')+' · ':''}{labels[m]}</button>;
+    })}</div>;
+  }
   return <Modal title="主旋律疑句" onClose={onClose} wide><section className="lead-phrase-review">
     <p>来源于总人声的转写未必都是主唱。{review && `${review.coverage.totalNotes} 个音中，${review.coverage.inspectedNotes} 个有足够的音高轮廓可供比对；`}没有提示不等于已核准。</p>
     {!!ownership?.omittedNoteIds.size && <p>当前自动 Solo 有 {ownership.omittedNoteIds.size} 个识别音未分配。原曲总谱上的音符保持原样，空位不是原唱休止的证据。</p>}
@@ -84,15 +93,17 @@ export default function LeadPhraseDialog({ source, onClose, initialRange, onReje
     {!cards.length && <p role="status">当前没有可提示的疑句。</p>}
     {cards.map((p,i)=><article key={p.id} aria-label={`疑句 ${i+1}`}><small>优先核对 {i+1} · {p.reasonCodes.map(k=>leadPhraseReasonLabels[k]).join(' / ')}</small>
       <h3>第 {p.startBar}{p.endBar!==p.startBar?`–${p.endBar}`:''} 小节</h3>
-      <div className="lead-phrase-buttons">{(Object.keys(labels) as Mode[]).map(m=>{const on=active?.id===p.id && active.mode===m;return <button type="button" className="secondary-button" key={m} aria-pressed={on}
-        disabled={m==='score'?!part:!urls[m] || failed[m]} onClick={()=>void hear(p,m)}>{on?(active.started?'停止':'取消载入')+' · ':''}{labels[m]}</button>})}</div>
+      {listeningButtons(p)}
       <details><summary>为什么提示这一句</summary><ul>{p.evidence.map((text,j)=><li key={j}>{text}</li>)}</ul></details>
     </article>)}
-    {(!urls.original || !urls.lead) && <p>{!urls.original?'此工程没有原唱素材。':''}{!urls.lead?'没有可用的分离主唱。':''}不能用合成音替代录音。</p>}
+    <p>「分离主唱」「分离伴唱」是模型给分轨起的名字，两边都可能有主旋律。每次只播一轨。</p>
+    {(!urls.original || !urls.lead || !urls.backing) && <p>{!urls.original?'此工程没有原唱素材。':''}{!urls.lead?'没有可用的分离主唱。':''}{!urls.backing?'没有可用的分离伴唱。':''}不能用合成音替代录音。</p>}
     {error && <p role="alert">{error}</p>}{Object.values(failed).some(Boolean) && <button type="button" className="text-button" onClick={()=>{setFailed({});setError('');}}>重新检查音源</button>}
     {onReject && part && <details className="phrase-feedback"><summary>这一段跟错了声音？</summary>
       <p>标记原谱小节后，新编配不会把其中的识别音交给 Solo；原谱和已有编配不变。可撤销。</p>
-      <div className="lead-phrase-buttons">{['起始小节','结束小节'].map((label,i)=><label key={label}>{label}<input type="number" min={1} max={source.measures} value={bars[i]} onChange={e=>{setBars(i?[bars[0],e.target.value]:[e.target.value,bars[1]]);setFeedback('');}}/></label>)}</div>
+      <div className="lead-phrase-buttons">{['起始小节','结束小节'].map((label,i)=><label key={label}>{label}<input type="number" min={1} max={source.measures} value={bars[i]} onChange={e=>{stop();setBars(i?[bars[0],e.target.value]:[e.target.value,bars[1]]);setFeedback('');}}/></label>)}</div>
+      <div role="group" aria-label="所选小节试听">{listeningButtons(selection)}</div>
+      {!selection && <p>这组小节没有可试听的区间，请检查起止小节及录音范围。</p>}
       <button type="button" className="secondary-button" onClick={()=>{try{stop();onReject(Number(bars[0]),Number(bars[1]));setFeedback(`已标记第 ${bars[0]}–${bars[1]} 小节，下次编配生效。`);}catch(e){setFeedback(e instanceof Error?e.message:'未能标记。');}}}>不把这些识别音当主唱</button>
       <p role="status">{feedback}</p></details>}
     <div className="modal-actions"><button className="secondary-button" onClick={onClose}>回到乐谱</button></div>

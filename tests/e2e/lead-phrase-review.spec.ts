@@ -13,10 +13,48 @@ test('optional phrase cards preserve backend order, isolate Solo, and never subs
   await expect(cards.first().getByRole('heading')).toHaveText('第 2 小节');await expect(dialog).toContainText('不能用合成音替代录音');
   await expect(cards.first().getByRole('button',{name:'原唱',exact:true})).toBeDisabled();
   await expect(cards.first().getByRole('button',{name:'分离主唱',exact:true})).toBeDisabled();
+  await expect(cards.first().getByRole('button',{name:'分离伴唱',exact:true})).toBeDisabled();
   await cards.first().getByRole('button',{name:'当前 Solo',exact:true}).click();
   await expect(cards.first().getByRole('button',{name:'停止 · 当前 Solo'})).toBeVisible();
   await cards.first().getByRole('button',{name:'停止 · 当前 Solo'}).click();await dialog.getByRole('button',{name:'回到乐谱'}).click();
   await expect(dialog).toHaveCount(0);await expect(page.getByRole('button',{name:'撤销',exact:true})).toBeDisabled();
+});
+
+test('a listener can compare both actual stems on the same beat in a range with no flagged phrases', async ({page})=>{
+  const source=createBlankProject(),job='b'.repeat(32),base=`/api/audio/${job}/`;
+  source.source.kind='audio';source.parts[0].id='game-vocals';source.tempo=120;
+  source.originalAudio={url:base+'original.wav',name:'fixture',tempo:120,offsetSeconds:-1,duration:9};
+  source.source.analysis={transforms:[],quality:{leadAudioUrl:base+'stem-lead.wav',backingAudioUrl:base+'stem-backing.wav'}};
+  const rate=8000, bytes=rate*9*2, wav=Buffer.alloc(44+bytes);
+  wav.write('RIFF');wav.writeUInt32LE(bytes+36,4);wav.write('WAVEfmt ',8);wav.writeUInt32LE(16,16);
+  wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);wav.writeUInt32LE(rate,24);wav.writeUInt32LE(rate*2,28);
+  wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write('data',36);wav.writeUInt32LE(bytes,40);
+  for(let i=0;i<bytes/2;i++)wav.writeInt16LE(Math.round(600*Math.sin(i*.17)),44+i*2);
+  await page.route('**'+base+'*.wav',route=>route.fulfill({contentType:'audio/wav',body:wav}));
+  await page.addInitScript(s=>{
+    localStorage.setItem('coro.session.v1',JSON.stringify({source:s,active:'source',savedAt:s.updatedAt}));
+    const play=HTMLMediaElement.prototype.play; HTMLMediaElement.prototype.play=function(){
+      Object.assign(window,{phraseMedia:this});return play.call(this);
+    };
+  },source);
+  await page.goto('/'); await page.getByRole('button',{name:'主旋律疑句',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'主旋律疑句'}); await expect(dialog).toContainText('当前没有可提示的疑句');
+  await dialog.getByText('这一段跟错了声音？').click();
+  await dialog.getByLabel('起始小节').fill('3'); await dialog.getByLabel('结束小节').fill('4');
+  const group=dialog.getByRole('group',{name:'所选小节试听'});
+  const media=()=>page.evaluate(()=>{const m=(window as Window & {phraseMedia?:HTMLMediaElement}).phraseMedia;
+    return {src:m?.currentSrc,sec:m?.currentTime??0,paused:m?.paused};});
+  await group.getByRole('button',{name:'分离伴唱',exact:true}).click();
+  await expect.poll(async()=>(await media()).src).toContain('stem-backing.wav');
+  await expect.poll(async()=>(await media()).sec).toBeGreaterThan(3.4);
+  const before=(await media()).sec;
+  await group.getByRole('button',{name:'分离主唱',exact:true}).click();
+  await expect.poll(async()=>(await media()).src).toContain('stem-lead.wav');
+  await expect.poll(async()=>(await media()).sec).toBeGreaterThan(before-.15);
+  await expect(group.locator('[aria-pressed=true]')).toHaveCount(1);
+  await dialog.getByLabel('起始小节').fill('5');await expect.poll(async()=>(await media()).paused).toBe(true);
+  await expect(group.getByRole('button',{name:'分离伴唱',exact:true})).toBeDisabled();
+  await dialog.getByRole('button',{name:'回到乐谱'}).click();await expect(page.getByRole('button',{name:'撤销',exact:true})).toBeDisabled();
 });
 
 test('a listener can withhold a source passage without deleting notes; a regenerated Solo cannot sing it', async ({page})=>{

@@ -593,13 +593,12 @@ def attach_lead_phrase_review(directory: Path, project: dict, status=None) -> di
         analysis = result['source'].setdefault('analysis', {})
         analysis['leadPhraseReview'] = review
         quality = analysis.setdefault('quality', {})
-        # The KARA2 lead branch is a separator hypothesis of the vocal stem.
-        # Link it only when this job really saved it; the mixed vocal stem is
-        # never offered as the isolated lead, and a missing file leaves no link.
-        lead = directory / 'stem-lead.wav'
-        if ('leadAudioUrl' not in quality and lead.is_file() and not lead.is_symlink()
-                and isinstance(result.get('id'), str) and JOB_ID.fullmatch(result['id'])):
-            quality['leadAudioUrl'] = f"/api/audio/{result['id']}/stem-lead.wav"
+        # These are separator outputs, not singer identities. Expose each only if it exists.
+        if isinstance(result.get('id'), str) and JOB_ID.fullmatch(result['id']):
+            for branch in ('lead', 'backing'):
+                stem = directory / f'stem-{branch}.wav'
+                if stem.is_file() and not stem.is_symlink():
+                    quality.setdefault(f'{branch}AudioUrl', f"/api/audio/{result['id']}/{stem.name}")
         try:
             atomic_json(directory / EVIDENCE_FILE, diagnostics)
         except (OSError, ValueError):
