@@ -54,7 +54,8 @@ def test_symbolic_branch_review_never_assigns_a_solo(tmp_path,monkeypatch,case):
     original=deepcopy(project)
     target=tmp_path/'stem-lead.wav'; lead_hash=file_sha256(target)
     call=[]
-    def inference(directory, folder, status, grid, key, expected):
+    def inference(stem, folder, status, grid, key, expected, event_prefix):
+        assert stem == target and event_prefix == 'lead'
         call.append(True)
         if case=='cancelled':raise Cancelled()
         if case=='mutated':target.write_bytes((tmp_path/'stem-backing.wav').read_bytes())
@@ -62,7 +63,7 @@ def test_symbolic_branch_review_never_assigns_a_solo(tmp_path,monkeypatch,case):
         timing=[{'noteId':'lead-0','sourceStartSeconds':.19,'sourceEndSeconds':.47,'fallback':False}] if notes else []
         raw={**backraw,'sourceAudio':str(target),'sourceSha256':'a'*64 if case=='wrong-lead' else lead_hash,'events':([{'start':.19,'end':.47,'midi':65}] if notes else [])}
         return notes,{'version':'syllable-phrasing-5','timing':timing},raw
-    monkeypatch.setattr(review,'_lead_notation',inference)
+    monkeypatch.setattr(review,'transcribe_branch_file',inference)
     args={'uploadSha256':'1'*64,'branch_scores':True}
     assert review.attach(tmp_path,project,{**args,'branch_scores':False},Status()) is project
     if case=='incorrect-back':(tmp_path/'stem-backing.wav').write_bytes(target.read_bytes())

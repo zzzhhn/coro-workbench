@@ -33,15 +33,15 @@ def _check_raw(raw, path, sha, seconds, weights):
         raise ValueError('GAME recognition is not bound to the expected stream, model and clock')
 
 
-def _lead_notation(directory, folder, status, grid, key, expected):
-    stem = directory / 'stem-lead.wav'
+def transcribe_branch_file(stem, folder, status, grid, key, expected, event_prefix):
+    """Recognize one actual stream; the caller, not this decoder, names the branch."""
     root = game.model_root()
     game.run_helper([sys.executable, '-m', 'server.game_runner', '--model', str(root/'medium'),
                      '--source', str(root/'source'), '--audio', str(stem), '--output', str(folder/'raw.json'),
                      '--steps', '8', '--max-chunk-seconds', '30'], folder/'game.log', status)
     raw = read_json(folder/'raw.json')
     if raw.get('sourceSha256') != expected:
-        raise ValueError('The lead branch changed before GAME read it')
+        raise ValueError('The branch changed before GAME read it')
     atomic_json(folder/'inputs.json', {'vocals': str(stem)})
     quality = config.MODELS_DIR / 'audio-quality'
     game.run_helper([str(quality/'.venv/bin/python'), str(config.ROOT/'server/quality_runner.py'),
@@ -49,9 +49,9 @@ def _lead_notation(directory, folder, status, grid, key, expected):
                      '--skip-voice-verification'], folder/'contour.log', status)
     pcm = subprocess.check_output([config.binary('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(stem),
                                    '-f', 'f32le', '-ac', '1', '-ar', '22050', '-'])
-    events = [dict(e, id=f'lead-{i}') for i, e in enumerate(raw['events'])]
+    events = [dict(e, id=f'{event_prefix}-{i}') for i, e in enumerate(raw['events'])]
     notes, details = build_singing_notes(events, [], grid, key,
-        acoustic_evidence(np.frombuffer(pcm, dtype='<f4'), 22050, folder/'vocals-fcpe.npz'))
+        acoustic_evidence(np.frombuffer(pcm, dtype='<f4'), 22050, folder/'vocals-fcpe.npz'), segments=raw.get('segments'))
     atomic_json(folder/'notation.json', {'notes': notes, 'details': details,
                                         'contourSha256': file_sha256(folder/'vocals-fcpe.npz')})
     return notes, details, raw
@@ -127,7 +127,7 @@ def attach(directory, project, request, status):
         folder = directory/'branch-scores'
         folder.mkdir(exist_ok=False)
         status.update(99, 'vocal-branch-scores', '正在识别分离主唱，供两条分轨同拍看谱、单听；不更换 Solo。')
-        notes, details, raw = _lead_notation(directory, folder, status, grid, project['key'], hashes['lead'])
+        notes, details, raw = transcribe_branch_file(paths['lead'], folder, status, grid, project['key'], hashes['lead'], 'lead')
         _check_raw(raw, paths['lead'], hashes['lead'], seconds, weights)
         if details['version'] != back_details['version'] or stem_hashes(paths) != hashes:
             raise ValueError('The two lines do not share the same notation or source evidence')
