@@ -1,5 +1,18 @@
 # Audition renderer
 
+## 只验主唱：同一原曲片段与两份 Solo
+
+冻结 `FREEZE.json` 和另一目录的私有盲标映射，再运行实验；不要把映射放入展示页。`scripts/lead-input-candidate.py {replay-a,run-b,verify-b}` 接受 `--freeze FILE --expected-freeze-sha SHA --jobs DATA --song ID`：A 从已保存的原始事件重放，B 才对该作业的分离主唱重新运行 GAME + FCPE。A 的原始工程不覆盖。两臂各在新的目录放置 `arrangement.json`，只包含一个真正的主唱声部；音色、音量、原谱小节长度和节拍时钟必须一致。
+
+```sh
+python3 scripts/solo-phrase-listen.py prepare FREEZE.json DATA RENDERS
+node scripts/render-auditions.mjs --solo-only RENDERS/song-one/A RENDERS/song-one/B RENDERS/song-two/A RENDERS/song-two/B
+python3 scripts/solo-phrase-listen.py FREEZE.json PRIVATE/reveal.json DATA RENDERS OUTPUT/listen
+python3 scripts/score-solo-phrase-votes.py FREEZE.json PRIVATE/reveal.json exported-votes.json
+```
+
+格式：`FREEZE.json` 指定 `protocol: solo-input-ab-1`、`mappingSha256` 和 `songs`。每首含 `jobId`、`baselineSha256`（作业内文件名→SHA-256）、四个 `windows`。窗口记录 `id, first, last, startBeat, endBeat, scoreStart, scoreEnd, originalStart, originalEnd`；小节 1 起算、拍从 0 起算，秒范围左闭右开。该实验固定恒速，原曲秒 = 谱面秒 + `originalAudio.offsetSeconds`。私有映射是每个窗口 ID 对应 `{"X":"A","Y":"B"}` 或其反向。先冻结再读取候选；窗口应互不重叠，另保留低风险对照和随机段。导出的投票以 freeze 的哈希绑定本次八段，不会自动改谱或触发采用。商业录音、实验工程、投票、私有输出与揭盲映射均不上传 Git。
+
 ## 从一首歌做一份可分声部试听的草稿
 
 用本机正式工作台导入自己的音频，选择「多声部总谱」。保存**已完成**的 `/api/jobs/<id>` JSON；不要把旧阿卡贝拉编配当作源谱。有可用的原谱时，也可直接传入 MIDI、MusicXML 或源工程 JSON。

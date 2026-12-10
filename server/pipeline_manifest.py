@@ -53,6 +53,7 @@ STAGES = {
     'asr-draft': ('本地 ASR 歌词草稿', 'recognition'),
     'game-align': ('GAME 词边界对齐（证据）', 'recognition'),
     'backing-game': ('GAME Medium 伴唱主导线', 'recognition'),
+    'lead-phrase-review': ('主旋律疑句复核（不改音）', 'presentation'),
     'score': ('记谱推断与总谱', 'notation'),
     'complete': ('完成', 'runtime'),
 }
@@ -125,7 +126,8 @@ def mermaid(timeline: list[dict]) -> str:
         if index:
             lines.append(f'  S{index - 1} --> S{index}')
     lines += ['  classDef recognition fill:#e8f1fb,stroke:#3b6ea5', '  classDef notation fill:#fdf1e3,stroke:#b5762a',
-              '  classDef input fill:#eeeeee,stroke:#777', '  classDef unclassified fill:#f6e8f3,stroke:#8a4f7d']
+              '  classDef input fill:#eeeeee,stroke:#777', '  classDef presentation fill:#f7efda,stroke:#907849',
+              '  classDef unclassified fill:#f6e8f3,stroke:#8a4f7d']
     return '\n'.join(lines)
 
 
@@ -155,6 +157,7 @@ def build_manifest(directory: Path, request: dict, project: dict | None, runtime
             'sourceRefinementVersion': quality.get('sourceRefinementVersion'),
             'leadNotationVersion': game.get('notationVersion'),
             'leadRawEvents': game.get('rawEvents'),
+            'leadPhraseReviewVersion': (analysis.get('leadPhraseReview') or {}).get('version'),
             'backingHarmony': {k: ((project or {}).get('source', {}).get('analysis', {}).get('backingHarmony') or {}).get(k)
                                for k in ('version', 'status', 'rawEvents', 'scoreNotes')},
         },

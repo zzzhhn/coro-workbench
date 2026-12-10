@@ -87,6 +87,17 @@ export async function loadAudition(request: AuditionRequest, signal: AbortSignal
     const parts = [];
     for (const part of score.parts)
       parts.push(part.stemUrl ? { ...part, stemUrl: await hydrate(part.stemUrl) } : part);
+    if (prepared.source.analysis?.quality) {
+      const quality = { ...prepared.source.analysis.quality };
+      for (const key of ['leadAudioUrl', 'backingAudioUrl'] as const) {
+        const url = quality[key];
+        if (typeof url === 'string' && url.startsWith('local:')) quality[key] = await hydrate(url);
+      }
+      prepared.source = {
+        ...prepared.source,
+        analysis: { ...prepared.source.analysis, quality },
+      };
+    }
     return { ...prepared, parts };
   };
   try {

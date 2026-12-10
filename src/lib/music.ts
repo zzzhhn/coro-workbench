@@ -10,6 +10,7 @@ import { parseMidi, writeMidi } from 'midi-file';
 import type { AbcRenderResult, ChordEvent, Clef, NoteArticulation, NoteEvent, NoteOrnament, ScorePart, ScoreProject, SourceTuplet, WrittenPitch } from './types';
 import { createEngravingPlan } from './engraving';
 import { layoutOf, planSystems, validateLayout } from './layout';
+import { validateLeadPhraseReview } from './leadPhraseReview';
 import { noteAttackAccent, noteGateRatio, notePlaybackLevel } from './dynamics';
 import { midiPerformanceNotes } from './performance';
 import { noteConnections } from './noteConnections';
@@ -501,6 +502,10 @@ export function validateProject(project: ScoreProject): string[] {
   if (project.source?.analysisStartSeconds !== undefined && (!Number.isFinite(project.source.analysisStartSeconds) || project.source.analysisStartSeconds < 0)) problems.push('分析起点无效。');
   const uncertain = project.source?.analysis?.uncertaintyIntervals;
   if (uncertain !== undefined && (!Array.isArray(uncertain) || uncertain.length > 10000 || uncertain.some(item => !item || typeof item.partId !== 'string' || typeof item.reason !== 'string' || !Number.isFinite(item.startSeconds) || !Number.isFinite(item.endSeconds) || item.startSeconds < 0 || item.endSeconds <= item.startSeconds || item.alternatives !== undefined && (!Array.isArray(item.alternatives) || item.alternatives.some(value => typeof value !== 'string'))))) problems.push('待核对时间区间无效。');
+  const leadPhraseReview = project.source?.analysis?.leadPhraseReview;
+  // A clipped arrangement or a later bar edit can make a historical phrase out of bounds.
+  // Suppress that review in the UI rather than making an otherwise valid score unplayable.
+  if (leadPhraseReview !== undefined) problems.push(...validateLeadPhraseReview(leadPhraseReview));
   if (project.originalAudio !== undefined) {
     const audio = project.originalAudio;
     if (

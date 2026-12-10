@@ -41,6 +41,14 @@ export function safeProject(project: ScoreProject): ScoreProject {
     next.source.pages = next.source.pages.map((url) =>
       localAssetKeys.has(url) ? `local:${localAssetKeys.get(url)}` : url,
     );
+  const quality = next.source.analysis?.quality;
+  if (quality) {
+    for (const key of ['leadAudioUrl', 'backingAudioUrl'] as const) {
+      const url = quality[key];
+      if (typeof url === 'string' && localAssetKeys.has(url))
+        quality[key] = `local:${localAssetKeys.get(url)}`;
+    }
+  }
   return next;
 }
 
@@ -125,14 +133,21 @@ async function database(): Promise<IDBDatabase> {
 
 export async function saveLocalAudio(id: string, blob: Blob): Promise<void> {
   const db = await database();
+  const write = (value: Blob | {bytes:ArrayBuffer; type:string}) => new Promise<void>((resolve,reject) => {
+    const transaction=db.transaction(STORE,'readwrite');
+    const req=transaction.objectStore(STORE).put(value,id);
+    transaction.oncomplete=()=>resolve();
+    // In WebKit the transaction's error can still be null when its request fails.
+    transaction.onabort=()=>reject(req.error ?? transaction.error ?? new Error('本地音频缓存写入中断。'));
+  });
   try {
-    await new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction(STORE, 'readwrite');
-      transaction.objectStore(STORE).put(blob, id);
-      transaction.oncomplete = () => resolve();
-      transaction.onerror = () => reject(transaction.error);
-      transaction.onabort = () => reject(transaction.error ?? new Error('本地音频缓存写入中断。'));
-    });
+    try { await write(blob); }
+    catch (error) {
+      // Certain WebKit storage containers cannot persist a Blob at all; keep the exact bytes and MIME instead.
+      if (!(error instanceof DOMException) || !(error.name==='DataCloneError' ||
+        (error.name==='UnknownError' && /Blob|File data/i.test(error.message)))) throw error;
+      await write({bytes:await blob.arrayBuffer(),type:blob.type});
+    }
   } finally {
     db.close();
   }
@@ -143,7 +158,10 @@ export async function getLocalAudio(id: string): Promise<Blob | undefined> {
   try {
     return await new Promise((resolve, reject) => {
       const request = db.transaction(STORE, 'readonly').objectStore(STORE).get(id);
-      request.onsuccess = () => resolve(request.result as Blob | undefined);
+      request.onsuccess = () => {
+        const item=request.result;
+        resolve(item instanceof Blob ? item : item?.bytes instanceof ArrayBuffer ? new Blob([item.bytes],{type:item.type}) : undefined);
+      };
       request.onerror = () => reject(request.error);
     });
   } finally {
@@ -210,5 +228,15 @@ export function parseProject(content: string): ScoreProject {
     !/^\/api\/projects\/[a-f0-9]{32}\/(?:raw|game-raw)$/.test(project.source.analysis.rawProjectUrl)
   )
     delete project.source.analysis.rawProjectUrl;
+  if (project.source.analysis?.quality) {
+    for (const key of ['leadAudioUrl', 'backingAudioUrl'] as const) {
+      const value = project.source.analysis.quality[key];
+      if (
+        typeof value === 'string' &&
+        !/^(?:\/api\/audio\/[a-f0-9]{32}\/stem-(?:lead|backing)\.wav$|local:)/.test(value)
+      )
+        delete project.source.analysis.quality[key];
+    }
+  }
   return project;
 }

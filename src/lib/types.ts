@@ -119,6 +119,34 @@ export type OmrIssueKind =
   | 'text-attached'
   | 'engine-warning';
 
+export type LeadPhraseReasonCode =
+  | 'voice-identity'
+  | 'octave'
+  | 'unstable-target'
+  | 'reattack'
+  | 'timing'
+  | 'insufficient-evidence';
+
+export interface LeadPhraseReviewItem {
+  id: string;
+  startBeat: number;
+  endBeat: number;
+  startSeconds: number;
+  endSeconds: number;
+  reasonCodes: LeadPhraseReasonCode[];
+  evidence: string[];
+}
+
+export interface LeadPhraseReview {
+  version: 'lead-phrases-1';
+  partId: string;
+  phrases: LeadPhraseReviewItem[];
+  coverage: {
+    inspectedNotes: number;
+    totalNotes: number;
+  };
+}
+
 /** Where recognized music sits on the original pages (interface decision 2026-11-15).
  * All positions are approximate: homr gives attention centres, not glyph boxes. */
 export interface OmrReview {
@@ -192,6 +220,8 @@ export interface SourceInfo {
       reason: string;
       alternatives?: string[];
     }>;
+    leadPhraseReview?: LeadPhraseReview;
+    game?: Record<string, unknown>;
   };
   pages?: string[];
   /** OMR page geometry and review reasons; saved with the project, never exported. */
