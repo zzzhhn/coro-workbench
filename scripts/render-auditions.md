@@ -67,3 +67,15 @@ Multiple directory arguments render sequentially in one context. `--cache-root=D
 `--watch DIR` discovers new arrangement directories, ignoring hidden staging directories. `--exclude=DIR_NAME` excludes an input. A `.audio-stop` file in a watched root finishes the current directory and closes the browser. Completed inputs are skipped only when arrangement, rendering fingerprint, soundbank, and every output hash still match. `--verify-buffer` compares the direct-buffer API with the WAV wrapper on the first supplied fixture; use a small synthetic fixture because it performs two extra complete renders.
 
 `AUDITION_COMPATIBLE_RENDERER_SHA256` accepts comma-separated prior sampler hashes only when the caller has separately verified an algorithm-preserving refactor. This imports prior validated manifests while retaining their original renderer provenance and adding a compatibility receipt. It must not be used to conceal a sounding change.
+## VocalSet Trill Probe
+
+`scripts/probe-vocal-trill.py` is an offline experiment, not an upload stage. A is the frozen two-pitch alternation rule. B trains a 300-tree forest on local pitch, relative energy and brightness modulation; no singer ID, file name, register, or duration is used as a feature. Held predictions are immutable. Use Python 3.11 with NumPy, SciPy, soundfile and scikit-learn (evaluated with 1.9.1). Do not load external pickles. `fit` retrains from verified local data and saves predictions, not weights.
+
+Prepared data come from [VocalSet](https://doi.org/10.5281/zenodo.1442513) by Wilkins, Seetharaman, Wahl and Pardo (CC BY 4.0), [pinned mirror](https://huggingface.co/datasets/Bill13579/vocalset-mirror/tree/00fa241c9c941d8f6b1c5e640a1111e0e67a3815). Stage local audio and the corresponding 10 ms FCPE contour from `server/quality_runner.py::extract_f0`; never use manual F0 as input. `selection.json` has `revision` and `rows` with `row`, opaque 16-hex `code`, `singer`, `category`, `positive`, and `split` (`train` or `confirm`). `audio-receipt.json` is a list with one entry per row: `code`, `row`, original file `fileSha256`, decoded mono `pcmSha256`, `rate`, `frames` (hash convention in the script). Keep WAVs in `audio/<code>.wav` and archives with `time`, `f0`, `activation` in `contours/<code>.npz`.
+
+```bash
+python -m server.analysis_lock -- python scripts/probe-vocal-trill.py fit LOCAL_DATA NEW_OUTPUT
+python scripts/probe-vocal-trill.py score LOCAL_DATA NEW_OUTPUT --expected-sha256 HASH_FROM_FIT
+```
+
+This run used vowels a/i/u. Singers F1,F2,F3,F5,F6,F7,M1–M6 were the training pool; F4,F8,F9,M7–M11 were held out. The positive label is `long-trill`; negatives are `long-straight`, `long-trillo`, `long-messa`, `arpeggios-vibrato`, `scales-vibrato`, `arpeggios-straight`, `scales-straight`, `arpeggios-lip_trill`. Missing sample slots are not replaced. Recording-level labels are not timestamps or written ornament truth: this probe cannot authorize inserting a trill into a score. See [the actual results and rejected gate](../docs/PIPELINE.md#技法与谱面分开验证两音交替揉音同音重复).
