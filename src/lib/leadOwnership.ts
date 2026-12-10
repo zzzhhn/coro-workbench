@@ -1,5 +1,6 @@
 import { beatsPerBar } from './music';
 import { resolvedBranchPhrases } from './confirmedBranch';
+import { isRecognizedLeadEvent } from './leadEventIdentity';
 import type { ArrangementOptions, ArrangementReport, LeadOwnership, LeadOwnershipInterval, NoteEvent, ScoreProject } from './types';
 
 type LeadPolicy = ArrangementOptions['leadOwnershipPolicy'] | 'omit-unverified';
@@ -48,7 +49,7 @@ export function markRejectedLeadRange(project: ScoreProject, firstBar: number, l
   const bar = beatsPerBar(project);
   const startBeat = (firstBar - 1) * bar;
   const endBeat = lastBar * bar;
-  const noteIds = part.notes.filter(note => note.origin !== 'manual' && sounding(note) &&
+  const noteIds = part.notes.filter(note => (note.origin !== 'manual' || isRecognizedLeadEvent(note)) && sounding(note) &&
     note.start < endBeat - 1e-6 && note.start + note.duration > startBeat + 1e-6)
     .map(note => note.id);
   if (!noteIds.length) throw new Error('这个范围没有可标记的识别主唱音符。');
@@ -97,7 +98,7 @@ export function leadOwnershipForPart(project: ScoreProject, selectedPartId?: str
   if (!evidence) return;
   const part = project.parts.find(candidate => candidate.id === partId && candidate.role !== 'percussion');
   if (!part) return;
-  const modelNotes = new Map(part.notes.filter(note => note.origin !== 'manual' && sounding(note))
+  const modelNotes = new Map(part.notes.filter(note => (note.origin !== 'manual' || isRecognizedLeadEvent(note)) && sounding(note))
     .map(note => [note.id, note]));
   const noteIds = new Set<string>();
   const omittedNoteIds = new Set<string>();

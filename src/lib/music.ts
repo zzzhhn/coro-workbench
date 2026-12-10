@@ -13,6 +13,7 @@ import { createEngravingPlan } from './engraving';
 import { layoutOf, planSystems, validateLayout } from './layout';
 import { validateLeadPhraseReview } from './leadPhraseReview';
 import { validLeadOwnership } from './leadOwnership';
+import { validRetainedLeadEvent } from './leadEventIdentity';
 import { validBranchChoices, validBranchReport } from './confirmedBranch';
 import { validGraceSpellings } from './recognizedGrace';
 import { noteAttackAccent, noteGateRatio, notePlaybackLevel } from './dynamics';
@@ -357,6 +358,8 @@ export function validateProject(project: ScoreProject): string[] {
         problems.push(`${part.name}: 音符模型分必须在 0–1 之间。`);
         break;
       }
+      if (note.retainedLeadEvent !== undefined && !validRetainedLeadEvent(note.retainedLeadEvent))
+        problems.push('识别音符的编辑来源无效。');
       if (note.origin !== undefined && !['transcribed', 'arranged', 'manual', 'demo'].includes(note.origin)) {
         problems.push(`${part.name}: 音符来源无效。`);
         break;

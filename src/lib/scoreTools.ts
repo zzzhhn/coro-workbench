@@ -1,11 +1,18 @@
 import type { NoteEvent, ScoreProject } from './types';
 import { beatsPerBar, transposeChordSymbol, transposeKey, validateProject } from './music';
 import { inspectArrangement } from './arrange';
+import { markLeadAwareEdit } from './leadEventIdentity';
 
 export interface RepairSelection {
   partIds: string[];
   startMeasure: number;
   endMeasure: number;
+}
+
+function markMelodyRepair(note: NoteEvent): void {
+  note.origin = 'manual';
+  delete note.retainedLeadEvent;
+  delete note.confidence;
 }
 
 export interface RepairResult {
@@ -98,11 +105,6 @@ function complete(
   return { project, changedNotes, warnings: [...new Set(warnings)] };
 }
 
-function markChanged(note: NoteEvent, acoustic: boolean): void {
-  note.origin = 'manual';
-  if (acoustic) delete note.confidence;
-}
-
 /** Selection is inclusive by measure and includes events whose onset is in it. */
 export function transposeSelection(
   project: ScoreProject,
@@ -127,7 +129,7 @@ export function transposeSelection(
       const pitch = note.midi + semitones;
       if (pitch < 0 || pitch > 127) throw new Error('移调将超出 MIDI 音高范围；未截断或修改原乐谱。');
       note.midi = pitch;
-      markChanged(note, true);
+      markMelodyRepair(note);
       changedNotes++;
     }
     if (part.staves?.length) warnings.push(`${part.name} 的高低音谱表归属保持不变；移调后可重新设置谱表。`);
@@ -190,7 +192,7 @@ export function quantizeSelection(
       if (Math.abs(oldStart - start) <= EPSILON && Math.abs(note.duration - duration) <= EPSILON) continue;
       note.start = start;
       note.duration = duration;
-      markChanged(note, true);
+      markMelodyRepair(note);
       changedNotes++;
     }
     if (changedNotes > beforeCount)
@@ -241,7 +243,7 @@ export function setPartStaffLayout(
     if (note.staff === staff) continue;
     if (staff === undefined) delete note.staff;
     else note.staff = staff;
-    markChanged(note, false);
+    markLeadAwareEdit(next, part.id, note, note, true);
     changedNotes++;
   }
   const metadataChanged = prior !== JSON.stringify({ clef: part.clef, staves: part.staves });
@@ -293,7 +295,7 @@ export function applyPartLyrics(
     const note = representatives[index];
     if (note.lyric === tokens[index]) continue;
     note.lyric = tokens[index];
-    markChanged(note, false);
+    markLeadAwareEdit(next, part.id, note, note, true);
     changedNotes++;
   }
   if (tokens.length > representatives.length)
@@ -326,9 +328,11 @@ export function reinterpretBeatUnit(project: ScoreProject, factor: 0.5 | 2): Rep
   let changedNotes = 0;
   for (const part of next.parts)
     for (const note of part.notes) {
+      const before = { ...note };
       note.start *= factor;
       note.duration *= factor;
-      markChanged(note, false);
+      // Both the tempo and beat unit scale: the recorded attack has not moved in seconds.
+      markLeadAwareEdit(next, part.id, before, note, true);
       changedNotes++;
     }
   for (const chord of next.chords) {

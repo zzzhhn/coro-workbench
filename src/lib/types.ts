@@ -55,6 +55,8 @@ export interface NoteEvent {
   lyric?: string;
   confidence?: number;
   origin?: NoteOrigin;
+  /** A manually annotated GAME lead can still be the same recognized acoustic event. */
+  retainedLeadEvent?: { id: string; midi: number; start: number; duration: number };
   articulation?: NoteArticulation;
   ornament?: NoteOrnament;
   fermata?: boolean;

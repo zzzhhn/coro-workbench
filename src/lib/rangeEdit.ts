@@ -169,6 +169,7 @@ function freshNote(note: NoteEvent, offset: number, target: ScorePart): NoteEven
     origin: 'manual',
   };
   delete copy.sourceRef;
+  delete copy.retainedLeadEvent;
   delete copy.confidence;
   // The target may not have the source part's staff (e.g. grand staff -> single staff).
   if (!target.staves?.length) {

@@ -1,4 +1,5 @@
 import { validLeadOwnership } from './leadOwnership';
+import { isRecognizedLeadEvent } from './leadEventIdentity';
 import { beatsPerBar } from './music';
 import type { LeadOwnership, LeadOwnershipInterval, NoteEvent, ScoreProject } from './types';
 
@@ -23,7 +24,7 @@ function indexedEvents(p: ScoreProject) {
     signature.set(n.noteId,key);
     span.set(n.noteId,n);
     // Deleted, edited or ambiguous events cannot carry a decision in either direction.
-    unique.set(key, !unique.has(key) && note?.origin === 'transcribed' && note.midi === n.midi && note.velocity > 0 ? note : undefined);
+    unique.set(key, !unique.has(key) && note && isRecognizedLeadEvent(note) && note.midi === n.midi && note.velocity > 0 ? note : undefined);
   }
   return { hash:meta.uploadSha256, signature, unique, span };
 }

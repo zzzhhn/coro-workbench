@@ -5,6 +5,7 @@ import { insertFormBars } from './arrangementForm';
 import { copyNoteAssociations, copyPedalSpans, copyStaffSymbols, pruneNoteConnections } from './editAssociations';
 import { roundWrittenBeat } from './writtenDuration';
 import { gracePitch } from './graceNotes';
+import { markLeadAwareEdit } from './leadEventIdentity';
 
 export interface Selection {
   partId: string;
@@ -49,14 +50,17 @@ export function modifyNote(
   const part = next.parts.find((p) => p.id === selection.partId);
   const note = part?.notes.find((n) => n.id === selection.noteId);
   if (!note) return project;
+  const before = { ...note };
   const { midi, ...fields } = patch;
-  Object.assign(note, fields, { origin: 'manual' });
+  Object.assign(note, fields);
   if (patch.midi !== undefined || patch.start !== undefined || patch.duration !== undefined)
     delete note.confidence;
   if (midi !== undefined)
     replaceNotePitch(note, midi === null ? null : Math.max(0, Math.min(127, Number.isFinite(midi) ? Math.round(midi) : 60)));
   if (patch.start !== undefined) note.start = safeBeat(note.start, 0);
   if (patch.duration !== undefined) note.duration = safeBeat(note.duration, 1 / 960);
+  markLeadAwareEdit(project, selection.partId, before, note,
+    before.midi === note.midi && before.start === note.start && before.duration === note.duration);
   const total = next.measures * beatsPerBar(next);
   if (note.start + note.duration > total)
     next.measures = Math.ceil((note.start + note.duration) / beatsPerBar(next));
