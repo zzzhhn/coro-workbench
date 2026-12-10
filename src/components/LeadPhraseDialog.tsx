@@ -6,7 +6,7 @@ import { resolveLocalAsset } from '../lib/projectBundle';
 import type { ScoreProject } from '../lib/types';
 import { leadOwnershipForPart } from '../lib/leadOwnership';
 import { beatsPerBar } from '../lib/music';
-import { branchScoreProject, checkedBranchScores } from '../lib/branchScoreReview';
+import { branchScoreProject, checkedBranchScores, type ReviewBranch } from '../lib/branchScoreReview';
 import BranchScorePair from './BranchScorePair';
 import './lead-phrase.css';
 
@@ -17,14 +17,17 @@ type ListeningSpan = Pick<ReturnType<typeof selectLeadPhraseCards>[number], 'id'
 type Session = { id: string; mode: ListenMode; beat: number; started: boolean };
 
 /** Listening only. The source document, including its score and global transport position, is never edited. */
-export default function LeadPhraseDialog({ source, onClose, initialRange, initialScores=false, onReject, onForgetRecalled }: {
+export default function LeadPhraseDialog({ source, onClose, initialRange, initialScores=false, onReject, onForgetRecalled, onChoose, onForgetChoice }: {
   source: ScoreProject; onClose: () => void; initialRange?: [number,number]; initialScores?:boolean; onReject?: (first:number,last:number) => void; onForgetRecalled?: () => void;
+  onChoose?:(first:number,last:number,branch:ReviewBranch)=>void; onForgetChoice?:(first:number,last:number)=>void;
 }) {
   const review = source.source.analysis?.leadPhraseReview;
   const cards = selectLeadPhraseCards(source);
   const crosscheck=separatorConflictOf(source), crossClips=separatorConflictClips(source);
   const [expandedCross,setExpandedCross]=useState(false);
   const [showScores,setShowScores]=useState(initialScores);
+  const [pendingChoice,setPendingChoice]=useState<{source:ScoreProject;first:number;last:number;branch:ReviewBranch}>();
+  const [choiceMessage,setChoiceMessage]=useState('');
   const branchData=useMemo(()=>checkedBranchScores(source),[source]);
   const branchProjects=useMemo(()=>branchData && ({lead:branchScoreProject(source,branchData,'lead'),
     backing:branchScoreProject(source,branchData,'backing')}),[source,branchData]);
@@ -40,6 +43,7 @@ export default function LeadPhraseDialog({ source, onClose, initialRange, initia
   const [bars,setBars] = useState<[string,string]>(()=>[String(initialRange?.[0]??1),String(initialRange?.[1]??1)]);
   const [feedback,setFeedback] = useState('');
   const selection = selectedListeningRange(source,Number(bars[0]),Number(bars[1]));
+  const pending=pendingChoice?.source===source && pendingChoice.first===Number(bars[0]) && pendingChoice.last===Number(bars[1]) ? pendingChoice : undefined;
   const urls = { original: originalPhraseAudioUrl(source), lead: isolatedLeadAudioUrl(source), backing: isolatedBackingAudioUrl(source) };
   const engine = useRef<PlaybackEngine | undefined>(undefined);
   const session = useRef<Session | undefined>(undefined);
@@ -94,7 +98,7 @@ export default function LeadPhraseDialog({ source, onClose, initialRange, initia
     return <div className="lead-phrase-buttons">{(Object.keys(labels) as Mode[]).map(m=>{
       const on=!!p && active?.id===p.id && active.mode===m;
       return <button type="button" className="secondary-button" key={m} aria-pressed={on}
-        disabled={!p || (m==='score' ? !part : !urls[m] || failed[m])} onClick={()=>p && void hear(p,m)}>{on?(active.started?'停止':'取消载入')+' · ':''}{labels[m]}</button>;
+        disabled={!p || (m==='score' ? !part || !!ownership?.choiceError : !urls[m] || failed[m])} onClick={()=>p && void hear(p,m)}>{on?(active.started?'停止':'取消载入')+' · ':''}{labels[m]}</button>;
     })}</div>;
   }
   return <Modal title="主旋律疑句" onClose={onClose} wide><section className="lead-phrase-review">
@@ -106,18 +110,29 @@ export default function LeadPhraseDialog({ source, onClose, initialRange, initia
     {disputes?.version==='lead-identity-disputes-1' && <details><summary>竞争声线检查 · {competing.length} 处成句提示</summary>
       {Number.isSafeInteger(disputes.coverage?.testedNotes) && Number.isSafeInteger(disputes.coverage?.conflictNotes) && <p>检查了 {disputes.coverage.testedNotes} 个与伴唱重合的候选音，其中 {disputes.coverage.conflictNotes} 个有其他音高线索。没有成句提示不代表已经确认主唱。</p>}
       {!!competing.length && <ul>{competing.map((x,i)=><li key={i}>第 {Math.floor(x.startBeat/bar)+1}–{Math.ceil(x.endBeat/bar)} 小节：两个声部都可能在唱，不自动改选。</li>)}</ul>}</details>}
+    {ownership?.choiceError && <p role="alert">{ownership.choiceError}</p>}
+    {Array.isArray(source.source.analysis?.confirmedBranchPhrases?.phrases) && source.source.analysis.confirmedBranchPhrases.phrases.length>0 && <div className="branch-choice-list" aria-label="已选的局部主线">
+      {source.source.analysis.confirmedBranchPhrases.phrases.map(p=><div key={`${p.firstBar}-${p.lastBar}`}>第 {p.firstBar}–{p.lastBar} 小节 · 已选{p.branch==='lead'?'主唱':'伴唱'}分轨
+        {onForgetChoice && <button className="text-button" type="button" onClick={()=>{stop();setPendingChoice(undefined);onForgetChoice(p.firstBar,p.lastBar);setChoiceMessage('已移除分轨选择，原识别音上的否决仍保留。');}}>移除这句选择</button>}</div>)}</div>}
     {branchProjects && <section className="branch-review" aria-label="分轨识谱审阅">
-      <button className="secondary-button" type="button" aria-expanded={showScores} onClick={()=>{stop();setShowScores(!showScores);}}>按小节对照两条分轨谱</button>
+      <button className="secondary-button" type="button" aria-expanded={showScores} onClick={()=>{stop();setPendingChoice(undefined);setShowScores(!showScores);}}>按小节对照两条分轨谱</button>
       {showScores && <div><p>选择 1–4 小节，看这两条线实际被写成了什么。</p><div className="lead-phrase-buttons">
         {['看谱起始小节','看谱结束小节'].map((label,i)=><label key={label}>{label}<input aria-label={label} type="number" min="1" max={source.measures} value={bars[i]}
-          onChange={e=>{stop();setBars(i?[bars[0],e.target.value]:[e.target.value,bars[1]]);setFeedback('');}}/></label>)}</div>
+          onChange={e=>{stop();setPendingChoice(undefined);setChoiceMessage('');setBars(i?[bars[0],e.target.value]:[e.target.value,bars[1]]);setFeedback('');}}/></label>)}</div>
         {selection && branchData && selection.startSeconds<branchData.durationSeconds && Number(bars[1])-Number(bars[0])<4
           ? <BranchScorePair scores={branchProjects} first={Number(bars[0])} last={Number(bars[1])}
               active={active?.id===selection.id?active.mode:undefined}
               available={{original:!!urls.original && !failed.original,lead:!!urls.lead && !failed.lead,backing:!!urls.backing && !failed.backing}}
+              onConsider={onChoose?(branch)=>{stop();setChoiceMessage('');setPendingChoice({source,branch,first:Number(bars[0]),last:Number(bars[1])});}:undefined}
               onHear={m=>{const endSeconds=Math.min(selection.endSeconds,branchData.durationSeconds);void hear({...selection,endSeconds,endBeat:Math.min(selection.endBeat,(endSeconds-branchData.offsetSeconds)*branchData.bpm/60)},m);}}/>
-          : <p>请选择已分析录音覆盖的连续 1–4 小节。</p>}</div>}
+          : <p>请选择已分析录音覆盖的连续 1–4 小节。</p>}
+        {pending && onChoose && <div className="branch-choice-confirm" role="group" aria-label="确认局部主线">
+          <strong>下一版 Solo 的第 {pending.first}–{pending.last} 小节，采用{pending.branch==='lead'?'主唱':'伴唱'}分轨的唱谱？</strong>
+          <p>确认的是刚才谱上的音高和时值，不只是音色。这是无词候选。原曲总谱、已有编配和锁定段落都不改。</p>
+          <div className="lead-phrase-buttons"><button type="button" className="secondary-button" onClick={()=>{stop();try{onChoose(pending.first,pending.last,pending.branch);setChoiceMessage('已记录。下一次生成时用于这句；尚未更改已有编配。');}catch(e){setChoiceMessage(e instanceof Error?e.message:'未能采用这句。');}setPendingChoice(undefined);}}>确认用于下次 Solo</button>
+          <button type="button" className="text-button" onClick={()=>setPendingChoice(undefined)}>先不采用</button></div></div>}</div>}
     </section>}
+    {choiceMessage && <p role="status">{choiceMessage}</p>}
     {!branchProjects && source.source.analysis?.branchScoreReview && <p>两条分轨谱未能核对，或谱面已不是识别时的调号和时钟。没有使用旧谱替代。</p>}
     {crosscheck?.status==='checked' && <section aria-label="两种分离器交叉核对">
       <h3>两种分离器交叉核对</h3>
@@ -125,7 +140,7 @@ export default function LeadPhraseDialog({ source, onClose, initialRange, initia
       {crossClips.slice(0,expandedCross?crossClips.length:3).map(c=><div className="crosscheck-phrase" key={c.id}>
         <strong>第 {c.startBar}{c.startBar!==c.endBar?`–${c.endBar}`:''} 小节</strong> · {c.startSeconds.toFixed(2)}–{c.endSeconds.toFixed(2)} 秒
         {listeningButtons(c)}
-        {branchProjects && <button className="text-button" type="button" onClick={()=>{stop();setBars([String(c.startBar),String(Math.min(c.endBar,c.startBar+3))]);setFeedback('');setShowScores(true);document.querySelector('.branch-review')?.scrollIntoView({block:'nearest'});}}>看这句的分轨谱</button>}
+        {branchProjects && <button className="text-button" type="button" onClick={()=>{stop();setPendingChoice(undefined);setChoiceMessage('');setBars([String(c.startBar),String(Math.min(c.endBar,c.startBar+3))]);setFeedback('');setShowScores(true);document.querySelector('.branch-review')?.scrollIntoView({block:'nearest'});}}>看这句的分轨谱</button>}
       </div>)}
       {crossClips.length>3 && <button type="button" className="text-button" onClick={()=>setExpandedCross(v=>!v)}>{expandedCross?'收起':'显示其余交叉分歧'}</button>}
     </section>}
@@ -141,7 +156,7 @@ export default function LeadPhraseDialog({ source, onClose, initialRange, initia
     {error && <p role="alert">{error}</p>}{Object.values(failed).some(Boolean) && <button type="button" className="text-button" onClick={()=>{setFailed({});setError('');}}>重新检查音源</button>}
     {onReject && part && <details className="phrase-feedback"><summary>这一段跟错了声音？</summary>
       <p>标记原谱小节后，新编配不会把其中的识别音交给 Solo；原谱和已有编配不变。可撤销。</p>
-      <div className="lead-phrase-buttons">{['起始小节','结束小节'].map((label,i)=><label key={label}>{label}<input type="number" min={1} max={source.measures} value={bars[i]} onChange={e=>{stop();setBars(i?[bars[0],e.target.value]:[e.target.value,bars[1]]);setFeedback('');}}/></label>)}</div>
+      <div className="lead-phrase-buttons">{['起始小节','结束小节'].map((label,i)=><label key={label}>{label}<input type="number" min={1} max={source.measures} value={bars[i]} onChange={e=>{stop();setPendingChoice(undefined);setChoiceMessage('');setBars(i?[bars[0],e.target.value]:[e.target.value,bars[1]]);setFeedback('');}}/></label>)}</div>
       <div role="group" aria-label="所选小节试听">{listeningButtons(selection)}</div>
       {!selection && <p>这组小节没有可试听的区间，请检查起止小节及录音范围。</p>}
       <button type="button" className="secondary-button" onClick={()=>{try{stop();onReject(Number(bars[0]),Number(bars[1]));setFeedback(`已标记第 ${bars[0]}–${bars[1]} 小节，下次编配生效。`);}catch(e){setFeedback(e instanceof Error?e.message:'未能标记。');}}}>不把这些识别音当主唱</button>

@@ -207,7 +207,7 @@ export default function ArrangeDialog({
     ? leadChoices.find((part) => part.id === options.leadPartId)
     : recommended;
   const ownership = useMemo(() => lead && leadOwnershipForPart(project,lead.id,options.leadOwnershipPolicy), [project,lead,options.leadOwnershipPolicy]);
-  const assignedLead = useMemo(() => lead && ownership?.omittedNoteIds.size ? { ...lead, notes:ownership.eligibleNotes } : lead, [lead,ownership]);
+  const assignedLead = useMemo(() => lead && ownership ? { ...lead, notes:ownership.eligibleNotes } : lead, [lead,ownership]);
   const analysis = useMemo(() => lead && analyzeSong(project,lead), [project,lead]);
   const recommendation = useMemo(() => lead && recommendDraft(project,lead,profile,analysis), [project,lead,profile,analysis]);
   const confirmMaterial = !keeping && !!analysis?.uncertain && (!previous || previous.leadPartId !== lead?.id);
@@ -368,7 +368,7 @@ export default function ArrangeDialog({
     setOptions(next);
   };
   const blocked = busy || (keeping ? !written || (!!options.variant && !answer) :
-    !lead || (!!ownership?.omittedNoteIds.size && !previewAvailable) || chantBlocked || (confirmMaterial && !confirmed));
+    !lead || !!ownership?.choiceError || (!!ownership?.omittedNoteIds.size && !previewAvailable) || chantBlocked || (confirmMaterial && !confirmed));
   const generate = async (variant = false) => {
     if (blocked) return;
     stopPreview.current?.();
@@ -458,8 +458,10 @@ export default function ArrangeDialog({
             原曲需要至少一个可选的有音高声部，才能生成合唱谱。
           </p>
         )}
-        {!!ownership?.intervals.length && <section className="choir-confirm" aria-label="主唱归属处理">
+        {ownership?.choiceError && <p role="alert">{ownership.choiceError}</p>}
+        {ownership && (ownership.intervals.length>0 || ownership.branchPhrases.length>0) && <section className="choir-confirm" aria-label="主唱归属处理">
           <strong>哪些音交给主唱唱？</strong>
+          {ownership.branchPhrases.map(p=><p key={`${p.firstBar}-${p.lastBar}`}>第 {p.firstBar}–{p.lastBar} 小节：听者已选{p.branch==='lead'?'主唱':'伴唱'}分轨的 {p.notes} 个音。锁定段落仍用已接受的版本。</p>)}
           <p>原谱保留全部识别音。{ownership.listenerRejectedCount > 0 && `听者已否决 ${ownership.listenerRejectedCount} 个音的主唱归属；这些音不进入新 Solo。`}
             {ownership.reviewOnlyCount > 0 && `另有 ${ownership.reviewOnlyCount} 个识别音尚待核对，默认不分配；不是认定原唱休止。`}</p>
           {ownership.reviewOnlyCount > 0 && <label><input type="checkbox" disabled={locked} checked={options.leadOwnershipPolicy==='include-unverified'}

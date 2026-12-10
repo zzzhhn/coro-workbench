@@ -226,6 +226,11 @@ export type SeparatorConflictReview =
 export interface BranchWrittenNote {
   id: string; midi: number; start: number; duration: number; sourceStartMs: number; sourceEndMs: number;
 }
+export interface ConfirmedBranchPhrase {
+  firstBar:number; lastBar:number; branch:'lead'|'backing'; uploadSha256:string;
+  /** Exact snapshots of the written source and the proposed phrase, not a whole-stem preference. */
+  sourceSnapshot:string; branchSnapshot:string;
+}
 export type BranchScoreReview =
   | {version:'vocal-branch-scores-1'; status:'failed'}
   | {version:'vocal-branch-scores-1'; status:'ready'; uploadSha256:string; bpm:number; offsetSeconds:number;
@@ -287,6 +292,7 @@ export interface SourceInfo {
     leadOwnership?: LeadOwnership;
     separatorConflictReview?: SeparatorConflictReview;
     branchScoreReview?: BranchScoreReview;
+    confirmedBranchPhrases?: {version:'listener-branch-phrases-1'; phrases:ConfirmedBranchPhrase[]};
     leadEventAnchors?: { version: 'lead-event-anchors-1'; partId: 'game-vocals'; uploadSha256: string;
       notes: Array<{noteId: string; midi: number; startMs: number; endMs: number}> };
     /** Other pitched material on the separated foreground branch, not a replacement melody. */
@@ -417,7 +423,8 @@ export interface ArrangementReport {
   changes: string[];
   ranges: Array<{ partId: string; low: number; high: number; violations: number }>;
   /** Source beats and note IDs considered during generation, before restoring accepted bars. */
-  leadOwnership?: LeadOwnership & { policy: 'omit-unverified' | 'include-unverified' };
+  leadOwnership?: LeadOwnership & { policy: 'omit-unverified' | 'include-unverified';
+    branchPhrases?: {firstBar:number;lastBar:number;branch:'lead'|'backing';notes:number}[] };
   breathing?: Array<{
     partId: string;
     longestPhraseSeconds: number;

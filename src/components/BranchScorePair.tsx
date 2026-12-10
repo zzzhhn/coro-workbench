@@ -24,9 +24,10 @@ function Staff({score,first,last}:{score:ScoreProject;first:number;last:number})
     {error && <p role="alert">本段五线谱未能显示；未改为其他分轨。</p>}</>;
 }
 
-export default function BranchScorePair({scores,first,last,active,available,onHear}: {
+export default function BranchScorePair({scores,first,last,active,available,onHear,onConsider}: {
   scores:Scores; first:number; last:number; active?:string; available:Record<ReviewBranch|'original',boolean>;
   onHear:(mode:Mode)=>void;
+  onConsider?:(branch:ReviewBranch)=>void;
 }) {
   const bar=beatsPerBar(scores.lead),lo=(first-1)*bar,hi=last*bar;
   const button=(mode:Mode,label:string,enabled=true)=><button type="button" className="secondary-button"
@@ -39,7 +40,8 @@ export default function BranchScorePair({scores,first,last,active,available,onHe
         <Staff score={score} first={first} last={last}/>
         {!hasNotes && <small>这条分轨在本段没有识别音；不是对原唱休止的确认。</small>}
         <div className="lead-phrase-buttons">{button(side,`听${names[side]}录音`,available[side])}
-          {button(side==='lead'?'lead-score':'backing-score',`听${names[side]}唱谱`,hasNotes)}</div></figure>;
+          {button(side==='lead'?'lead-score':'backing-score',`听${names[side]}唱谱`,hasNotes)}
+          {onConsider && <button type="button" className="text-button" disabled={!hasNotes} onClick={()=>onConsider(side)}>选用{names[side]}这句…</button>}</div></figure>;
     })}
     <small>试听不会选定主唱、恢复已否决的音或更改编配。</small>
   </section>;

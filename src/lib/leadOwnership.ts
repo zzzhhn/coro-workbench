@@ -1,4 +1,5 @@
 import { beatsPerBar } from './music';
+import { resolvedBranchPhrases } from './confirmedBranch';
 import type { ArrangementOptions, ArrangementReport, LeadOwnership, LeadOwnershipInterval, NoteEvent, ScoreProject } from './types';
 
 type LeadPolicy = ArrangementOptions['leadOwnershipPolicy'] | 'omit-unverified';
@@ -31,8 +32,10 @@ export function validLeadOwnership(value: unknown): value is LeadOwnership {
 
 export function audioLeadOwnership(project: ScoreProject) {
   const evidence = project.source.analysis?.leadOwnership;
-  if (project.source.kind === 'audio' && validLeadOwnership(evidence) && evidence.intervals.length)
-    return evidence;
+  if (project.source.kind !== 'audio') return;
+  if (validLeadOwnership(evidence) && evidence.intervals.length) return evidence;
+  if (project.source.analysis?.confirmedBranchPhrases && (evidence === undefined || validLeadOwnership(evidence)))
+    return {version,partId,intervals:[]} as LeadOwnership;
 }
 
 /** Mark an explicitly rejected range in source bars. Keep the full affected event IDs. */
@@ -57,9 +60,16 @@ export function markRejectedLeadRange(project: ScoreProject, firstBar: number, l
   intervals.push({ startBeat, endBeat, firstBar, lastBar, noteIds, reason: 'listener-rejected' });
   const leadOwnership: LeadOwnership = { version, partId, intervals };
   if (!validLeadOwnership(leadOwnership)) throw new Error('主唱归属核对范围超过项目上限。');
+  // A later explicit rejection supersedes a previously selected line in this passage.
+  const nextAnalysis={...analysis,leadOwnership};
+  const confirmed=analysis.confirmedBranchPhrases;
+  if (confirmed) {
+    const phrases=confirmed.phrases.filter(p=>p.lastBar<firstBar || p.firstBar>lastBar);
+    if (phrases.length) nextAnalysis.confirmedBranchPhrases={...confirmed,phrases}; else delete nextAnalysis.confirmedBranchPhrases;
+  }
   return {
     ...project,
-    source: { ...project.source, analysis: { ...analysis, leadOwnership } },
+    source: { ...project.source, analysis: nextAnalysis },
     updatedAt: new Date().toISOString(),
   };
 }
@@ -114,11 +124,17 @@ export function leadOwnershipForPart(project: ScoreProject, selectedPartId?: str
     if (unlinkSlur) delete kept.slurTo;
     return [kept];
   }) : part.notes;
-  return { part, intervals, noteIds, omittedNoteIds, eligibleNotes, ...leadOwnershipCounts(intervals) };
+  let resolved;
+  let choiceError:string|undefined;
+  try {resolved=resolvedBranchPhrases(project,part,eligibleNotes);} catch(e) {choiceError=e instanceof Error?e.message:'分轨选择失效，请重新确认。';}
+  return { part, intervals, noteIds, omittedNoteIds, eligibleNotes:choiceError?[]:resolved!.notes,
+    branchPhrases:resolved?.applied??[], choiceError,...leadOwnershipCounts(intervals) };
 }
 
 export function leadNotesForPolicy(project: ScoreProject, leadId?: string, policy?: LeadPolicy): NoteEvent[] {
-  return leadOwnershipForPart(project, leadId, policy)?.eligibleNotes
+  const ownership=leadOwnershipForPart(project, leadId, policy);
+  if (ownership?.choiceError) throw Error(ownership.choiceError);
+  return ownership?.eligibleNotes
     ?? project.parts.find(part => part.id === leadId)?.notes
     ?? [];
 }
@@ -126,13 +142,16 @@ export function leadNotesForPolicy(project: ScoreProject, leadId?: string, polic
 export function leadOwnershipWarning(report: NonNullable<ArrangementReport['leadOwnership']>, hasLocks = false) {
   const { listenerRejectedCount, reviewOnlyCount } = leadOwnershipCounts(report.intervals);
   const warnings = [];
-  if (listenerRejectedCount) warnings.push(`${listenerRejectedCount} 个明确否决的识别音符已留作未分配。`);
+  if (listenerRejectedCount) warnings.push(report.branchPhrases?.length
+    ? `${listenerRejectedCount} 个明确否决的原识别音未交给 Solo。`
+    : `${listenerRejectedCount} 个明确否决的识别音符已留作未分配。`);
   if (reviewOnlyCount) {
     warnings.push(report.policy === 'include-unverified'
       ? `按所选设置，${reviewOnlyCount} 个主唱归属待确认的识别音符参与了编配。`
       : `${reviewOnlyCount} 个主唱归属待确认的识别音符已留作未分配。`);
   }
   if (hasLocks) warnings.push('锁定段落沿用已接受的编配。');
+  if (report.branchPhrases?.length) warnings.push(`采用了 ${report.branchPhrases.length} 段听者确认的分轨唱谱；不是自动判定主唱。`);
   warnings.push('请对照原录音试听。');
   return warnings.join('');
 }

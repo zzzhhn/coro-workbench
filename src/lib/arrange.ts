@@ -499,6 +499,7 @@ export function arrangeForVoices(source: ScoreProject, options: ArrangementOptio
   // selected singer or invite an engine to auto-select the most continuous part.
   const leadPartId = options.leadPartId ?? (evidence && recommendLeadPart(source)?.id) ?? evidence?.partId;
   const ownership = leadOwnershipForPart(source, leadPartId, options.leadOwnershipPolicy);
+  if (ownership?.choiceError) throw Error(ownership.choiceError);
   const part = source.parts.find(p => p.id === leadPartId);
   if (evidence && (!part || part.role === 'percussion'))
     throw new Error(leadPartId === evidence.partId ? noEligibleLeadMessage : '所选主旋律声部不存在。');
@@ -522,11 +523,12 @@ export function arrangeForVoices(source: ScoreProject, options: ArrangementOptio
   } : interludeContext;
   const draft = arrangeMaterial(material, leadPartId === options.leadPartId ? options : { ...options, leadPartId },
     context, protectedSpans.length ? source : material);
-  if (ownership?.intervals.length) {
+  if (ownership && (ownership.intervals.length || ownership.branchPhrases.length)) {
     const report = draft.arrangement!.report;
     report.leadOwnership = {
       version: 'lead-ownership-1', partId: 'game-vocals', intervals: ownership.intervals,
       policy: options.leadOwnershipPolicy ?? 'omit-unverified',
+      ...(ownership.branchPhrases.length ? {branchPhrases:ownership.branchPhrases} : {}),
     };
     report.warnings.push(leadOwnershipWarning(report.leadOwnership));
   }

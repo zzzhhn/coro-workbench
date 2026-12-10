@@ -156,6 +156,7 @@ import SourceEvidence from './components/SourceEvidence';
 import LeadPhraseDialog from './components/LeadPhraseDialog';
 import OnsetPreview from './components/OnsetPreview';
 import { markRejectedLeadRange, omitLeadInterval } from './lib/leadOwnership';
+import { confirmBranchPhrase, forgetBranchPhrase } from './lib/confirmedBranch';
 import { recallRepeatedLead, withoutRecalledLead } from './lib/repeatedLeadFeedback';
 import { leadPhraseReviewOf } from './lib/leadPhraseReview';
 import ScoreTools from './components/ScoreTools';
@@ -412,6 +413,7 @@ export default function App({
     if (active !== 'arrangement' || !report || project.arrangement?.locks?.some(l=>l.first<=readingBar && readingBar<=l.last)) return;
     const originalBar = sourceMeasureNumbers(project)[readingBar-1];
     if (!originalBar) return;
+    if (report.branchPhrases?.some(p=>p.firstBar<=originalBar && originalBar<=p.lastBar)) return;
     const length = beatsPerBar(source), lo=(originalBar-1)*length, hi=originalBar*length;
     const held=report.intervals.filter(x=>omitLeadInterval(x,report.policy) && x.startBeat<hi && x.endBeat>lo);
     if (held.length) return held.some(x=>x.reason==='listener-rejected')?'听者否决了原识别声线':held.some(x=>x.reason==='reanalysis-changed')?'先前否决的时段出现新识别音，尚未核准':'模型无法核准这些音的主唱归属';
@@ -2912,6 +2914,8 @@ export default function App({
         )}
         {dialog === 'lead-phrases' && active === 'source' && canReviewLead && <LeadPhraseDialog source={source} initialScores={!!entryVoiceRange} initialRange={entryVoiceRange ?? (range?[range.startBar,range.endBar]:[readingBar,readingBar])}
           onReject={(first,last)=>updateProject(markRejectedLeadRange(source,first,last))}
+          onChoose={(first,last,side)=>updateProject(confirmBranchPhrase(source,first,last,side))}
+          onForgetChoice={(first,last)=>updateProject(forgetBranchPhrase(source,first,last))}
           onForgetRecalled={()=>updateProject(withoutRecalledLead(source))} onClose={() => {setEntryVoiceRange(undefined);setDialog(undefined);}} />}
         {dialog === 'source-evidence' && (
           <SourceEvidence

@@ -13,6 +13,7 @@ import { createEngravingPlan } from './engraving';
 import { layoutOf, planSystems, validateLayout } from './layout';
 import { validateLeadPhraseReview } from './leadPhraseReview';
 import { validLeadOwnership } from './leadOwnership';
+import { validBranchChoices, validBranchReport } from './confirmedBranch';
 import { noteAttackAccent, noteGateRatio, notePlaybackLevel } from './dynamics';
 import { midiPerformanceNotes } from './performance';
 import { noteConnections } from './noteConnections';
@@ -519,6 +520,8 @@ export function validateProject(project: ScoreProject): string[] {
   const leadOwnership = project.source?.analysis?.leadOwnership;
   if (leadOwnership !== undefined && !validLeadOwnership(leadOwnership))
     problems.push('主唱归属核对数据无效。');
+  if (project.source?.analysis?.confirmedBranchPhrases!==undefined && !validBranchChoices(project.source.analysis.confirmedBranchPhrases))
+    problems.push('听者保存的局部主线选择记录无效。');
   if (project.originalAudio !== undefined) {
     const audio = project.originalAudio;
     if (
@@ -622,7 +625,8 @@ export function validateProject(project: ScoreProject): string[] {
       !stringList(report.warnings) ||
       !stringList(report.changes) ||
       (report.leadOwnership !== undefined && (!validLeadOwnership(report.leadOwnership) ||
-        !['omit-unverified', 'include-unverified'].includes(report.leadOwnership.policy))) ||
+        !['omit-unverified', 'include-unverified'].includes(report.leadOwnership.policy) ||
+        (report.leadOwnership.branchPhrases!==undefined && !validBranchReport(report.leadOwnership.branchPhrases)))) ||
       !Array.isArray(report.ranges) ||
       report.ranges.length > 32 ||
       report.ranges.some(
