@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { createBlankProject } from '../../src/lib/demo';
+import { markRejectedLeadRange } from '../../src/lib/leadOwnership';
 
 test('optional phrase cards preserve backend order, isolate Solo, and never substitute missing recordings', async ({ page }) => {
   const source=createBlankProject(); source.source.kind='audio';
@@ -76,4 +77,27 @@ test('a listener can withhold a source passage without deleting notes; a regener
   const {exportedProject}=await import('./workspace-helpers');const draft=await exportedProject(page);
   const solo=draft.parts.find(p=>p.role==='lead')!;expect(solo.notes.filter(n=>n.midi!==null && n.start<12 && n.start+n.duration>4)).toEqual([]);
   await page.getByRole('tab',{name:'原曲总谱'}).click();const original=await exportedProject(page);expect(original.parts[0].notes).toEqual(part.notes);
+});
+
+test('opening a fresh audio job keeps only the exact rejected line and lets the listener undo its recall', async ({page})=>{
+  const old=createBlankProject(),job='d'.repeat(32);old.source.kind='audio';old.parts[0].id='game-vocals';
+  old.parts[0].notes=[{id:'old',midi:64,start:4,duration:1,velocity:.8,origin:'transcribed'}];
+  old.source.analysis={transforms:[],leadEventAnchors:{version:'lead-event-anchors-1',partId:'game-vocals',uploadSha256:'f'.repeat(64),notes:[{noteId:'old',startMs:2200,endMs:2650,midi:64}]}};
+  const next=structuredClone(old);next.id=job;next.title='同一录音的新转谱';next.parts[0].notes[0].id='fresh';
+  next.parts[0].notes[0].start=8;next.source.analysis!.leadEventAnchors!.notes[0].noteId='fresh';
+  const prev=markRejectedLeadRange(old,2,2);
+  await page.addInitScript(prev=>localStorage.setItem('coro.session.v1',JSON.stringify({source:prev,active:'source',savedAt:prev.updatedAt})),prev);
+  await page.route('**/api/health',route=>route.fulfill({json:{status:'ok',engines:{ffmpeg:true,yourMT3:true,game:true,demucs:true,quality:true}}}));
+  await page.route('**/api/analyze',route=>route.fulfill({json:{id:job,status:'queued',progress:0,stage:'queued',message:''}}));
+  await page.route('**/api/jobs/'+job,route=>route.fulfill({json:{id:job,status:'complete',progress:100,stage:'complete',message:'',project:next}}));
+  await page.goto('/');await page.getByRole('button',{name:'Coro 合声，打开工程库',exact:true}).click();
+  await page.getByRole('button',{name:'导入音乐',exact:true}).click();
+  await page.getByLabel('选择音乐文件').setInputFiles({name:'renamed.wav',mimeType:'audio/wav',buffer:Buffer.from('RIFF-test')});
+  await page.getByRole('button',{name:'开始转谱',exact:true}).click();await expect(page.locator('.paper-heading')).toContainText(next.title);
+  await page.getByRole('button',{name:'主旋律疑句',exact:true}).click();const dialog=page.getByRole('dialog',{name:'主旋律疑句'});
+  await expect(dialog).toContainText('1 个音与先前否决');await dialog.getByRole('button',{name:'取消沿用上次否决'}).click();
+  await expect(dialog.getByRole('button',{name:'取消沿用上次否决'})).toHaveCount(0);await dialog.getByRole('button',{name:'回到乐谱'}).click();
+  const {exportedProject}=await import('./workspace-helpers');const out=await exportedProject(page);expect(out.parts[0].notes).toEqual(next.parts[0].notes);
+  expect(out.source.analysis!.leadOwnership!.intervals).toEqual([]);await page.getByRole('button',{name:'撤销',exact:true}).click();
+  await page.getByRole('button',{name:'主旋律疑句',exact:true}).click();await expect(dialog).toContainText('1 个音与先前否决');
 });

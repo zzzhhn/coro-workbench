@@ -156,6 +156,7 @@ import SourceEvidence from './components/SourceEvidence';
 import LeadPhraseDialog from './components/LeadPhraseDialog';
 import OnsetPreview from './components/OnsetPreview';
 import { markRejectedLeadRange, omitLeadInterval } from './lib/leadOwnership';
+import { recallRepeatedLead, withoutRecalledLead } from './lib/repeatedLeadFeedback';
 import { leadPhraseReviewOf } from './lib/leadPhraseReview';
 import ScoreTools from './components/ScoreTools';
 import RepairDialog from './components/RepairDialog';
@@ -805,11 +806,13 @@ export default function App({
       return false;
     }
   };
-  const importProject = async (next: ScoreProject) => {
+  const importProject = async (next: ScoreProject, newAudio = false) => {
     if (switchingWorkspace.current) return false;
     switchingWorkspace.current = true;
     setWorkspaceSwitching(true);
     try {
+    const recall = newAudio ? recallRepeatedLead(workspaceRef.current.source,next) : {project:next,count:0};
+    next = recall.project;
     const incoming: WorkspaceState = { source: next, active: 'source', savedAt: new Date().toISOString() };
     if (!await stash(incoming, true)) return false;
     if (audition) { audition.exit(incoming); return true; }
@@ -822,7 +825,7 @@ export default function App({
     setHistoryVersion((value) => value + 1);
     resetEditor(next);
     setDialog(undefined);
-    notify(`已导入「${next.title}」`);
+    notify(`已导入「${next.title}」${recall.count ? `；已沿用你对此录音 ${recall.count} 个相同识别音的否决。` : ''}`);
     return true;
     } finally {
       switchingWorkspace.current = false;
@@ -2907,7 +2910,8 @@ export default function App({
           />
         )}
         {dialog === 'lead-phrases' && active === 'source' && canReviewLead && <LeadPhraseDialog source={source} initialRange={range?[range.startBar,range.endBar]:[readingBar,readingBar]}
-          onReject={(first,last)=>updateProject(markRejectedLeadRange(source,first,last))} onClose={() => setDialog(undefined)} />}
+          onReject={(first,last)=>updateProject(markRejectedLeadRange(source,first,last))}
+          onForgetRecalled={()=>updateProject(withoutRecalledLead(source))} onClose={() => setDialog(undefined)} />}
         {dialog === 'source-evidence' && (
           <SourceEvidence
             project={project}
@@ -3055,6 +3059,7 @@ export default function App({
         <ImportDialog
           onClose={() => setDialog(undefined)}
           onImport={importProject}
+          onAudioResult={next => importProject(next,true)}
           onWorkspace={state => openWorkspace(state, true)}
           onDemo={() => {
             generatedDemo.current = undefined;

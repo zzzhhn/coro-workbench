@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextlib
+import hashlib
 import json
 import os
 import shutil
@@ -292,6 +293,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             raise HTTPException(507, "本机磁盘无法保存音频，请检查空间与目录权限。") from error
         upload_path = target / f"source{suffix}"
         size = 0
+        upload_hash = hashlib.sha256()
         try:
             with upload_path.open("wb") as output:
                 while chunk := await file.read(1024 * 1024):
@@ -299,6 +301,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
                     if size > config.MAX_UPLOAD_BYTES:
                         raise HTTPException(413, "音频文件不能超过 100 MB。")
                     output.write(chunk)
+                    upload_hash.update(chunk)
             if size < 44:
                 raise HTTPException(422, "音频为空或过短。")
         except BaseException:
@@ -310,7 +313,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             await file.close()
         result = {"id": job_id, "status": "queued", "progress": 0, "stage": "queued", "message": "等待本地分析。首次运行需要加载模型。", "createdAt": utc_now(), "updatedAt": utc_now()}
         try:
-            atomic_json(target / "request.json", {"id": job_id, "filename": filename, "input": upload_path.name, "mode": mode, "tempo": tempo, "max_seconds": max_seconds, "quality": quality, "decoder": decoder, "verification": verification, "lyrics_lrc": lyrics_lrc})
+            atomic_json(target / "request.json", {"id": job_id, "filename": filename, "input": upload_path.name, "uploadSha256": upload_hash.hexdigest(), "mode": mode, "tempo": tempo, "max_seconds": max_seconds, "quality": quality, "decoder": decoder, "verification": verification, "lyrics_lrc": lyrics_lrc})
             atomic_json(target / "status.json", result)
             manager.submit(job_id)
         finally:

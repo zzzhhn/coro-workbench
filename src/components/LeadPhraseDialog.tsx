@@ -14,13 +14,14 @@ type ListeningSpan = Pick<ReturnType<typeof selectLeadPhraseCards>[number], 'id'
 type Session = { id: string; mode: Mode; beat: number; started: boolean };
 
 /** Listening only. The source document, including its score and global transport position, is never edited. */
-export default function LeadPhraseDialog({ source, onClose, initialRange, onReject }: {
-  source: ScoreProject; onClose: () => void; initialRange?: [number,number]; onReject?: (first:number,last:number) => void;
+export default function LeadPhraseDialog({ source, onClose, initialRange, onReject, onForgetRecalled }: {
+  source: ScoreProject; onClose: () => void; initialRange?: [number,number]; onReject?: (first:number,last:number) => void; onForgetRecalled?: () => void;
 }) {
   const review = source.source.analysis?.leadPhraseReview;
   const cards = selectLeadPhraseCards(source);
   const part = source.parts.find(p => p.id === (review?.partId ?? 'game-vocals'));
   const ownership = leadOwnershipForPart(source,part?.id);
+  const recalled = new Set(ownership?.intervals.flatMap(i => i.reason === 'listener-rejected' && i.via === 'identical-upload' ? i.noteIds : [])).size;
   const bar = beatsPerBar(source);
   const disputes = source.source.analysis?.leadIdentityDisputes;
   const competing = disputes?.version==='lead-identity-disputes-1' && disputes.partId===part?.id && Array.isArray(disputes.intervals)
@@ -87,6 +88,8 @@ export default function LeadPhraseDialog({ source, onClose, initialRange, onReje
   return <Modal title="主旋律疑句" onClose={onClose} wide><section className="lead-phrase-review">
     <p>来源于总人声的转写未必都是主唱。{review && `${review.coverage.totalNotes} 个音中，${review.coverage.inspectedNotes} 个有足够的音高轮廓可供比对；`}没有提示不等于已核准。</p>
     {!!ownership?.omittedNoteIds.size && <p>当前自动 Solo 有 {ownership.omittedNoteIds.size} 个识别音未分配。原曲总谱上的音符保持原样，空位不是原唱休止的证据。</p>}
+    {!!recalled && <p>同一文件重传：{recalled} 个音与先前否决的演唱起止、音高完全相同，沿用了你的决定。
+      {onForgetRecalled && <button type="button" className="text-button" onClick={()=>{stop();onForgetRecalled();setFeedback('已取消沿用；没有改动本次单独标记的音或原工程。');}}>取消沿用上次否决</button>}</p>}
     {disputes?.version==='lead-identity-disputes-1' && <details><summary>竞争声线检查 · {competing.length} 处成句提示</summary>
       {Number.isSafeInteger(disputes.coverage?.testedNotes) && Number.isSafeInteger(disputes.coverage?.conflictNotes) && <p>检查了 {disputes.coverage.testedNotes} 个与伴唱重合的候选音，其中 {disputes.coverage.conflictNotes} 个有其他音高线索。没有成句提示不代表已经确认主唱。</p>}
       {!!competing.length && <ul>{competing.map((x,i)=><li key={i}>第 {Math.floor(x.startBeat/bar)+1}–{Math.ceil(x.endBeat/bar)} 小节：两个声部都可能在唱，不自动改选。</li>)}</ul>}</details>}

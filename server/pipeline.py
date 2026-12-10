@@ -402,6 +402,8 @@ def analyze_audio(directory: Path, request: dict, status: JobStatus) -> dict:
         # phrases to check first. It cannot change notes or fail the upload.
         from .lead_phrase_review import attach_lead_phrase_review
         project = attach_lead_phrase_review(directory, project, status)
+        from .lead_event_anchors import attach_lead_event_anchors
+        project = attach_lead_event_anchors(directory, project, request.get('uploadSha256'))
     if not any(part["notes"] for part in project["parts"]):
         raise ValueError("基础模型和主唱模型均未检出可用音符，请换用更清晰的片段；未生成空谱或示例音符。")
     atomic_json(directory / "project.json", project)

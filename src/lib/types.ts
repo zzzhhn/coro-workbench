@@ -192,7 +192,7 @@ export type LeadOwnershipInterval = {
   noteIds: string[];
 } & (
   | { reason: 'backing-dominant' | 'competing-voices' }
-  | { reason: 'listener-rejected'; firstBar: number; lastBar: number }
+  | { reason: 'listener-rejected'; firstBar: number; lastBar: number; via?: 'identical-upload' }
 );
 
 /** Model evidence and explicit listener decisions, keyed to the original GAME notes. */
@@ -254,6 +254,8 @@ export interface SourceInfo {
     leadPhraseReview?: LeadPhraseReview;
     leadOnsetPreview?: LeadOnsetPreviewData;
     leadOwnership?: LeadOwnership;
+    leadEventAnchors?: { version: 'lead-event-anchors-1'; partId: 'game-vocals'; uploadSha256: string;
+      notes: Array<{noteId: string; midi: number; startMs: number; endMs: number}> };
     /** Other pitched material on the separated foreground branch, not a replacement melody. */
     leadIdentityDisputes?: {version:'lead-identity-disputes-1';partId:'game-vocals';
       intervals:Array<{startBeat:number;endBeat:number;startSeconds:number;endSeconds:number;reason:'competing-line';noteIds:string[];leadBranchPitches:number[];evidence:string[]}>;

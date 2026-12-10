@@ -32,6 +32,7 @@ import './workflows.css';
 interface Props {
   onClose: () => void;
   onImport: (project: ScoreProject) => Promise<boolean>;
+  onAudioResult?: (project: ScoreProject) => Promise<boolean>;
   onDemo: () => void;
   onWorkspace: (workspace: WorkspaceState) => Promise<boolean>;
 }
@@ -59,7 +60,7 @@ const stageLabels: Record<string, string> = {
   complete: '转谱完成',
 };
 
-export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }: Props) {
+export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo, onWorkspace }: Props) {
   const input = useRef<HTMLInputElement>(null);
   const parsedFile = useRef<{ workspace: WorkspaceState } | { project: ScoreProject } | undefined>(undefined);
   const [file, setFile] = useState<File>();
@@ -224,7 +225,8 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
             ? result.project
             : undefined;
       if (!project) throw new Error('任务未返回可读取的乐谱。');
-      if (await onImport(project)) forgetPending(result.id);
+      const open = jobKind.current === 'audio' && onAudioResult ? onAudioResult : onImport;
+      if (await open(project)) forgetPending(result.id);
       else {
         setOpenFailed(true);
         setError('当前工程未能切换。识别结果已保留，可以重试打开。');

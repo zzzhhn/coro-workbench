@@ -1,4 +1,5 @@
 """The public upload route must actually select the tested singing model."""
+import hashlib
 import json
 from unittest.mock import patch
 
@@ -20,6 +21,7 @@ def test_public_multi_upload_accepts_game_and_preserves_selection(tmp_path):
         request = json.loads((tmp_path/result.json()['id']/'request.json').read_text())
         assert request['decoder'] == 'game'
         assert request['mode'] == 'multi'
+        assert request['uploadSha256'] == hashlib.sha256(b'RIFF'+b'0'*80).hexdigest()
 
 
 def test_missing_game_never_queues_a_silent_legacy_fallback(tmp_path):
@@ -82,7 +84,10 @@ def test_real_multi_orchestration_calls_game_after_instruments_and_propagates_fa
         called.append(request['decoder'])
         assert project['parts'] == [piano]
         if fail_game:raise ValueError('GAME failed explicitly')
-        return replace_lead(project,[{'id':'g1','midi':65,'start':0,'duration':1}],{'lyricsProvided':False},request['id'])
+        (directory/'game').mkdir()
+        (directory/'game/score-evidence.json').write_text(json.dumps({'details':{'timing':[
+            {'noteId':'g1','sourceStartSeconds':.12,'sourceEndSeconds':.53,'fallback':False}]}}))
+        return replace_lead(project,[{'id':'g1','midi':65,'start':0,'duration':1,'origin':'transcribed'}],{'lyricsProvided':False},request['id'])
     monkeypatch.setattr(game,'transcribe_lead',singing)
     from server import backing_harmony
     backing_calls=[]
@@ -93,7 +98,7 @@ def test_real_multi_orchestration_calls_game_after_instruments_and_propagates_fa
     class Status:
         def update(self,*a):pass
         def check_cancelled(self):pass
-    request={'id':'a'*32,'filename':'fresh.wav','tempo':None,'mode':'multi','decoder':'game','verification':'sampled'}
+    request={'id':'a'*32,'filename':'fresh.wav','uploadSha256':'c'*64,'tempo':None,'mode':'multi','decoder':'game','verification':'sampled'}
     if fail_game:
         with pytest.raises(ValueError,match='GAME failed'):
             pipeline.analyze_audio(tmp_path,request,Status())
@@ -101,6 +106,7 @@ def test_real_multi_orchestration_calls_game_after_instruments_and_propagates_fa
     else:
         result=pipeline.analyze_audio(tmp_path,request,Status())
         assert result['parts'][0]['id']=='game-vocals'
+        assert result['source']['analysis']['leadEventAnchors']['notes']==[{'noteId':'g1','midi':65,'startMs':120,'endMs':530}]
         assert json.loads((tmp_path/'analysis-evidence.json').read_text())['decoderRequested']=='game'
     assert called==['game']
     # The backing line runs only after the lead is final, and never on a failed GAME.
