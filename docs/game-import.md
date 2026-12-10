@@ -8,10 +8,15 @@ Optional Mandarin LRC input supplies sentence times and lyric text, e.g. `[00:18
 
 After the lead score is final, each GAME upload also saves raw vocal evidence
 that notation never reads (stage `game-align`): `game/syllable-boundary.npz`,
-SOFA's text-free phone-boundary posterior over GAME's own chunks, and, only
+SOFA's text-free phone-boundary evidence over GAME's own chunks, and, only
 when LRC was given, `game/align.json`, the official GAME align output over the
 SOFA word regions. The outcome is recorded under `vocalEvidence` in
 `game/score-evidence.json`; a failure there never fails the upload.
+The full context of each chunk is still sent to SOFA, but the saved evidence
+uses only its owned, half-open interval (`frameClock: game-owned-frames-1`).
+This avoids duplicated measurements at long-phrase seams. Silence gaps remain
+gaps. Old artifacts are not rewritten; boundary values are not calibrated
+probabilities that a singer attacked a new note.
 
 ## Local installation
 

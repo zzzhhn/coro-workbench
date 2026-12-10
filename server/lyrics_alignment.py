@@ -126,25 +126,34 @@ def _forward(net, audio: Path, start: float, end: float):
     return logits, edges, hop
 
 
-def boundary_curve(audio: Path, windows: list[tuple[float, float]], model: Path, output: Path):
+def boundary_curve(audio: Path, windows, model: Path, output: Path):
     """Text-free SOFA phone-boundary posterior over the given audio windows.
 
     Used as syllable/phoneme-change evidence when no lyrics exist. Only the
     official network's boundary head is used; no lyrics, scores or references.
     """
     import numpy as np
+    from .game_align import FRAME_CLOCK, boundary_windows
+    plan = boundary_windows(windows)
     net = _load_network(model)
     times, values = [], []
-    for start, end in windows:
+    excluded = 0
+    for start, end, lo, hi in plan:
         if end - start < .3:
             continue
         _, edges, hop = _forward(net, audio, start, end)
-        times.append(start + np.arange(len(edges))*hop); values.append(edges)
+        clock = start + np.arange(len(edges))*hop
+        keep = (clock >= lo - 1e-9) & (clock < hi - 1e-9)
+        times.append(clock[keep]); values.append(edges[keep])
+        excluded += len(edges) - int(keep.sum())
     output.parent.mkdir(parents=True, exist_ok=True)
     t = np.concatenate(times) if times else np.zeros(0)
     v = np.concatenate(values) if values else np.zeros(0)
+    if not np.all(np.isfinite(v)) or not np.all(np.diff(t) > 0):
+        raise ValueError('Invalid or nonmonotonic phone-boundary curve')
     np.savez_compressed(output, time=t, edge=v)
     meta = {'engine': 'SOFA Mandarin v1.0.0 boundary head', 'sourceCommit': net['revision'],
+            'frameClock': FRAME_CLOCK, 'contextFramesExcluded': excluded, 'ownedFrames': len(t),
             'checkpointSha256': sha(model), 'audioSha256': sha(audio), 'windows': len(times),
             'inputKind': 'audio only (text-free boundary head)', 'referenceNotesUsed': False}
     output.with_suffix('.json').write_text(json.dumps(meta, indent=2)+'\n')
@@ -221,11 +230,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--audio', type=Path, required=True)
     parser.add_argument('--segments', type=Path, help='lyric segments for forced alignment')
-    parser.add_argument('--windows', type=Path, help='JSON [[start,end],...] for the text-free boundary curve')
+    parser.add_argument('--windows', type=Path, help='JSON rows [start,end] or [contextStart,contextEnd,ownedStart,ownedEnd] in seconds')
     parser.add_argument('--model', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     if args.windows:
-        boundary_curve(args.audio, [tuple(w) for w in json.loads(args.windows.read_text())], args.model, args.output)
+        boundary_curve(args.audio, json.loads(args.windows.read_text()), args.model, args.output)
     else:
         align(args.audio, json.loads(args.segments.read_text()), args.model, args.output)

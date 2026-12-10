@@ -162,7 +162,7 @@ def _measure_notes(project: dict, part: dict, evidence: dict) -> tuple[list[dict
             edge_time, edge = np.asarray(boundary['time'], dtype=float), np.asarray(boundary['edge'], dtype=float)
             if edge_time.ndim != 1 or edge.shape != edge_time.shape or len(edge_time) < 2 or not np.isfinite(edge_time).all():
                 raise ValueError
-            order = np.argsort(edge_time, kind='stable')  # GAME chunk windows are not stored in time order
+            order = np.argsort(edge_time, kind='stable')  # Older saved probes concatenated overlapping contexts.
             edge_time, edge = edge_time[order], np.nan_to_num(edge[order])
         except (KeyError, TypeError, ValueError):
             boundary = None
