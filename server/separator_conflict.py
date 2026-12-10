@@ -34,7 +34,7 @@ def runtime_health():
     }
 
 
-def _primary_receipt_matches(directory, source, hashes, frames):
+def primary_receipt_matches(directory, source, hashes, frames):
     # Either production path can create the playable stems. Accept a whole matching run, never pieces of two.
     for name in ("backing/kara2/evidence.json", "lead-identity/evidence.json"):
         path = directory / name
@@ -118,7 +118,7 @@ def attach(directory, project, request, status):
             frames = info["vocals"].frames
             if any((s.samplerate, s.channels, s.frames) != (44100, 2, frames) for s in info.values()):
                 raise ValueError("Primary output clock is not the original vocal clock")
-            if not _primary_receipt_matches(directory, inputs["vocals"], hashes, frames):
+            if not primary_receipt_matches(directory, inputs["vocals"], hashes, frames):
                 raise ValueError("No primary separation receipt matches all three role-labelled streams")
             folder = directory / "separator-crosscheck"
             folder.mkdir(exist_ok=True)

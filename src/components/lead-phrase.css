@@ -15,3 +15,13 @@
 .phrase-feedback input { width:5em; margin-left:5px; }
 .solo-ownership-note { padding:5px 14px; border-bottom:1px solid var(--line); font-size:12px; color:var(--muted); background:var(--soft); }
 .solo-ownership-note strong { color:var(--accent); }
+.branch-review { margin-block:12px; padding-block:10px; border-block:1px solid var(--line); }
+.branch-review input { width:4.5em; margin-inline-start:6px; }
+.branch-scores { margin-top:10px; }
+.branch-scores figure { margin:12px 0; border-left:2px solid var(--line); padding:0 0 5px 10px; }
+.branch-scores figcaption { color:var(--ink); font-weight:600; }
+.branch-score-staff { color:var(--ink); max-width:620px; }
+.branch-score-staff svg { display:block; }
+.branch-scores small { display:block; color:var(--muted); }
+.branch-score-header p { margin:8px 0; }
+.branch-scores button[aria-pressed=true] { color:var(--panel); background:var(--ink); }

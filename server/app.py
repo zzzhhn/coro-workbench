@@ -232,7 +232,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         return {"status": "ok" if ready else "setup_required", "runtime": runtime, "engines": engines, "localOnly": True, "activeJobs": manager.active_count(), "limits": {"maxUploadMB": 100, "maxDurationSeconds": config.MAX_DURATION_SECONDS, "maxAnalysisSeconds": config.MAX_ANALYSIS_SECONDS, "maxMultiAnalysisSeconds": config.MAX_MULTI_ANALYSIS_SECONDS, "maxPendingJobs": config.MAX_PENDING_JOBS}, "privacy": "文件只保存在本机，分析不调用云端 API。"}
 
     @app.post("/api/analyze", status_code=202)
-    async def analyze(file: UploadFile = File(...), mode: str = Form("quick"), tempo: float | None = Form(None), max_seconds: float = Form(90), quality: str = Form("auto"), decoder: str = Form("standard"), verification: str = Form("full"), lyrics_lrc: str = Form(""), vocal_crosscheck: bool = Form(False)):
+    async def analyze(file: UploadFile = File(...), mode: str = Form("quick"), tempo: float | None = Form(None), max_seconds: float = Form(90), quality: str = Form("auto"), decoder: str = Form("standard"), verification: str = Form("full"), lyrics_lrc: str = Form(""), vocal_crosscheck: bool = Form(False), branch_scores: bool = Form(False)):
         if mode not in {"quick", "separate", "multi"}:
             raise HTTPException(422, "mode 必须是 quick、separate 或 multi。")
         if quality not in {"auto", "raw"}:
@@ -241,6 +241,11 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             raise HTTPException(422, "decoder 必须是 standard、legato、acoustic、rosvot、phoneme 或 game。")
         if decoder == 'game' and (mode == 'quick' or quality != 'auto'):
             raise HTTPException(422, 'GAME 需要选择多声部或分轨转谱，以及整理版本。')
+        if branch_scores:
+            if (mode, decoder, quality, verification) != ('multi', 'game', 'auto', 'full'):
+                raise HTTPException(422, '双分支谱面只支持 GAME 的完整多声部整理版。')
+            if not (config.MODELS_DIR/'lead-separation/kara2.onnx').is_file():
+                raise HTTPException(503, '本机未安装主唱/伴唱分离模型，未开始分析。')
         if vocal_crosscheck:
             if mode!='multi' or decoder!='game' or quality!='auto' or verification!='full':
                 raise HTTPException(422,'分离器交叉核对只支持 GAME 的完整多声部整理版。')
@@ -321,7 +326,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             await file.close()
         result = {"id": job_id, "status": "queued", "progress": 0, "stage": "queued", "message": "等待本地分析。首次运行需要加载模型。", "createdAt": utc_now(), "updatedAt": utc_now()}
         try:
-            atomic_json(target / "request.json", {"id": job_id, "filename": filename, "input": upload_path.name, "uploadSha256": upload_hash.hexdigest(), "mode": mode, "tempo": tempo, "max_seconds": max_seconds, "quality": quality, "decoder": decoder, "verification": verification, "lyrics_lrc": lyrics_lrc, **({'vocal_crosscheck':True} if vocal_crosscheck else {})})
+            atomic_json(target / "request.json", {"id": job_id, "filename": filename, "input": upload_path.name, "uploadSha256": upload_hash.hexdigest(), "mode": mode, "tempo": tempo, "max_seconds": max_seconds, "quality": quality, "decoder": decoder, "verification": verification, "lyrics_lrc": lyrics_lrc, **({'vocal_crosscheck':True} if vocal_crosscheck else {}), **({'branch_scores':True} if branch_scores else {})})
             atomic_json(target / "status.json", result)
             manager.submit(job_id)
         finally:

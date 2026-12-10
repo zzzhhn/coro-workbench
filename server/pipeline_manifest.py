@@ -55,6 +55,7 @@ STAGES = {
     'backing-game': ('GAME Medium 伴唱主导线', 'recognition'),
     'lead-phrase-review': ('主旋律疑句复核（不改音）', 'presentation'),
     'separator-crosscheck': ('两种分离器的声部归属分歧（本机研究）','presentation'),
+    'vocal-branch-scores': ('两条分离人声各自的无词识谱（仅审阅）', 'recognition'),
     'score': ('记谱推断与总谱', 'notation'),
     'complete': ('完成', 'runtime'),
 }

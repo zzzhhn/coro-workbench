@@ -223,6 +223,14 @@ export type SeparatorConflictReview =
   | {version:'separator-conflict-1'; status:'checked'; durationSeconds:number; windows:number;
      covered:[number,number][]; intervals:[number,number][]};
 
+export interface BranchWrittenNote {
+  id: string; midi: number; start: number; duration: number; sourceStartMs: number; sourceEndMs: number;
+}
+export type BranchScoreReview =
+  | {version:'vocal-branch-scores-1'; status:'failed'}
+  | {version:'vocal-branch-scores-1'; status:'ready'; uploadSha256:string; bpm:number; offsetSeconds:number;
+     durationSeconds:number; key:string; timeSignature:[number,number]; lead:BranchWrittenNote[]; backing:BranchWrittenNote[]};
+
 export interface LeadOnsetGesture {
   noteId: string;
   /** Concert MIDI of the measured landing; older uploads may carry it only in leadEventAnchors. */
@@ -278,6 +286,7 @@ export interface SourceInfo {
     leadOnsetPreview?: LeadOnsetPreviewData;
     leadOwnership?: LeadOwnership;
     separatorConflictReview?: SeparatorConflictReview;
+    branchScoreReview?: BranchScoreReview;
     leadEventAnchors?: { version: 'lead-event-anchors-1'; partId: 'game-vocals'; uploadSha256: string;
       notes: Array<{noteId: string; midi: number; startMs: number; endMs: number}> };
     /** Other pitched material on the separated foreground branch, not a replacement melody. */

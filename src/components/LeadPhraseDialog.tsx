@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Modal from './Modal';
 import { PlaybackEngine } from '../lib/audio';
 import { isolatedLeadAudioUrl, isolatedBackingAudioUrl, leadPhraseReasonLabels, originalPhraseAudioUrl, recordingBeatRange, selectedListeningRange, selectLeadPhraseCards, separatorConflictClips, separatorConflictOf } from '../lib/leadPhraseReview';
@@ -6,12 +6,15 @@ import { resolveLocalAsset } from '../lib/projectBundle';
 import type { ScoreProject } from '../lib/types';
 import { leadOwnershipForPart } from '../lib/leadOwnership';
 import { beatsPerBar } from '../lib/music';
+import { branchScoreProject, checkedBranchScores } from '../lib/branchScoreReview';
+import BranchScorePair from './BranchScorePair';
 import './lead-phrase.css';
 
 const labels = { original: '原唱', lead: '分离主唱', backing: '分离伴唱', score: '当前 Solo' };
 type Mode = keyof typeof labels;
+type ListenMode = Mode | 'lead-score' | 'backing-score';
 type ListeningSpan = Pick<ReturnType<typeof selectLeadPhraseCards>[number], 'id' | 'startBeat' | 'endBeat' | 'startSeconds' | 'endSeconds'>;
-type Session = { id: string; mode: Mode; beat: number; started: boolean };
+type Session = { id: string; mode: ListenMode; beat: number; started: boolean };
 
 /** Listening only. The source document, including its score and global transport position, is never edited. */
 export default function LeadPhraseDialog({ source, onClose, initialRange, onReject, onForgetRecalled }: {
@@ -21,6 +24,10 @@ export default function LeadPhraseDialog({ source, onClose, initialRange, onReje
   const cards = selectLeadPhraseCards(source);
   const crosscheck=separatorConflictOf(source), crossClips=separatorConflictClips(source);
   const [expandedCross,setExpandedCross]=useState(false);
+  const [showScores,setShowScores]=useState(false);
+  const branchData=useMemo(()=>checkedBranchScores(source),[source]);
+  const branchProjects=useMemo(()=>branchData && ({lead:branchScoreProject(source,branchData,'lead'),
+    backing:branchScoreProject(source,branchData,'backing')}),[source,branchData]);
   const part = source.parts.find(p => p.id === (review?.partId ?? 'game-vocals'));
   const ownership = leadOwnershipForPart(source,part?.id);
   const recalled = new Set(ownership?.intervals.flatMap(i => i.reason === 'listener-rejected' && i.via === 'identical-upload' ? i.noteIds : [])).size;
@@ -55,7 +62,7 @@ export default function LeadPhraseDialog({ source, onClose, initialRange, onReje
       for (const u of owned.current) URL.revokeObjectURL(u); owned.current.clear(); };
   }, []);
 
-  async function hear(phrase: ListeningSpan, mode: Mode) {
+  async function hear(phrase: ListeningSpan, mode: ListenMode) {
     const player = engine.current; if (!player) return;
     const previous = session.current;
     if (previous?.id === phrase.id && previous.mode === mode) { stop(); return; }
@@ -66,19 +73,21 @@ export default function LeadPhraseDialog({ source, onClose, initialRange, onReje
     const s: Session = { id:phrase.id,mode,beat,started:false }; session.current=s; setActive({...s});
     try {
       let url: string | undefined;
-      if (mode!=='score') {
+      if (mode==='lead' || mode==='backing' || mode==='original') {
         const value = urls[mode]; if (!value) throw Error('音源缺失，不能进行录音对照。');
         url = value.startsWith('local:') ? await resolveLocalAsset(value) : value;
         if (session.current!==s) { if (value.startsWith('local:') && url.startsWith('blob:')) URL.revokeObjectURL(url); return; }
         if (value.startsWith('local:') && url.startsWith('blob:')) owned.current.add(url);
       }
       if (mode==='score' && !part) throw Error('工程缺少主旋律声部。');
-      const score = mode==='score' && part ? { ...source, parts:[{ ...part, notes:ownership?.eligibleNotes ?? part.notes, muted:false,solo:false,program:52,instrument:'choir_aahs',volume:.92,pan:0 }] } : source;
-      await player.play(score,{mode:mode==='score'?'score':'source',sourceUrl:url,startBeat:beat,stopAt:end,
+      const branch=mode==='lead-score'?'lead':mode==='backing-score'?'backing':undefined;
+      if (branch && !branchProjects) throw Error('分轨识别谱缺失。');
+      const score = branch ? branchProjects![branch] : mode==='score' && part ? { ...source, parts:[{ ...part, notes:ownership?.eligibleNotes ?? part.notes, muted:false,solo:false,program:52,instrument:'choir_aahs',volume:.92,pan:0 }] } : source;
+      await player.play(score,{mode:branch || mode==='score'?'score':'source',sourceUrl:url,startBeat:beat,stopAt:end,
         loop:false,loopStart:start,loopEnd:end,countIn:false,metronome:false});
     } catch {
-      if (session.current===s) { stop(); if(mode!=='score') setFailed(old=>({...old,[mode]:true}));
-        setError(`${labels[mode]}未能播放，请检查本机素材或音频输出。未改播其他音轨。`); }
+      if (session.current===s) { stop(); if(mode==='original'||mode==='lead'||mode==='backing') setFailed(old=>({...old,[mode]:true}));
+        setError(`${mode==='lead-score'?'主唱分轨唱谱':mode==='backing-score'?'伴唱分轨唱谱':labels[mode]}未能播放，请检查本机素材或音频输出。未改播其他音轨。`); }
     }
   }
   function listeningButtons(p?: ListeningSpan) {
@@ -97,12 +106,26 @@ export default function LeadPhraseDialog({ source, onClose, initialRange, onReje
     {disputes?.version==='lead-identity-disputes-1' && <details><summary>竞争声线检查 · {competing.length} 处成句提示</summary>
       {Number.isSafeInteger(disputes.coverage?.testedNotes) && Number.isSafeInteger(disputes.coverage?.conflictNotes) && <p>检查了 {disputes.coverage.testedNotes} 个与伴唱重合的候选音，其中 {disputes.coverage.conflictNotes} 个有其他音高线索。没有成句提示不代表已经确认主唱。</p>}
       {!!competing.length && <ul>{competing.map((x,i)=><li key={i}>第 {Math.floor(x.startBeat/bar)+1}–{Math.ceil(x.endBeat/bar)} 小节：两个声部都可能在唱，不自动改选。</li>)}</ul>}</details>}
+    {branchProjects && <section className="branch-review" aria-label="分轨识谱审阅">
+      <button className="secondary-button" type="button" aria-expanded={showScores} onClick={()=>{stop();setShowScores(!showScores);}}>按小节对照两条分轨谱</button>
+      {showScores && <div><p>选择 1–4 小节，看这两条线实际被写成了什么。</p><div className="lead-phrase-buttons">
+        {['看谱起始小节','看谱结束小节'].map((label,i)=><label key={label}>{label}<input aria-label={label} type="number" min="1" max={source.measures} value={bars[i]}
+          onChange={e=>{stop();setBars(i?[bars[0],e.target.value]:[e.target.value,bars[1]]);setFeedback('');}}/></label>)}</div>
+        {selection && branchData && selection.startSeconds<branchData.durationSeconds && Number(bars[1])-Number(bars[0])<4
+          ? <BranchScorePair scores={branchProjects} first={Number(bars[0])} last={Number(bars[1])}
+              active={active?.id===selection.id?active.mode:undefined}
+              available={{original:!!urls.original && !failed.original,lead:!!urls.lead && !failed.lead,backing:!!urls.backing && !failed.backing}}
+              onHear={m=>{const endSeconds=Math.min(selection.endSeconds,branchData.durationSeconds);void hear({...selection,endSeconds,endBeat:Math.min(selection.endBeat,(endSeconds-branchData.offsetSeconds)*branchData.bpm/60)},m);}}/>
+          : <p>请选择已分析录音覆盖的连续 1–4 小节。</p>}</div>}
+    </section>}
+    {!branchProjects && source.source.analysis?.branchScoreReview && <p>两条分轨谱未能核对，或谱面已不是识别时的调号和时钟。没有使用旧谱替代。</p>}
     {crosscheck?.status==='checked' && <section aria-label="两种分离器交叉核对">
       <h3>两种分离器交叉核对</h3>
       <p>在 {crosscheck.durationSeconds.toFixed(1)} 秒素材中，有 {crosscheck.covered.reduce((s,[a,b])=>s+b-a,0).toFixed(1)} 秒得到两个不同窗口的复测。{crossClips.length?`发现 ${crossClips.length} 处把同一声音分到相反声部。`:'覆盖范围内未发现可重复的交换。'}这不证明哪一轨是主唱。</p>
       {crossClips.slice(0,expandedCross?crossClips.length:3).map(c=><div className="crosscheck-phrase" key={c.id}>
         <strong>第 {c.startBar}{c.startBar!==c.endBar?`–${c.endBar}`:''} 小节</strong> · {c.startSeconds.toFixed(2)}–{c.endSeconds.toFixed(2)} 秒
         {listeningButtons(c)}
+        {branchProjects && <button className="text-button" type="button" onClick={()=>{stop();setBars([String(c.startBar),String(Math.min(c.endBar,c.startBar+3))]);setFeedback('');setShowScores(true);document.querySelector('.branch-review')?.scrollIntoView({block:'nearest'});}}>看这句的分轨谱</button>}
       </div>)}
       {crossClips.length>3 && <button type="button" className="text-button" onClick={()=>setExpandedCross(v=>!v)}>{expandedCross?'收起':'显示其余交叉分歧'}</button>}
     </section>}

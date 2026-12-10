@@ -56,6 +56,24 @@ def test_missing_game_never_queues_a_silent_legacy_fallback(tmp_path):
         assert not list(tmp_path.glob('*/request.json'))
 
 
+def test_branch_score_upload_is_independent_from_the_noncommercial_crosscheck(tmp_path, monkeypatch):
+    models=tmp_path/'models'; model=models/'lead-separation/kara2.onnx';model.parent.mkdir(parents=True)
+    monkeypatch.setattr('server.config.MODELS_DIR',models)
+    app=create_app(tmp_path/'jobs')
+    engines={k:{'ready':True} for k in ('basicPitch','ffmpeg','yourMT3','demucs','quality','game')}
+    with patch('server.config.engine_health',return_value=engines), patch.object(app.state.manager,'submit'), TestClient(app) as client:
+        def send(**extra):
+            return client.post('/api/analyze',files={'file':('song.wav',b'RIFF'+b'0'*80)},
+                               data={'mode':'multi','decoder':'game',**extra})
+        assert send(branch_scores='true',mode='separate').status_code==422
+        assert send(branch_scores='true').status_code==503
+        model.touch()
+        for chosen in (False,True):
+            reply=send(**({'branch_scores':'true'} if chosen else {}));assert reply.status_code==202
+            req=json.loads((tmp_path/'jobs'/reply.json()['id']/'request.json').read_bytes())
+            assert req.get('branch_scores',False) is chosen and 'vocal_crosscheck' not in req
+
+
 def test_lrc_only_uses_text_and_line_times_and_clips_to_requested_audio():
     segments = parse_lrc('[00:02.50]你，好\n[00:07.00]后来\n[01:00.00]不在片段', 10)
     assert [s['text'] for s in segments] == ['你好','后来']

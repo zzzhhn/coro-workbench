@@ -398,6 +398,9 @@ def analyze_audio(directory: Path, request: dict, status: JobStatus) -> dict:
             # Optional addition after the lead is final; failures only warn.
             from .backing_harmony import transcribe_backing_line
             project = transcribe_backing_line(directory, project, request, status)
+            if request.get('branch_scores') is True:
+                from .branch_score_review import attach as attach_branch_scores
+                project = attach_branch_scores(directory, project, request, status)
             if request.get('vocal_crosscheck') is True:
                 from .separator_conflict import attach as attach_separator_crosscheck
                 project = attach_separator_crosscheck(directory, project, request, status)

@@ -71,6 +71,7 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
   const [chosenDecoder, setChosenDecoder] = useState<VocalDecoder>();
   const [verification, setVerification] = useState<'full' | 'sampled'>('full');
   const [vocalCrosscheck,setVocalCrosscheck] = useState(false);
+  const [branchScores,setBranchScores] = useState(false);
   const [tempo, setTempo] = useState('');
   const [lyricsLrc, setLyricsLrc] = useState('');
   const [maxSeconds, setMaxSeconds] = useState(600);
@@ -349,6 +350,7 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
             lyricsLrc: requestDecoder === 'game' ? lyricsLrc : undefined,
             verification: separateAuto ? verification : 'full',
             vocalCrosscheck: mode==='multi' && requestDecoder==='game' && ready('separatorCrosscheck') && vocalCrosscheck,
+            branchScores: mode==='multi' && requestDecoder==='game' && branchScores,
           });
       activeJob.current = created.id;
       try {
@@ -626,6 +628,10 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
               </label>
             </>
           )}
+          {mode==='multi' && requestDecoder==='game' && <label className="check-option">
+            <input type="checkbox" checked={branchScores} disabled={busy} onChange={e=>setBranchScores(e.target.checked)}/>
+            <span>分别识谱：主唱分轨与伴唱分轨<br/><small>多跑一次人声识别，可按小节对照两份无词谱，不改当前 Solo。</small></span>
+          </label>}
           {mode==='multi' && requestDecoder==='game' && ready('separatorCrosscheck') && <label className="check-option">
             <input type="checkbox" checked={vocalCrosscheck} disabled={busy} onChange={e=>setVocalCrosscheck(e.target.checked)}/>
             <span>本机非商业研究：交叉核对主唱/伴唱分轨<br/><small>额外跑一套已安装的模型，耗时可能增加数分钟；只提示两者分歧，不换音符。</small></span>
