@@ -40,7 +40,7 @@ test('a deliberate second click routes only the heard phrase on the next generat
   await dialog.getByRole('button',{name:'选用伴唱分轨这句…'}).click();await dialog.getByRole('button',{name:'确认用于下次 Solo'}).click();
   await expect(dialog.getByLabel('已选的局部主线')).toContainText('2–2 小节 · 已选伴唱分轨');await dialog.getByRole('button',{name:'回到乐谱'}).click();
   const saved=await exportedProject(page);expect(saved.parts[0].notes).toEqual(p.parts[0].notes);expect(saved.source.analysis?.confirmedBranchPhrases?.phrases).toHaveLength(1);
-  await page.getByRole('button',{name:'生成阿卡贝拉',exact:true}).click();const arrange=page.getByRole('dialog',{name:'阿卡贝拉编配'});
+  await page.getByRole('button',{name:'主旋律疑句',exact:true}).click();await dialog.getByRole('button',{name:'下一步：打开编配设置'}).click();const arrange=page.getByRole('dialog',{name:'阿卡贝拉编配'});
   await expect(arrange).toContainText('听者已选伴唱分轨的 1 个音');await arrange.getByRole('checkbox',{name:/我已核对主旋律/}).check();await arrange.getByRole('button',{name:'生成阿卡贝拉谱',exact:true}).click();await expect(arrange).toHaveCount(0);
   const draft=await exportedProject(page);expect(draft.parts.find(t=>t.role==='lead')!.notes.filter(n=>n.midi!==null && n.start<8&&n.start+n.duration>4).map(n=>[n.start,n.duration,n.midi])).toEqual([[5,1,61]]);
   await page.getByRole('tab',{name:'原曲总谱'}).click();await page.getByRole('button',{name:'主旋律疑句',exact:true}).click();await dialog.getByRole('button',{name:'移除这句选择'}).click();await expect(dialog.getByLabel('已选的局部主线')).toHaveCount(0);

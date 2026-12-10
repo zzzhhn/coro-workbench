@@ -2916,6 +2916,7 @@ export default function App({
           onReject={(first,last)=>updateProject(markRejectedLeadRange(source,first,last))}
           onChoose={(first,last,side)=>updateProject(confirmBranchPhrase(source,first,last,side))}
           onForgetChoice={(first,last)=>updateProject(forgetBranchPhrase(source,first,last))}
+          onArrangeChoice={()=>{setEntryVoiceRange(undefined);openArrangement();}}
           onForgetRecalled={()=>updateProject(withoutRecalledLead(source))} onClose={() => {setEntryVoiceRange(undefined);setDialog(undefined);}} />}
         {dialog === 'source-evidence' && (
           <SourceEvidence

@@ -17,9 +17,10 @@ type ListeningSpan = Pick<ReturnType<typeof selectLeadPhraseCards>[number], 'id'
 type Session = { id: string; mode: ListenMode; beat: number; started: boolean };
 
 /** Listening only. The source document, including its score and global transport position, is never edited. */
-export default function LeadPhraseDialog({ source, onClose, initialRange, initialScores=false, onReject, onForgetRecalled, onChoose, onForgetChoice }: {
+export default function LeadPhraseDialog({ source, onClose, initialRange, initialScores=false, onReject, onForgetRecalled, onChoose, onForgetChoice, onArrangeChoice }: {
   source: ScoreProject; onClose: () => void; initialRange?: [number,number]; initialScores?:boolean; onReject?: (first:number,last:number) => void; onForgetRecalled?: () => void;
   onChoose?:(first:number,last:number,branch:ReviewBranch)=>void; onForgetChoice?:(first:number,last:number)=>void;
+  onArrangeChoice?:()=>void;
 }) {
   const review = source.source.analysis?.leadPhraseReview;
   const cards = selectLeadPhraseCards(source);
@@ -113,7 +114,8 @@ export default function LeadPhraseDialog({ source, onClose, initialRange, initia
     {ownership?.choiceError && <p role="alert">{ownership.choiceError}</p>}
     {Array.isArray(source.source.analysis?.confirmedBranchPhrases?.phrases) && source.source.analysis.confirmedBranchPhrases.phrases.length>0 && <div className="branch-choice-list" aria-label="已选的局部主线">
       {source.source.analysis.confirmedBranchPhrases.phrases.map(p=><div key={`${p.firstBar}-${p.lastBar}`}>第 {p.firstBar}–{p.lastBar} 小节 · 已选{p.branch==='lead'?'主唱':'伴唱'}分轨
-        {onForgetChoice && <button className="text-button" type="button" onClick={()=>{stop();setPendingChoice(undefined);onForgetChoice(p.firstBar,p.lastBar);setChoiceMessage('已移除分轨选择，原识别音上的否决仍保留。');}}>移除这句选择</button>}</div>)}</div>}
+        {onForgetChoice && <button className="text-button" type="button" onClick={()=>{stop();setPendingChoice(undefined);onForgetChoice(p.firstBar,p.lastBar);setChoiceMessage('已移除分轨选择，原识别音上的否决仍保留。');}}>移除这句选择</button>}</div>)}
+      {onArrangeChoice && !ownership?.choiceError && <button type="button" className="secondary-button" onClick={()=>{stop();onArrangeChoice();}}>下一步：打开编配设置</button>}</div>}
     {branchProjects && <section className="branch-review" aria-label="分轨识谱审阅">
       <button className="secondary-button" type="button" aria-expanded={showScores} onClick={()=>{stop();setPendingChoice(undefined);setShowScores(!showScores);}}>按小节对照两条分轨谱</button>
       {showScores && <div><p>选择 1–4 小节，看这两条线实际被写成了什么。</p><div className="lead-phrase-buttons">
