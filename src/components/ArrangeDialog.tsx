@@ -461,9 +461,9 @@ export default function ArrangeDialog({
         {!!ownership?.intervals.length && <section className="choir-confirm" aria-label="主唱归属处理">
           <strong>哪些音交给主唱唱？</strong>
           <p>原谱保留全部识别音。{ownership.listenerRejectedCount > 0 && `听者已否决 ${ownership.listenerRejectedCount} 个音的主唱归属；这些音不进入新 Solo。`}
-            {ownership.reviewOnlyCount > 0 && `另有 ${ownership.reviewOnlyCount} 个音可能来自伴唱或效果人声，默认留作未分配；不是认定原唱休止。`}</p>
+            {ownership.reviewOnlyCount > 0 && `另有 ${ownership.reviewOnlyCount} 个识别音尚待核对，默认不分配；不是认定原唱休止。`}</p>
           {ownership.reviewOnlyCount > 0 && <label><input type="checkbox" disabled={locked} checked={options.leadOwnershipPolicy==='include-unverified'}
-            onChange={e=>{stopPreview.current?.(); setOptions({...options,leadOwnershipPolicy:e.target.checked?'include-unverified':undefined});}}/>仅本次也试唱模型存疑的音（不含听者已否决的音）</label>}
+            onChange={e=>{stopPreview.current?.(); setOptions({...options,leadOwnershipPolicy:e.target.checked?'include-unverified':undefined});}}/>仅本次也试唱待核对的音（不含听者已否决的音）</label>}
           {!previewAvailable && <p role="status">{noEligibleLeadMessage}</p>}
         </section>}
         {previewError && <p className="workflow-status arrange-preview-error" role="alert">{previewError}</p>}

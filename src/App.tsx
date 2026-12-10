@@ -413,7 +413,7 @@ export default function App({
     if (!originalBar) return;
     const length = beatsPerBar(source), lo=(originalBar-1)*length, hi=originalBar*length;
     const held=report.intervals.filter(x=>omitLeadInterval(x,report.policy) && x.startBeat<hi && x.endBeat>lo);
-    if (held.length) return held.some(x=>x.reason==='listener-rejected')?'听者否决了原识别声线':'模型无法核准这些音的主唱归属';
+    if (held.length) return held.some(x=>x.reason==='listener-rejected')?'听者否决了原识别声线':held.some(x=>x.reason==='reanalysis-changed')?'先前否决的时段出现新识别音，尚未核准':'模型无法核准这些音的主唱归属';
   }, [project,source,active,readingBar]);
   const measureRange = pageSize === 'all' ? undefined : scoreWindow(project.measures, readingBar, pageSize);
   const openingFullScore = pageSize === 'all' && pendingFullScore?.projectId === project.id;
@@ -811,7 +811,7 @@ export default function App({
     switchingWorkspace.current = true;
     setWorkspaceSwitching(true);
     try {
-    const recall = newAudio ? recallRepeatedLead(workspaceRef.current.source,next) : {project:next,count:0};
+    const recall = newAudio ? recallRepeatedLead(workspaceRef.current.source,next) : {project:next,count:0,reviewCount:0};
     next = recall.project;
     const incoming: WorkspaceState = { source: next, active: 'source', savedAt: new Date().toISOString() };
     if (!await stash(incoming, true)) return false;
@@ -825,7 +825,7 @@ export default function App({
     setHistoryVersion((value) => value + 1);
     resetEditor(next);
     setDialog(undefined);
-    notify(`已导入「${next.title}」${recall.count ? `；已沿用你对此录音 ${recall.count} 个相同识别音的否决。` : ''}`);
+    notify(`已导入「${next.title}」${recall.count ? `；已沿用你对此录音 ${recall.count} 个相同识别音的否决。` : ''}${recall.reviewCount ? `另有 ${recall.reviewCount} 个新识别音待复核。` : ''}`);
     return true;
     } finally {
       switchingWorkspace.current = false;

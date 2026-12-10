@@ -28,11 +28,26 @@ describe('a normal re-upload of the identical file and previously rejected line'
     const a=prior(),b=project('next',4), anchors=b.source.analysis!.leadEventAnchors!.notes;
     b.parts[0].notes[0].midi=anchors[0].midi=70;
     anchors[1].endMs+=1;
-    b.parts[0].notes[2].origin='manual';expect(recallRepeatedLead(a,b).project).toBe(b);
+    b.parts[0].notes[2].origin='manual';const changed=recallRepeatedLead(a,b);expect(changed.count).toBe(0);
+    expect(changed.reviewCount).toBe(2);expect(eligible(changed.project)).toEqual(['next-0','next-1','next-2']);
+    expect(leadNotesForPolicy(changed.project,'game-vocals').map(n=>n.id)).toEqual(['next-2']);
+    expect(withoutRecalledLead(changed.project).source.analysis!.leadOwnership?.intervals).toEqual([]);
     const c=project('c',4), t=c.source.analysis!.leadEventAnchors!.notes;
     t.push({...t[0],noteId:'second'});c.parts[0].notes.push({...c.parts[0].notes[0],id:'second'});
     expect(eligible(recallRepeatedLead(a,c).project)).toEqual(['c-0','second']);
     a.parts[0].notes[1].origin='manual';expect(recallRepeatedLead(a,c).count).toBe(1);
+  });
+  it('flags a resegmented line for review, not as rejected; exact events remain excluded even on opt-in',()=>{
+    const a=prior(),b=project('new',4),anchors=b.source.analysis!.leadEventAnchors!.notes;
+    // A merged event overlaps two rejected events, while a new note outside the old sung spans is not evidence.
+    anchors[1].endMs=3210;anchors[2].startMs=4000;anchors[2].endMs=4230;b.parts[0].notes[2].start=13;
+    const r=recallRepeatedLead(a,b);expect(r.count).toBe(1);expect(r.reviewCount).toBe(1);
+    expect(leadNotesForPolicy(r.project,'game-vocals').map(n=>n.id)).toEqual(['new-2']);
+    expect(eligible(r.project)).toEqual(['new-1','new-2']);expect(recallRepeatedLead(a,r.project).project).toBe(r.project);
+    const review=r.project.source.analysis!.leadOwnership!.intervals.find(iv=>iv.reason==='reanalysis-changed');
+    expect(review?.noteIds).toEqual(['new-1']);expect(withoutRecalledLead(r.project).parts).toEqual(b.parts);
+    const third=recallRepeatedLead(r.project,b);expect(third.count).toBe(1);expect(third.reviewCount).toBe(1);
+    expect(eligible(third.project)).toEqual(['new-1','new-2']);
   });
   it('never recalls on a title match, missing or invalid provenance, or an automatic-only decision',()=>{
     const a=prior(),b=project('next',0);b.source.analysis!.leadEventAnchors!.uploadSha256='b'.repeat(64);

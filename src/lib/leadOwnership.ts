@@ -18,7 +18,7 @@ export function validLeadOwnership(value: unknown): value is LeadOwnership {
   return evidence.intervals.every(interval => {
     if (!interval || !Number.isFinite(interval.startBeat) || !Number.isFinite(interval.endBeat) ||
         interval.startBeat < 0 || interval.endBeat <= interval.startBeat ||
-        (interval.reason !== 'backing-dominant' && interval.reason !== 'competing-voices' &&
+        (interval.reason !== 'backing-dominant' && interval.reason !== 'competing-voices' && interval.reason !== 'reanalysis-changed' &&
           interval.reason !== 'listener-rejected') ||
         !Array.isArray(interval.noteIds) || !interval.noteIds.length) return false;
     if (interval.reason === 'listener-rejected' && (!Number.isSafeInteger(interval.firstBar) ||
