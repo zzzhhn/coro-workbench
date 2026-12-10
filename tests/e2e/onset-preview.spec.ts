@@ -16,7 +16,7 @@ test('the onset A/B shares a clock and keeps the surrounding Solo notes', async 
     transforms: [],
     leadOnsetPreview: {
       version: 'lead-onset-preview-1', partId: 'game-vocals',
-      gestures: [{ noteId: 'note-1', startBeat: 4, durationBeats: 1, direction: 'up',
+      gestures: [{ noteId: 'note-1', targetMidi:64, startBeat: 4, durationBeats: 1, direction: 'up',
         points: [{ seconds: 0, cents: -110 }, { seconds: .055, cents: -70 }, { seconds: .12, cents: 0 }] }],
     },
   };

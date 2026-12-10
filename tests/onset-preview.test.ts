@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createBlankProject } from '../src/lib/demo';
+import { transposeProject } from '../src/lib/editor';
 import { markRejectedLeadRange } from '../src/lib/leadOwnership';
 import { onsetPreviewEnvelope, selectOnsetPreview } from '../src/lib/onsetPreview';
 import type { LeadOnsetGesture, NoteEvent } from '../src/lib/types';
@@ -12,7 +13,7 @@ function fixture() {
   project.tempo = 120;
   project.source.kind = 'audio';
   const gesture: LeadOnsetGesture = {
-    noteId: 'onset', startBeat: 4, durationBeats: 1, direction: 'up',
+    noteId: 'onset', targetMidi: 64, startBeat: 4, durationBeats: 1, direction: 'up',
     points: [{ seconds: 0, cents: -105 }, { seconds: .055, cents: -60 }, { seconds: .12, cents: -5 }],
   };
   project.parts[0] = {
@@ -26,6 +27,37 @@ function fixture() {
 }
 
 describe('measured onset preview', () => {
+  it('does not present the old recording as a measured attack on a new pitch', () => {
+    const {project} = fixture();
+    const moved = transposeProject(project, 2);
+    expect(moved.parts[0].notes[1]).toMatchObject({id:'onset', midi:66, origin:'transcribed'});
+    expect(selectOnsetPreview(moved)).toBeUndefined();
+    expect(selectOnsetPreview(transposeProject(moved,-2))?.clips).toHaveLength(1);
+  });
+
+  it('leaves a written grace attack alone even when the score still has its recognition ID', () => {
+    const {project} = fixture();
+    project.parts[0].notes[1].graceBefore = [{midi:62,slash:true}];
+    const saved = structuredClone(project);
+    expect(selectOnsetPreview(project)).toBeUndefined();
+    expect(project).toEqual(saved);
+    delete project.parts[0].notes[1].graceBefore;
+    expect(selectOnsetPreview(project)?.clips).toHaveLength(1);
+  });
+
+  it('requires a unique recording anchor for older curves that have no target pitch', () => {
+    const {project,gesture} = fixture();
+    delete gesture.targetMidi;
+    expect(selectOnsetPreview(project)).toBeUndefined();
+    const anchor = {noteId:'onset', midi:64, startMs:2000, endMs:2500};
+    const notes = [anchor];
+    project.source.analysis!.leadEventAnchors = {version:'lead-event-anchors-1',partId:'game-vocals',uploadSha256:'a'.repeat(64),notes};
+    expect(selectOnsetPreview(project)?.clips).toHaveLength(1);
+    expect(selectOnsetPreview(transposeProject(project,1))).toBeUndefined();
+    notes.push({...anchor});
+    expect(selectOnsetPreview(project)).toBeUndefined();
+  });
+
   it('does not attribute an ornament to a singer in a cross-separator conflict',()=>{
     const {project}=fixture();project.originalAudio={url:'/api/audio/'+ 'b'.repeat(32)+'/original.wav',name:'audio',tempo:120,offsetSeconds:0,duration:16};
     project.source.analysis!.separatorConflictReview={version:'separator-conflict-1',status:'checked',durationSeconds:16,windows:3,

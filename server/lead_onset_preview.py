@@ -84,7 +84,7 @@ def _project_preview(project, timing, events, contour, boundary, owns_span, reat
         at, duration = note.get('start'), note.get('duration')
         if (not _number(at) or not _number(duration) or at < 0 or duration <= 0
                 or note.get('origin') != 'transcribed' or not _number(note.get('velocity')) or note['velocity'] <= 0
-                or note['id'] in linked or any(note.get(key) for key in ('tieTo', 'ornament', 'articulation', 'fermata'))):
+                or note['id'] in linked or any(note.get(key) for key in ('tieTo', 'graceBefore', 'ornament', 'articulation', 'fermata'))):
             continue
         score_start, score_end = offset + at * 60 / bpm, offset + (at + duration) * 60 / bpm
         stored = timed[note['id']]
@@ -101,7 +101,7 @@ def _project_preview(project, timing, events, contour, boundary, owns_span, reat
         if points[-1]['seconds'] >= duration * 60 / tempo:
             continue
         points[-1]['cents'] = 0
-        gestures.append({'noteId': note['id'], 'startBeat': at, 'durationBeats': duration,
+        gestures.append({'noteId': note['id'], 'targetMidi': note['midi'], 'startBeat': at, 'durationBeats': duration,
                          'direction': 'up' if points[0]['cents'] < 0 else 'down', 'points': points})
     return {'version': VERSION, 'partId': PART_ID, 'gestures': gestures} if gestures else None
 

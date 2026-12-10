@@ -225,6 +225,8 @@ export type SeparatorConflictReview =
 
 export interface LeadOnsetGesture {
   noteId: string;
+  /** Concert MIDI of the measured landing; older uploads may carry it only in leadEventAnchors. */
+  targetMidi?: number;
   startBeat: number;
   durationBeats: number;
   direction: 'up' | 'down';

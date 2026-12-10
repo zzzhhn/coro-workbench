@@ -50,7 +50,8 @@ def test_saved_pipeline_inputs_attach_only_rebased_points(tmp_path, first, targe
     assert set(preview) == {'version', 'partId', 'gestures'}
     assert preview['version'] == VERSION and preview['partId'] == PART_ID
     gesture, = preview['gestures']
-    assert set(gesture) == {'noteId', 'startBeat', 'durationBeats', 'direction', 'points'}
+    assert set(gesture) == {'noteId', 'targetMidi', 'startBeat', 'durationBeats', 'direction', 'points'}
+    assert gesture['targetMidi'] == target
     assert (gesture['noteId'], gesture['startBeat'], gesture['durationBeats'], gesture['direction']) == ('game-0', 2., 1., direction)
     points = gesture['points']
     assert points[0] == {'seconds': 0., 'cents': (first - target) * 100}
@@ -76,7 +77,7 @@ def test_competing_and_listener_regions_protect_by_id_and_both_clocks(tmp_path, 
     assert FIELD in analysis
 
 
-@pytest.mark.parametrize('mark', [{'origin': 'manual'}, {'ornament': 'trill'}, {'start': 2.125}, {'velocity': 0}])
+@pytest.mark.parametrize('mark', [{'origin': 'manual'}, {'ornament': 'trill'}, {'graceBefore': [{'midi': 60, 'slash': True}]}, {'start': 2.125}, {'velocity': 0}])
 def test_edited_marked_or_silent_notes_cannot_acquire_preview(tmp_path, mark):
     project = saved_job(tmp_path)
     project['parts'][0]['notes'][0].update(mark)

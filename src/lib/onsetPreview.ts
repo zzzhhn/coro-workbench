@@ -11,6 +11,21 @@ export type OnsetPreviewClip = {
   to: number;
 };
 
+function legacyTargetPitches(source: ScoreProject) {
+  const anchors = source.source.analysis?.leadEventAnchors;
+  if (anchors?.version !== 'lead-event-anchors-1' || anchors.partId !== 'game-vocals' ||
+      !/^[a-f0-9]{64}$/.test(anchors.uploadSha256) || !Array.isArray(anchors.notes) || anchors.notes.length > 100_000) return;
+  const pitches = new Map<string, number>();
+  for (const anchor of anchors.notes) {
+    if (!anchor || typeof anchor.noteId !== 'string' || !anchor.noteId || pitches.has(anchor.noteId) ||
+        !Number.isInteger(anchor.midi) || anchor.midi < 0 || anchor.midi > 127 ||
+        !Number.isSafeInteger(anchor.startMs) || !Number.isSafeInteger(anchor.endMs) ||
+        anchor.startMs < 0 || anchor.endMs <= anchor.startMs || anchor.endMs > 86_400_000) return;
+    pitches.set(anchor.noteId, anchor.midi);
+  }
+  return pitches;
+}
+
 export function selectOnsetPreview(source: ScoreProject): { part: ScorePart; clips: OnsetPreviewClip[] } | undefined {
   const data = source.source.analysis?.leadOnsetPreview;
   if (source.source.kind !== 'audio' || data?.version !== 'lead-onset-preview-1' ||
@@ -40,11 +55,13 @@ export function selectOnsetPreview(source: ScoreProject): { part: ScorePart; cli
   const originalTempo = source.originalAudio?.tempo ?? source.tempo;
   const offset = source.originalAudio?.offsetSeconds ?? source.source.analysis?.rhythm?.offsetSeconds ?? 0;
   const unknown = source.source.analysis?.uncertaintyIntervals ?? [];
+  const legacyTargets = data.gestures.some(g => g && g.targetMidi === undefined) ? legacyTargetPitches(source) : undefined;
   for (const gesture of data.gestures) {
     if (!gesture || typeof gesture.noteId !== 'string' || known.has(gesture.noteId) || disputed.has(gesture.noteId)) continue;
     const note = notesById.get(gesture.noteId);
-    if (!note || note.midi === null || note.velocity <= 0 || note.origin !== 'transcribed' ||
-        note.ornament || note.articulation || note.fermata || note.tieTo || continuations.has(note.id) ||
+    const targetMidi = gesture.targetMidi === undefined ? legacyTargets?.get(gesture.noteId) : gesture.targetMidi;
+    if (!note || note.midi === null || note.midi !== targetMidi || note.velocity <= 0 || note.origin !== 'transcribed' ||
+        note.graceBefore?.length || note.ornament || note.articulation || note.fermata || note.tieTo || continuations.has(note.id) ||
         !Number.isFinite(gesture.startBeat) || !Number.isFinite(gesture.durationBeats) ||
         Math.abs(note.start - gesture.startBeat) > 1e-6 || Math.abs(note.duration - gesture.durationBeats) > 1e-6 ||
         !validPoints(gesture, note.duration * 60 / originalTempo)) continue;
