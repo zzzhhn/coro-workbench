@@ -21,7 +21,7 @@ FIELD = 'branchScoreReview'
 
 
 def _finite(x):
-    return type(x) in (int, float) and math.isfinite(x)
+    return isinstance(x, (int, float, np.integer, np.floating)) and not isinstance(x, (bool, np.bool_)) and math.isfinite(x)
 
 
 def _check_raw(raw, path, sha, seconds, weights):
@@ -77,7 +77,7 @@ def _line(notes, timing, prefix, total_beats, seconds):
         lo, hi = round(source * 1000), min(round(end * 1000), round(seconds * 1000))
         if hi <= lo:
             raise ValueError('Cannot locate the event in the original recording')
-        line.append({'id': note['id'], 'midi': p, 'start': a, 'duration': d,
+        line.append({'id': note['id'], 'midi': p, 'start': float(a), 'duration': float(d),
                      'sourceStartMs': lo, 'sourceEndMs': hi})
         previous_end = a + d
     return line

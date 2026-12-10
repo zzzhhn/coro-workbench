@@ -15,6 +15,14 @@ class Status:
     def check_cancelled(self): pass
 
 
+def test_live_notation_grid_scalars_match_the_same_saved_json_but_not_boolean_or_nan():
+    n={'id':'lead-0','start':np.float64(.5),'duration':np.float64(.25),'midi':61,'origin':'transcribed'}
+    t={'noteId':'lead-0','sourceStartSeconds':.24,'sourceEndSeconds':.36,'fallback':False}
+    assert review._line([n],[t],'',4,1.)==review._line([json.loads(json.dumps(n))],[t],'',4,1.)
+    for bad in (False,np.bool_(True),float('nan'),np.float32('inf')):
+        with pytest.raises(ValueError):review._line([{**n,'start':bad}],[t],'',4,1.)
+
+
 def saved(tmp_path):
     paths = job_stems(tmp_path)
     for i, path in enumerate(paths.values(), 1):
