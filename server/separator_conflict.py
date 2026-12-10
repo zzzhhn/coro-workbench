@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
-import hashlib
+import json
 import logging
 import math
 from pathlib import Path
 
 from . import config
+from .separator_stems import KARA2_SHA256 as KARA_SHA, job_stems, stem_hashes
 from .storage import Cancelled, read_json
 
 VERSION = "separator-conflict-1"
 MODEL_SHA = "d3aa262ac01df870b9fc033e9c7b6cad33fe04fc9c148b6c40841326a515a0e0"
 CONFIG_SHA = "cd37b0dcc285fc22d88090415722ac7127ee1d9ea2f3346c3b8d8fcc61e0c74b"
-KARA_SHA = "f90e997ad60af6bf25bac77ad02f5e127a564d363a2b60ecb41100cd83e4ba12"
+ENGINE_REVISION = "25f44ffb55ee3c301281bba21b2d6d311cb69ae2"
 FIELD = "separatorConflictReview"
 
 
@@ -33,17 +34,29 @@ def runtime_health():
     }
 
 
-def digest(path):
-    with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
+def _primary_receipt_matches(directory, source, hashes, frames):
+    # Either production path can create the playable stems. Accept a whole matching run, never pieces of two.
+    for name in ("backing/kara2/evidence.json", "lead-identity/evidence.json"):
+        path = directory / name
+        if path.resolve() != path or not path.is_file():
+            continue
+        basis = read_json(path)
+        if (isinstance(basis, dict) and basis.get("sha256") == KARA_SHA and basis.get("input") == str(source)
+                and basis.get("sampleRate") == 44100 and basis.get("samples") == frames
+                and basis.get("stemSha256") == hashes):
+            return True
+    return False
 
 
-def valid_receipt(doc, source_hash, frames):
+def valid_receipt(doc, hashes, frames):
     if (
         not isinstance(doc, dict)
         or doc.get("version") != VERSION
         or doc.get("modelSha256") != MODEL_SHA
-        or doc.get("inputSha256") != source_hash
+        or doc.get("configSha256") != CONFIG_SHA
+        or doc.get("engineRevision") != ENGINE_REVISION
+        or doc.get("inputSha256") != hashes["vocals"]
+        or doc.get("stemSha256") != hashes
     ):
         return False
     if (
@@ -99,38 +112,26 @@ def attach(directory, project, request, status):
                 "separator-crosscheck",
                 "正在用两种本机分离器核对人声归属分歧；不改写音符。",
             )
-            inputs = [
-                directory / f"stem-{name}.wav" for name in ("vocals", "lead", "backing")
-            ]
-            basis = read_json(directory / "backing/kara2/evidence.json")
-            if (
-                not all(p.is_file() and not p.is_symlink() for p in inputs)
-                or basis.get("sha256") != KARA_SHA
-                or Path(basis["input"]).resolve() != inputs[0]
-            ):
-                raise ValueError(
-                    "Primary separator input provenance does not match this job"
-                )
-            frames = sf.info(inputs[0]).frames
-            if basis.get("samples") != frames or any(
-                (sf.info(p).samplerate, sf.info(p).channels, sf.info(p).frames)
-                != (44100, 2, frames)
-                for p in inputs
-            ):
+            inputs = job_stems(directory)
+            hashes = stem_hashes(inputs)
+            info = {role: sf.info(p) for role, p in inputs.items()}
+            frames = info["vocals"].frames
+            if any((s.samplerate, s.channels, s.frames) != (44100, 2, frames) for s in info.values()):
                 raise ValueError("Primary output clock is not the original vocal clock")
+            if not _primary_receipt_matches(directory, inputs["vocals"], hashes, frames):
+                raise ValueError("No primary separation receipt matches all three role-labelled streams")
             folder = directory / "separator-crosscheck"
             folder.mkdir(exist_ok=True)
             receipt = folder / "result.json"
             if receipt.exists():
                 raise ValueError("Do not accept an old or replaced separator receipt")
-            source_hash = digest(inputs[0])
             command = [
                 str(config.MODELS_DIR / "melband-roformer/.venv/bin/python"),
                 "-m",
                 "server.separator_conflict_runner",
                 str(directory),
                 str(config.MODELS_DIR),
-                source_hash,
+                json.dumps(hashes, separators=(",", ":")),
             ]
             run_helper(
                 command,
@@ -139,7 +140,7 @@ def attach(directory, project, request, status):
                 timeout=max(150, int(3 * frames / 44100 + 60)),
             )
             result = read_json(receipt)
-            if not valid_receipt(result, source_hash, frames):
+            if not valid_receipt(result, hashes, frames) or stem_hashes(inputs) != hashes:
                 raise ValueError("Invalid or stale second-separator receipt")
             field = {
                 **field,

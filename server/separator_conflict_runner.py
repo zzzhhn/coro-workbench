@@ -1,6 +1,7 @@
 """Run the optional, pre-provisioned research separator locally; never fetch models."""
 
 from contextlib import ExitStack
+import json
 from pathlib import Path
 import sys
 import time
@@ -10,31 +11,28 @@ import soundfile as sf
 import subprocess
 
 from .separator_agreement import CHUNK_FRAMES, analyze_window, merge_grids, scan_grid
-from .separator_conflict import CONFIG_SHA, MODEL_SHA, VERSION, digest
+from .separator_conflict import CONFIG_SHA, ENGINE_REVISION, MODEL_SHA, VERSION
+from .separator_stems import ROLES, file_sha256, job_stems, stem_hashes
 from .storage import atomic_json
 
-ENGINE_REVISION = "25f44ffb55ee3c301281bba21b2d6d311cb69ae2"
 
-
-def run(directory, models, source_hash):
+def run(directory, models, hashes):
     import torch
     import yaml
     from ml_collections import ConfigDict
 
-    source, lead, backing = [
-        directory / f"stem-{branch}.wav" for branch in ("vocals", "lead", "backing")
-    ]
+    paths = job_stems(directory)
     weights = models / "karaoke-becruily/mel_band_roformer_karaoke_becruily.ckpt"
     yaml_file = weights.with_name("config_karaoke_becruily.yaml")
     if (
-        digest(source) != source_hash
-        or digest(weights) != MODEL_SHA
-        or digest(yaml_file) != CONFIG_SHA
+        stem_hashes(paths) != hashes
+        or file_sha256(weights) != MODEL_SHA
+        or file_sha256(yaml_file) != CONFIG_SHA
     ):
         raise ValueError(
             "Local vocal input, research weights, or model configuration fingerprint mismatch"
         )
-    frames = sf.info(source).frames
+    frames = sf.info(paths["vocals"]).frames
     grids = scan_grid(frames)
     output = directory / "separator-crosscheck/result.json"
     if output.exists():
@@ -65,7 +63,7 @@ def run(directory, models, source_hash):
         torch.set_num_threads(4)
         with ExitStack() as stack, torch.inference_mode():
             sources = [
-                stack.enter_context(sf.SoundFile(p)) for p in (source, lead, backing)
+                stack.enter_context(sf.SoundFile(paths[role])) for role in ROLES
             ]
             for grid, starts in enumerate(grids):
                 for start in starts:
@@ -94,13 +92,14 @@ def run(directory, models, source_hash):
                         analyze_window([*values, pair[0].T, pair[1].T], 44100, origin)
                     )
                     coverage[grid].append((origin + 0.5, origin + 10.5))
-    if digest(source) != source_hash:
-        raise ValueError("Vocal audio changed while checking separator correspondence")
+    if stem_hashes(paths) != hashes:
+        raise ValueError("A primary separator stream changed during the cross-check")
     atomic_json(
         output,
         {
             "version": VERSION,
-            "inputSha256": source_hash,
+            "inputSha256": hashes["vocals"],
+            "stemSha256": hashes,
             "modelSha256": MODEL_SHA,
             "configSha256": CONFIG_SHA,
             "engineRevision": ENGINE_REVISION,
@@ -119,4 +118,4 @@ def run(directory, models, source_hash):
 
 
 if __name__ == "__main__":
-    run(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3])
+    run(Path(sys.argv[1]), Path(sys.argv[2]), json.loads(sys.argv[3]))
