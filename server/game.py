@@ -236,7 +236,8 @@ def transcribe_lead(directory, project, request, status):
         '-f','f32le','-ac','1','-ar','22050','-'])
     signals = acoustic_evidence(np.frombuffer(pcm,dtype='<f4'),22050,contour)
     status.update(98,'score','正在把 GAME 演唱事件推断为可读节奏，保留真实起音与原始对照。')
-    notes, details = build_singing_notes(events,words,grid,project['key'],signals,nucleus)
+    notes, details = build_singing_notes(events,words,grid,project['key'],signals,nucleus,
+        segments=None if audit['lyricsProvided'] else raw.get('segments'))
     audit.update(scoreNotes=len(notes),notationVersion=details['version'])
     # Evidence only, after notation: the score above cannot depend on it.
     audit['vocalEvidence'] = save_vocal_evidence(directory, stem, raw, audit['lyricsProvided'], status)

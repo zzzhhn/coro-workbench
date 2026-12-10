@@ -85,7 +85,7 @@ def transcribe_backing_line(directory: Path, project: dict, request: dict, statu
                                        '-f', 'f32le', '-ac', '1', '-ar', '22050', '-'])
         signals = acoustic_evidence(np.frombuffer(pcm, dtype='<f4'), 22050, destination / 'vocals-fcpe.npz')
         status.update(99, 'score', '正在把伴唱主导线推断为可读节奏。')
-        notes, details = build_singing_notes(events, [], grid, project['key'], signals)
+        notes, details = build_singing_notes(events, [], grid, project['key'], signals, segments=raw.get('segments'))
         notes = [dict(n, id=f"backing-{n['id']}") for n in notes]
         audit.update(status='complete', rawEvents=len(events), scoreNotes=len(notes), notationVersion=details['version'],
                      inference={k: v for k, v in raw.items() if k not in ('events', 'segments')})
