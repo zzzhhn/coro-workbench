@@ -33,6 +33,8 @@ test('a listener can withhold a source passage without deleting notes; a regener
   await page.getByRole('button',{name:'生成阿卡贝拉',exact:true}).click();const arrange=page.getByRole('dialog',{name:'阿卡贝拉编配'});
   await expect(arrange).toContainText('听者已否决 4 个音');await arrange.getByRole('checkbox',{name:/我已核对主旋律/}).check();
   await arrange.getByRole('button',{name:'生成阿卡贝拉谱',exact:true}).click();await expect(arrange).toHaveCount(0);
+  const jump=page.getByRole('spinbutton',{name:'跳转小节'});await jump.fill('2');await jump.press('Enter');
+  await expect(page.getByRole('note',{name:'主唱未分配提示'})).toContainText('听者否决了原识别声线');
   const {exportedProject}=await import('./workspace-helpers');const draft=await exportedProject(page);
   const solo=draft.parts.find(p=>p.role==='lead')!;expect(solo.notes.filter(n=>n.midi!==null && n.start<12 && n.start+n.duration>4)).toEqual([]);
   await page.getByRole('tab',{name:'原曲总谱'}).click();const original=await exportedProject(page);expect(original.parts[0].notes).toEqual(part.notes);

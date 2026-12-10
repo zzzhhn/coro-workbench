@@ -75,7 +75,7 @@ import { generateArrangementVersion, generateRecommendedVersion } from './lib/ar
 import { comparisonWindow, rememberChoir } from './lib/arrangementAdvisor';
 import { reviseArrangement } from './lib/arrangementFeedback';
 import AdjustArrangementDialog from './components/AdjustArrangementDialog';
-import { mapArrangementBeat } from './lib/arrangementForm';
+import { mapArrangementBeat, sourceMeasureNumbers } from './lib/arrangementForm';
 import { createBlankProject, createDemoProject } from './lib/demo';
 import {
   changePart,
@@ -155,7 +155,7 @@ import { useWorkspaceMotion } from './components/useWorkspaceMotion';
 import SourceEvidence from './components/SourceEvidence';
 import LeadPhraseDialog from './components/LeadPhraseDialog';
 import OnsetPreview from './components/OnsetPreview';
-import { markRejectedLeadRange } from './lib/leadOwnership';
+import { markRejectedLeadRange, omitLeadInterval } from './lib/leadOwnership';
 import { leadPhraseReviewOf } from './lib/leadPhraseReview';
 import ScoreTools from './components/ScoreTools';
 import RepairDialog from './components/RepairDialog';
@@ -405,6 +405,15 @@ export default function App({
   const totalBeats = project.measures * barLength;
   const currentBar = Math.max(1, Math.min(project.measures, Math.floor(playingState.beat / barLength) + 1));
   const readingBar = followPlayback ? currentBar : Math.min(project.measures, browsedBar);
+  const soloGapReason = useMemo(() => {
+    const report = project.arrangement?.report.leadOwnership;
+    if (active !== 'arrangement' || !report || project.arrangement?.locks?.some(l=>l.first<=readingBar && readingBar<=l.last)) return;
+    const originalBar = sourceMeasureNumbers(project)[readingBar-1];
+    if (!originalBar) return;
+    const length = beatsPerBar(source), lo=(originalBar-1)*length, hi=originalBar*length;
+    const held=report.intervals.filter(x=>omitLeadInterval(x,report.policy) && x.startBeat<hi && x.endBeat>lo);
+    if (held.length) return held.some(x=>x.reason==='listener-rejected')?'听者否决了原识别声线':'模型无法核准这些音的主唱归属';
+  }, [project,source,active,readingBar]);
   const measureRange = pageSize === 'all' ? undefined : scoreWindow(project.measures, readingBar, pageSize);
   const openingFullScore = pageSize === 'all' && pendingFullScore?.projectId === project.id;
   const visibleMeasures = openingFullScore ? scoreWindow(project.measures, readingBar, defaultPageSize) : measureRange;
@@ -2681,6 +2690,9 @@ export default function App({
             </button>
           </div>
         )}
+        {soloGapReason && <div className="solo-ownership-note" role="note" aria-label="主唱未分配提示">
+          <strong>第 {readingBar} 小节 · Solo 有音符未分配</strong>　{soloGapReason}。谱面留空不等于原曲休止。
+        </div>}
         <div className="score-desk-frame">
         {activeSymbolTool && tab === 'workbench' && <div className="desk-symbol-status" role="status">
           <span>{activeSymbolTool.label} · {symbolAnchor ? '点同一谱表的结束拍' : activeSymbolTool.id === 'lyrics' ? '点音符填词' : isSpanSymbol(activeSymbolTool) ? '点起始拍，再点结束拍' : '点击谱面放置'}</span>

@@ -11,3 +11,5 @@
 .lead-phrase-review .phrase-feedback { margin-top:16px; border-top:1px solid var(--line); padding-top:12px; }
 .phrase-feedback .lead-phrase-buttons { margin:8px 0; }
 .phrase-feedback input { width:5em; margin-left:5px; }
+.solo-ownership-note { padding:5px 14px; border-bottom:1px solid var(--line); font-size:12px; color:var(--muted); background:var(--soft); }
+.solo-ownership-note strong { color:var(--accent); }
