@@ -48,6 +48,7 @@ interface Props {
   tab: 'note' | 'check';
   onTabChange: (tab: 'note' | 'check') => void;
   onChangeNote: (patch: Partial<NoteEvent>) => void;
+  graceEdit?: {label:string;onClick:()=>void};
   onChangePart: (patch: Partial<ScorePart>) => void;
   onDelete: () => void;
   onDuplicate: () => void;
@@ -67,6 +68,7 @@ export default function Inspector({
   tab,
   onTabChange: setTab,
   onChangeNote,
+  graceEdit,
   onChangePart,
   onDelete,
   onDuplicate,
@@ -213,6 +215,7 @@ export default function Inspector({
                     <SpeakerHigh size={21} />
                   </button>
                 </div>
+                {graceEdit && <button className="secondary-button" type="button" onClick={graceEdit.onClick}>{graceEdit.label}</button>}
                 <div className="pitch-adjust">
                   <button
                     onClick={() => onChangeNote({ midi: (note.midi ?? 60) - 1 })}

@@ -14,6 +14,7 @@ import { layoutOf, planSystems, validateLayout } from './layout';
 import { validateLeadPhraseReview } from './leadPhraseReview';
 import { validLeadOwnership } from './leadOwnership';
 import { validBranchChoices, validBranchReport } from './confirmedBranch';
+import { validGraceSpellings } from './recognizedGrace';
 import { noteAttackAccent, noteGateRatio, notePlaybackLevel } from './dynamics';
 import { midiPerformanceNotes } from './performance';
 import { noteConnections } from './noteConnections';
@@ -522,6 +523,8 @@ export function validateProject(project: ScoreProject): string[] {
     problems.push('主唱归属核对数据无效。');
   if (project.source?.analysis?.confirmedBranchPhrases!==undefined && !validBranchChoices(project.source.analysis.confirmedBranchPhrases))
     problems.push('听者保存的局部主线选择记录无效。');
+  if (project.source?.analysis?.graceSpellings!==undefined && !validGraceSpellings(project.source.analysis.graceSpellings))
+    problems.push('倚音校订的原始两音记录无效。');
   if (project.originalAudio !== undefined) {
     const audio = project.originalAudio;
     if (
@@ -1931,8 +1934,8 @@ function readXmlGrace(node: XmlNode, mark: XmlNode, transpose: number, divisions
     }
   }
   if (!validGrace(grace)) return;
-  if (grace.stealPrevious!==undefined || grace.makeTimeBeats!==undefined)
-    warnings.add('倚音从前一音取时或要求另加时长：保留原谱记号及 MusicXML 指示，本机不把它改成占用后音的回放。');
+  if (grace.makeTimeBeats!==undefined) warnings.add('倚音指定另加时长，本机保留书写但不擅自移动全谱时钟。');
+  else if (grace.stealPrevious!==undefined) warnings.add('倚音从前一音取时：仅在本声部有唯一相接且未延长的可借音时回放，不占后音。');
   const slurs=allNamed(children,'notations').flatMap(kids).filter(n=>nodeTag(n)==='slur' && attrs(n)['@_type']==='start')
     .map(n=>String(attrs(n)['@_number']??'1'));
   return {grace,slurs};

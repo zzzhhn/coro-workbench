@@ -26,6 +26,8 @@ export interface GraceNote {
   stealPrevious?: number;
   makeTimeBeats?: number;
   slurToHost?: boolean;
+  /** A spelling edit retains the original sampled attack rather than shortening its envelope. */
+  preserveAttack?: true;
 }
 
 /** Written rhythm of a MusicXML tuplet. The note's own time remains the playback clock. */
@@ -293,6 +295,8 @@ export interface SourceInfo {
     separatorConflictReview?: SeparatorConflictReview;
     branchScoreReview?: BranchScoreReview;
     confirmedBranchPhrases?: {version:'listener-branch-phrases-1'; phrases:ConfirmedBranchPhrase[]};
+    /** Only for reversing an explicit local spelling edit. Not acoustic evidence or a new singer assignment. */
+    graceSpellings?: {version:'reviewed-grace-spelling-1'; pairs:Array<{partId:string; prefix:NoteEvent; host:NoteEvent; donor?:NoteEvent}>};
     leadEventAnchors?: { version: 'lead-event-anchors-1'; partId: 'game-vocals'; uploadSha256: string;
       notes: Array<{noteId: string; midi: number; startMs: number; endMs: number}> };
     /** Other pitched material on the separated foreground branch, not a replacement melody. */

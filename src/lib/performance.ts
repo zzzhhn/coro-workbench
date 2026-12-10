@@ -4,7 +4,7 @@ import { tiedPerformanceNotes } from './noteConnections';
 import type { NoteEvent, ScorePart } from './types';
 import { lookupSymbol, signatureAt } from './symbolTools';
 import { ornamentNeighbour } from './music';
-import { GRACE_ATTACK, graceAttack, type PerformedNote } from './graceNotes';
+import { GRACE_ATTACK, graceAttack, graceFromPrevious, type PerformedNote } from './graceNotes';
 import { symbolOctaveOffset } from './musicXmlSymbols';
 
 /** Damper pedal: a released key keeps sounding while the pedal is down, until
@@ -134,11 +134,13 @@ export function performanceNotes(part: ScorePart, tempo: number, scoreEnd?: numb
   }
   if (!notes.some(note => note.ornament || note.graceBefore?.length)) return notes;
   const originals = new Map(part.notes.map(note => [note.id, note]));
-  return notes.flatMap(note => {
+  const previous=graceFromPrevious(notes,originals,part);
+  return notes.flatMap(scheduled => {
+    const note=previous.trimmed.get(scheduled.id)??scheduled;
     const original = originals.get(note.id)!;
     const shift = note.midi !== null && original.midi !== null ? note.midi-original.midi : symbolOctaveOffset(part,original);
     const {heads,host} = graceAttack(note,original,tempo,shift);
-    return [...heads,...(host.ornament ? realizeOrnament(host,original,part,tempo,key) : [host])];
+    return [...(previous.before.get(note.id)??[]),...heads,...(host.ornament ? realizeOrnament(host,original,part,tempo,key) : [host])];
   });
 }
 

@@ -141,6 +141,7 @@ import {
 import Inspector from './components/Inspector';
 import ScoreEntryPalette, { EntryModeControls, type EntryMode, type PaperTool } from './components/ScoreEntryPalette';
 import { setNoteArticulation, setNoteOrnament } from './lib/noteMarks';
+import { applyRecognizedGrace, graceEditFor, restoreRecognizedGrace } from './lib/recognizedGrace';
 import { setWheelArpeggio, toggleNoteFermata, wheelChord } from './lib/scoreWheelEdits';
 import ScoreNoteWheel, { type NoteWheelHandle, type NoteWheelTarget } from './components/ScoreNoteWheel';
 import { usePaperPointer } from './components/usePaperPointer';
@@ -188,6 +189,7 @@ type Dialog =
   | 'source'
   | 'source-evidence'
   | 'lead-phrases'
+  | 'grace-spelling'
   | 'audio-comparison'
   | 'delete-part'
   | 'repair'
@@ -393,6 +395,12 @@ export default function App({
     !playingState.playing && !printing && !workspaceSwitching;
   const noteWheelVisible = Boolean(canOpenNoteWheel && selectedEntryNote && selection && noteWheel && !range && !span &&
     noteWheel.partId === selection.partId && noteWheel.noteId === selection.noteId);
+  const graceEdit=useMemo(()=>active==='source' && selection && !range && !span ? graceEditFor(project,selection) : undefined,
+    [active,project,selection,range,span]);
+  const [graceBorrow,setGraceBorrow]=useState<'following'|'previous'>('following');
+  const graceControl=graceEdit ? {label:graceEdit.action==='combine'?'校订为倚音':'还原为两音',onClick:()=>{
+    stopPlayback();dismissNoteWheel();setGraceBorrow(graceEdit.donor?'previous':'following');setDialog('grace-spelling');
+  }} : undefined;
   useEffect(() => {
     if (noteWheel && !noteWheelVisible) dismissNoteWheel();
   }, [noteWheel, noteWheelVisible, dismissNoteWheel]);
@@ -2841,6 +2849,7 @@ export default function App({
                 onAccidental={applySelectedAccidental}
                 onArticulation={value => updateProject(setNoteArticulation(project, selection, value))}
                 onOrnament={value => updateProject(setNoteOrnament(project, selection, value))}
+                graceEdit={graceControl}
                 onFermata={() => {
                   try { applyDuration(toggleNoteFermata(project, selection)); }
                   catch (error) { notify(cleanError(error), true); }
@@ -2912,6 +2921,23 @@ export default function App({
             onSeek={seekSource} onPlay={() => togglePlay()} onDownload={() => void downloadOriginal()}
           />
         )}
+      {dialog==='grace-spelling' && <Modal title={graceEdit?.action==='restore'?'还原为两个普通音？':'把识别出的前音校订为倚音？'} onClose={()=>setDialog(undefined)}>
+        {graceEdit && selection ? <><p><strong>{part.name} · 第 {Math.floor(graceEdit.prefix.start/beatsPerBar(project))+1} 小节</strong></p>
+          <p>{pitchName(graceEdit.prefix.midi!)} → {pitchName(graceEdit.host.midi!)}。{graceEdit.action==='restore'
+            ?'恢复保存的两枚识别音和原有起拍。':'将前音写成后一音前的斜线小符头；这两个音的音高、实际起唱时间和收音不变。'}</p>
+          {graceEdit.action==='combine' && <fieldset><legend>落音的书写拍位</legend>
+            {graceEdit.donor && <label className="check-option"><input type="radio" name="grace-clock" checked={graceBorrow==='previous'} onChange={()=>setGraceBorrow('previous')}/>保持落音原拍：倚音从前一音借时</label>}
+            <label className="check-option"><input type="radio" name="grace-clock" checked={graceBorrow==='following'} onChange={()=>setGraceBorrow('following')}/>在短音原拍写落音：倚音从落音借时</label>
+          </fieldset>}
+          <p>只改这一句的书写，不改变别的声部或已经生成的编配。这是你的校订，不是模型确认。</p>
+          <div className="modal-actions"><button className="secondary-button" onClick={()=>setDialog(undefined)}>保持原样</button>
+            <button className="primary-button" onClick={()=>{try{
+              const restore=graceEdit.action==='restore';const next=restore?restoreRecognizedGrace(project,selection):applyRecognizedGrace(project,selection,graceBorrow);
+              updateProject(next);setSelection({partId:selection.partId,noteId:restore?graceEdit.prefix.id:graceEdit.host.id});
+              setDialog(undefined);notify(restore?'已恢复原识别的两枚音。':'已校订为倚音，原有两个起音都保留。');
+            }catch(e){setDialog(undefined);notify(cleanError(e),true);}}}>{graceEdit.action==='restore'?'确认还原两音':'确认写成倚音'}</button></div></>
+          : <><p>当前选中的音已变化，未改动乐谱。</p><button onClick={()=>setDialog(undefined)}>回到乐谱</button></>}
+      </Modal>}
         {dialog === 'lead-phrases' && active === 'source' && canReviewLead && <LeadPhraseDialog source={source} initialScores={!!entryVoiceRange} initialRange={entryVoiceRange ?? (range?[range.startBar,range.endBar]:[readingBar,readingBar])}
           onReject={(first,last)=>updateProject(markRejectedLeadRange(source,first,last))}
           onChoose={(first,last,side)=>updateProject(confirmBranchPhrase(source,first,last,side))}
@@ -2957,6 +2983,7 @@ export default function App({
         <button className="panel-scrim" tabIndex={-1} aria-label="关闭侧边面板" onClick={() => setOpenPanel(undefined)} />
       )}
       {tab === 'workbench' && <Inspector
+        graceEdit={graceControl}
         onDismiss={openPanel === 'inspector' ? () => setOpenPanel(undefined) : undefined}
         project={project}
         part={part}

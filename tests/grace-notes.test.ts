@@ -166,7 +166,7 @@ describe('written grace groups', () => {
     ] as const) {
       const p = fromMusicXml(doc(`<measure>${attr}${grace('D', 'eighth', mark)}${main}</measure>`));
       expect(p.parts[0].notes[0].graceBefore![0][field]).toBe(expected);
-      expect(p.source.warnings.join('')).toContain('前一音');
+      expect(p.source.warnings.join('')).toContain(field==='makeTimeBeats'?'另加时长':'前一音');
       expect(performanceNotes(p.parts[0], p.tempo).map((n) => n.midi)).toEqual([64]);
       const reopened = fromMusicXml(toMusicXml(p));
       expect(reopened.parts[0].notes[0].graceBefore![0][field]).toBe(expected);

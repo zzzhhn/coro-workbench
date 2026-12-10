@@ -1,5 +1,5 @@
 import type { NoteEvent, ScorePart, ScoreProject } from './types';
-import { GRACE_ATTACK, type PerformedNote } from './graceNotes';
+import { GRACE_ATTACK, ORIGINAL_ATTACK, type PerformedNote } from './graceNotes';
 import { validateProject } from './music';
 import { noteAttackAccent, noteGateRatio, notePlaybackLevel } from './dynamics';
 import { performanceNotes } from './performance';
@@ -246,7 +246,8 @@ function scheduleNote(
     source.loopEnd = buffer.duration * 0.7;
   }
   const gain = context.createGain();
-  const ornamental = note.ornament || (note as PerformedNote)[GRACE_ATTACK];
+  const performed=note as PerformedNote;
+  const ornamental = note.ornament || (performed[GRACE_ATTACK] && !performed[ORIGINAL_ATTACK]);
   const attack = Math.min(sustained ? 0.045 : 0.005, ornamental ? duration * .2 : Infinity);
   const gate = note.articulation === undefined || note.articulation === 'accent' ? .94 : noteGateRatio(note);
   const hold = Math.max(attack, duration * gate);

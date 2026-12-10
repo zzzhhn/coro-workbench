@@ -1,8 +1,9 @@
-import type { GraceNote, NoteEvent } from './types';
+import type { GraceNote, NoteEvent, ScorePart } from './types';
 
 // Internal performance metadata only; never serialized or attached to a written note.
 export const GRACE_ATTACK = Symbol('grace-attack');
-export type PerformedNote = NoteEvent & { [GRACE_ATTACK]?: true };
+export const ORIGINAL_ATTACK = Symbol('original-model-attack');
+export type PerformedNote = NoteEvent & { [GRACE_ATTACK]?: true; [ORIGINAL_ATTACK]?: true };
 
 export const GRACE_VALUES = {
   whole: 4,
@@ -32,6 +33,7 @@ export function validGrace(g: GraceNote) {
     (g.dots === undefined || (Number.isInteger(g.dots) && g.dots >= 0 && g.dots <= 3)) &&
     (g.slash === undefined || typeof g.slash === 'boolean') &&
     (g.slurToHost === undefined || typeof g.slurToHost === 'boolean') &&
+    (g.preserveAttack === undefined || g.preserveAttack === true) &&
     percent(g.stealPrevious) &&
     percent(g.stealFollowing) &&
     (g.makeTimeBeats === undefined ||
@@ -39,8 +41,7 @@ export function validGrace(g: GraceNote) {
   );
 }
 
-/** The default realization borrows from the host attack, never the whole tied or pedalled tail.
- * Previous-note and inserted-time instructions are preserved as notation, not silently reinterpreted. */
+/** This branch borrows only from the host attack. Previous-time groups are handled separately. */
 export function graceAttack(host: NoteEvent, original: NoteEvent, tempo: number, octaveShift = 0) {
   const group = original.graceBefore ?? [];
   const attack = Math.min(host.duration, original.start + original.duration - host.start);
@@ -81,6 +82,7 @@ export function graceAttack(host: NoteEvent, original: NoteEvent, tempo: number,
     if (duration <= 0) continue;
     heads.push({
       [GRACE_ATTACK]: true,
+      ...(g.preserveAttack ? {[ORIGINAL_ATTACK]:true as const} : {}),
       id: `${host.id}/grace/${i}`,
       midi: gracePitch(g, original.midi) + octaveShift,
       start: cursor,
@@ -96,4 +98,36 @@ export function graceAttack(host: NoteEvent, original: NoteEvent, tempo: number,
     heads,
     host: heads.length ? { ...host, start: cursor, duration: host.start + host.duration - cursor } : host,
   };
+}
+
+/** Borrow from one unambiguous sounding attack in the same lane. Never move the host beat. */
+export function graceFromPrevious(notes:NoteEvent[], originals:Map<string,NoteEvent>, part:ScorePart) {
+  const before=new Map<string,PerformedNote[]>(), trimmed=new Map<string,NoteEvent>();
+  for (const host of notes) {
+    const original=originals.get(host.id), group=original?.graceBefore;
+    if (!original || !group?.length || host.midi===null || original.midi===null || host.velocity<=0 || host.start!==original.start ||
+        group.some(g=>g.stealPrevious===undefined || g.stealPrevious<=0 || g.stealFollowing!==undefined || g.makeTimeBeats!==undefined)) continue;
+    const fraction=group.reduce((sum,g)=>sum+g.stealPrevious!/100,0);
+    if (fraction>=1) continue;
+    const lane=(n:NoteEvent)=> (n.staff??1)===(original.staff??1) && (n.voice??'1')===(original.voice??'1');
+    const preceding=part.notes.filter(n=>lane(n) && n.start<host.start && Math.abs(n.start+n.duration-host.start)<1e-6);
+    if (preceding.length!==1) continue;
+    const prior=preceding[0], donor=notes.find(n=>n.id===prior.id);
+    if (!donor || donor.midi===null || donor.velocity<=0 || donor.start!==prior.start || Math.abs(donor.duration-prior.duration)>1e-6 ||
+        trimmed.has(donor.id) || donor.ornament || donor.articulation || donor.arpeggio || donor.tieTo || donor.graceBefore?.length ||
+        part.notes.some(n=>lane(n) && n.id!==donor.id && n.id!==host.id && n.start<host.start+1e-6 && n.start+n.duration>prior.start+1e-6) ||
+        notes.some(n=>lane(n) && n.id!==donor.id && n.id!==host.id && n.start<host.start+1e-6 && n.start+n.duration>prior.start+1e-6)) continue;
+    const start=host.start-prior.duration*fraction, shift=host.midi-original.midi;
+    if (group.some(g=>gracePitch(g,original.midi)+shift<0 || gracePitch(g,original.midi)+shift>127)) continue;
+    let cursor=start;
+    const heads=group.map((g,i):PerformedNote=>{
+      const duration=prior.duration*g.stealPrevious!/100;
+      const note:PerformedNote={id:`${host.id}/grace/${i}`,midi:gracePitch(g,original.midi)+shift,start:cursor,duration,
+        velocity:host.velocity,origin:host.origin,staff:host.staff,voice:host.voice,[GRACE_ATTACK]:true,
+        ...(g.preserveAttack?{[ORIGINAL_ATTACK]:true as const}:{})};
+      cursor+=duration;return note;
+    });
+    trimmed.set(donor.id,{...donor,duration:start-donor.start});before.set(host.id,heads);
+  }
+  return {before,trimmed};
 }
