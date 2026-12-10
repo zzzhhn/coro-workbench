@@ -17,14 +17,14 @@ type ListeningSpan = Pick<ReturnType<typeof selectLeadPhraseCards>[number], 'id'
 type Session = { id: string; mode: ListenMode; beat: number; started: boolean };
 
 /** Listening only. The source document, including its score and global transport position, is never edited. */
-export default function LeadPhraseDialog({ source, onClose, initialRange, onReject, onForgetRecalled }: {
-  source: ScoreProject; onClose: () => void; initialRange?: [number,number]; onReject?: (first:number,last:number) => void; onForgetRecalled?: () => void;
+export default function LeadPhraseDialog({ source, onClose, initialRange, initialScores=false, onReject, onForgetRecalled }: {
+  source: ScoreProject; onClose: () => void; initialRange?: [number,number]; initialScores?:boolean; onReject?: (first:number,last:number) => void; onForgetRecalled?: () => void;
 }) {
   const review = source.source.analysis?.leadPhraseReview;
   const cards = selectLeadPhraseCards(source);
   const crosscheck=separatorConflictOf(source), crossClips=separatorConflictClips(source);
   const [expandedCross,setExpandedCross]=useState(false);
-  const [showScores,setShowScores]=useState(false);
+  const [showScores,setShowScores]=useState(initialScores);
   const branchData=useMemo(()=>checkedBranchScores(source),[source]);
   const branchProjects=useMemo(()=>branchData && ({lead:branchScoreProject(source,branchData,'lead'),
     backing:branchScoreProject(source,branchData,'backing')}),[source,branchData]);

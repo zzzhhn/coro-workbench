@@ -229,8 +229,9 @@ export default function App({
   const scoreScroll = useRef<HTMLDivElement>(null);
   const dismissNoteWheel = useCallback(() => setNoteWheel(undefined), []);
   const [visiblePart, setVisiblePart] = useState('all');
+  const [entryVoiceRange,setEntryVoiceRange]=useState(audition?.request.voiceRange);
   const [dialog, setDialog] = useState<Dialog>(() =>
-    audition ? undefined : readPendingVocalRebuild(localStorage) ? 'vocal-rebuild' : resumePendingImport && localStorage.getItem(PENDING_ANALYSIS_KEY) ? 'import' : undefined,
+    audition ? (audition.request.voiceRange ? 'lead-phrases' : undefined) : readPendingVocalRebuild(localStorage) ? 'vocal-rebuild' : resumePendingImport && localStorage.getItem(PENDING_ANALYSIS_KEY) ? 'import' : undefined,
   );
   const [openPanel, setOpenPanel] = useState<'parts' | 'inspector' | undefined>();
   usePanelFocus(openPanel, setOpenPanel);
@@ -2909,9 +2910,9 @@ export default function App({
             onSeek={seekSource} onPlay={() => togglePlay()} onDownload={() => void downloadOriginal()}
           />
         )}
-        {dialog === 'lead-phrases' && active === 'source' && canReviewLead && <LeadPhraseDialog source={source} initialRange={range?[range.startBar,range.endBar]:[readingBar,readingBar]}
+        {dialog === 'lead-phrases' && active === 'source' && canReviewLead && <LeadPhraseDialog source={source} initialScores={!!entryVoiceRange} initialRange={entryVoiceRange ?? (range?[range.startBar,range.endBar]:[readingBar,readingBar])}
           onReject={(first,last)=>updateProject(markRejectedLeadRange(source,first,last))}
-          onForgetRecalled={()=>updateProject(withoutRecalledLead(source))} onClose={() => setDialog(undefined)} />}
+          onForgetRecalled={()=>updateProject(withoutRecalledLead(source))} onClose={() => {setEntryVoiceRange(undefined);setDialog(undefined);}} />}
         {dialog === 'source-evidence' && (
           <SourceEvidence
             project={project}
