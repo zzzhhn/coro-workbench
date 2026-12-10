@@ -398,6 +398,10 @@ def analyze_audio(directory: Path, request: dict, status: JobStatus) -> dict:
             # Optional addition after the lead is final; failures only warn.
             from .backing_harmony import transcribe_backing_line
             project = transcribe_backing_line(directory, project, request, status)
+        # Warning-only: reads saved evidence after the lead is final and lists
+        # phrases to check first. It cannot change notes or fail the upload.
+        from .lead_phrase_review import attach_lead_phrase_review
+        project = attach_lead_phrase_review(directory, project, status)
     if not any(part["notes"] for part in project["parts"]):
         raise ValueError("基础模型和主唱模型均未检出可用音符，请换用更清晰的片段；未生成空谱或示例音符。")
     atomic_json(directory / "project.json", project)
