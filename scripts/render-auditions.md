@@ -1,5 +1,20 @@
 # Audition renderer
 
+## Offline vocal duet
+
+`probe-vocal-duet.py` runs a pinned **third-party** MedleyVox re-training on one total-vocal stem. This is a local research tool, not an upload option or a singer classifier. Obtain `multi_singing_librispeech_138/{vocals.json,vocals.pth}` from the [fixed model snapshot](https://huggingface.co/Cyru5/MedleyVox/tree/5c9e4e0d909e5a006c992b3422901ed416f4e57f); keep the card and upstream notices. Supply an isolated research Python, not a new Torch install in Coro's main venv. Tested on CPU with Python 3.11, torch 2.5.1, asteroid 0.7.0, asteroid-filterbanks 0.4.0, pyloudnorm 0.1.1, librosa 0.10.2.post1, soxr 1.1.0 and soundfile 0.13.1. Neither command fetches models. Use new private output directories and the usual shared analysis lock.
+
+```sh
+.venv/bin/python -m server.analysis_lock -- "$DUET_PYTHON" scripts/probe-vocal-duet.py \
+  "$JOB/stem-vocals.wav" "$DUET_WEIGHTS" "$NEW_BRANCHES" --expected-sha "$VOCAL_SHA256"
+.venv/bin/python -m server.analysis_lock -- .venv/bin/python scripts/score-vocal-duet.py \
+  "$JOB" "$NEW_BRANCHES" "$NEW_SCORES"
+```
+
+The probe folds channels to mono, resamples once to 24 kHz, uses one full pass and preserves relative branch levels. It verifies both checkpoint files before deserialization (`weights_only=True`, strict EMA state), writes two float WAVs in the network's original order and records source/output hashes and native sample bounds. `--start` / `--end` are for **independent** context checks, never automatic chunk stitching. Both outputs may contain the same singer, a backing layer, artefacts, or no usable line. Do not normalize a faint layer to match its partner when judging ownership.
+
+The scoring command accepts only both complete branches of the exact original `stem-vocals.wav` for a finished formal GAME upload. It checks the formal five ONNX fingerprints, key/clock, each branch's file hash, frame count and source binding, then independently runs GAME Medium (8), FCPE and the same text-free notation code as the workbench. `result.json` is a detached score pair with measured and written timing; it is **not** a `.coro` project or a `branchScoreReview` payload. Never import it as a verified lead, overwrite listener decisions, or use its lane order as truth. Local audio and per-note results are not for publication.
+
 **音频主线归属。** `pop-audition.mjs` 默认不把强伴唱证据或听者明确否决的识别音分配给新 Solo。`--include-unverified` 只允许试听模型存疑的音；不能绕过听者否决。自动留空不证明原曲在那里没有人唱。旧工程不推断新标签；原谱、录音与已锁定的编配段落保留。工作台可在原谱「主旋律疑句 → 这一段跟错了声音？」记录原谱小节范围，再重新生成。工程有实测起音曲线时，还可用「试听起音滑音」单独比较 A/B；不是默认装饰符或已验收的新音序。
 
 ## 只验主唱：同一原曲片段与两份 Solo
