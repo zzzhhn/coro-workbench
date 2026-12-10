@@ -1,5 +1,5 @@
 // Make a fresh private listening draft, never an arrangement from an earlier answer.
-// node scripts/pop-audition.mjs SOURCE NEW_DIR [--groove] [--lead=PART_ID]
+// node scripts/pop-audition.mjs SOURCE NEW_DIR [--groove] [--lead=PART_ID] [--include-unverified]
 import { createHash } from 'node:crypto';
 import { readFile, lstat } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
@@ -8,8 +8,8 @@ import { createServer } from 'vite';
 import { publishScore } from './audition-score.mjs';
 
 const [input, out, ...flags] = process.argv.slice(2);
-if (!input || !out || flags.some(f => f !== '--groove' && !/^--lead=.+$/.test(f)))
-  throw Error('Usage: node scripts/pop-audition.mjs SOURCE NEW_DIR [--groove] [--lead=PART_ID]');
+if (!input || !out || flags.some(f => !['--groove','--include-unverified'].includes(f) && !/^--lead=.+$/.test(f)))
+  throw Error('Usage: node scripts/pop-audition.mjs SOURCE NEW_DIR [--groove] [--lead=PART_ID] [--include-unverified]');
 const root = fileURLToPath(new URL('../', import.meta.url));
 const file = resolve(input), dir = resolve(out);
 if (await lstat(dir).then(() => true, e => { if (e.code !== 'ENOENT') throw e; return false; }))
@@ -46,7 +46,8 @@ try {
       bassDevelopment:analysis.recurringBass ? 'phrase' : undefined };
   }
   // This is a full-song audition: retain intro, interludes and ending even if the advisor suggests cuts.
-  options = { ...options, trimIntroBars:undefined, grooveEndBar:undefined, sourceInterludes:'preserve', transpose:0 };
+  options = { ...options, trimIntroBars:undefined, grooveEndBar:undefined, sourceInterludes:'preserve', transpose:0,
+    ...(flags.includes('--include-unverified') ? {leadOwnershipPolicy:'include-unverified'} : {}) };
   const { project } = generateRecommendedVersion(source, options);
   const errors = validateProject(project);
   if (errors.length) throw Error(errors.join('; '));
@@ -55,7 +56,8 @@ try {
   if (voices.length !== 5 || voices.some(v => !v.attacks)) throw Error('Expected five non-empty singer parts.');
   const evidence = { inputSha256:createHash('sha256').update(bytes).digest('hex'), jobId:job?.id, sourceKind:source.source.kind,
     sourceMeasures:source.measures, leadId:lead.id, mode:groove ? 'explicit-groove' : 'recommended', options:project.arrangement.options,
-    decision:project.arrangement.decision, choir:voices, scoreOnlyBundle:true };
+    decision:project.arrangement.decision, choir:voices, scoreOnlyBundle:true,
+    ...(project.arrangement.report.leadOwnership ? {leadOwnership:project.arrangement.report.leadOwnership} : {}) };
   // publishScore audits MusicXML/ABC and writes a portable, offline score. Do not bundle master recordings.
   function scoreOnly(score) {
     const copy = structuredClone(score);

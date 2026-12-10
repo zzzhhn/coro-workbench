@@ -11,6 +11,7 @@ import type { AbcRenderResult, ChordEvent, Clef, NoteArticulation, NoteEvent, No
 import { createEngravingPlan } from './engraving';
 import { layoutOf, planSystems, validateLayout } from './layout';
 import { validateLeadPhraseReview } from './leadPhraseReview';
+import { validLeadOwnership } from './leadOwnership';
 import { noteAttackAccent, noteGateRatio, notePlaybackLevel } from './dynamics';
 import { midiPerformanceNotes } from './performance';
 import { noteConnections } from './noteConnections';
@@ -506,6 +507,9 @@ export function validateProject(project: ScoreProject): string[] {
   // A clipped arrangement or a later bar edit can make a historical phrase out of bounds.
   // Suppress that review in the UI rather than making an otherwise valid score unplayable.
   if (leadPhraseReview !== undefined) problems.push(...validateLeadPhraseReview(leadPhraseReview));
+  const leadOwnership = project.source?.analysis?.leadOwnership;
+  if (leadOwnership !== undefined && !validLeadOwnership(leadOwnership))
+    problems.push('主唱归属核对数据无效。');
   if (project.originalAudio !== undefined) {
     const audio = project.originalAudio;
     if (
@@ -534,6 +538,7 @@ export function validateProject(project: ScoreProject): string[] {
       !Number.isInteger(options.transpose) ||
       Math.abs(options.transpose) > 24 ||
       !optionalText(options.leadPartId) ||
+      (options.leadOwnershipPolicy !== undefined && options.leadOwnershipPolicy !== 'include-unverified') ||
       !optionalText(options.vpSourceId) ||
       (options.ensemble !== undefined && !validEnsemble(options.ensemble)) ||
       (options.policy !== undefined && options.policy !== 'local-1') ||
@@ -607,6 +612,8 @@ export function validateProject(project: ScoreProject): string[] {
       !report ||
       !stringList(report.warnings) ||
       !stringList(report.changes) ||
+      (report.leadOwnership !== undefined && (!validLeadOwnership(report.leadOwnership) ||
+        !['omit-unverified', 'include-unverified'].includes(report.leadOwnership.policy))) ||
       !Array.isArray(report.ranges) ||
       report.ranges.length > 32 ||
       report.ranges.some(

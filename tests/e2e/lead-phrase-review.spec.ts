@@ -18,3 +18,22 @@ test('optional phrase cards preserve backend order, isolate Solo, and never subs
   await cards.first().getByRole('button',{name:'停止 · 当前 Solo'}).click();await dialog.getByRole('button',{name:'回到乐谱'}).click();
   await expect(dialog).toHaveCount(0);await expect(page.getByRole('button',{name:'撤销',exact:true})).toBeDisabled();
 });
+
+test('a listener can withhold a source passage without deleting notes; a regenerated Solo cannot sing it', async ({page})=>{
+  const source=createBlankProject();source.source.kind='audio';source.source.analysis={transforms:[]};
+  const part=source.parts[0];part.id='game-vocals';part.role='lead';part.roleSource='model';
+  part.notes=Array.from({length:16},(_,i)=>({id:'model-'+i,midi:60+i%5,start:i*2,duration:1,origin:'transcribed',velocity:.8}));
+  source.chords=[{start:0,duration:32,symbol:'C',pitches:[48,52,55]}];
+  await page.addInitScript(source=>localStorage.setItem('coro.session.v1',JSON.stringify({source,active:'source',savedAt:source.updatedAt})),source);
+  await page.goto('/');await page.getByRole('button',{name:'主旋律疑句',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'主旋律疑句'});await dialog.getByText('这一段跟错了声音？').click();
+  await dialog.getByLabel('起始小节').fill('2');await dialog.getByLabel('结束小节').fill('3');
+  await dialog.getByRole('button',{name:'不把这些识别音当主唱'}).click();await expect(dialog).toContainText('已标记第 2–3 小节');
+  await dialog.getByRole('button',{name:'回到乐谱'}).click();
+  await page.getByRole('button',{name:'生成阿卡贝拉',exact:true}).click();const arrange=page.getByRole('dialog',{name:'阿卡贝拉编配'});
+  await expect(arrange).toContainText('听者已否决 4 个音');await arrange.getByRole('checkbox',{name:/我已核对主旋律/}).check();
+  await arrange.getByRole('button',{name:'生成阿卡贝拉谱',exact:true}).click();await expect(arrange).toHaveCount(0);
+  const {exportedProject}=await import('./workspace-helpers');const draft=await exportedProject(page);
+  const solo=draft.parts.find(p=>p.role==='lead')!;expect(solo.notes.filter(n=>n.midi!==null && n.start<12 && n.start+n.duration>4)).toEqual([]);
+  await page.getByRole('tab',{name:'原曲总谱'}).click();const original=await exportedProject(page);expect(original.parts[0].notes).toEqual(part.notes);
+});

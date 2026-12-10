@@ -604,9 +604,32 @@ def attach_lead_phrase_review(directory: Path, project: dict, status=None) -> di
             atomic_json(directory / EVIDENCE_FILE, diagnostics)
         except (OSError, ValueError):
             logging.exception('Lead phrase diagnostics were not saved; the review itself is kept')
-        return result
+        return _with_lead_ownership(directory, result)
     except Cancelled:
         raise
     except Exception:  # noqa: BLE001 - optional warning layer
         logging.exception('Lead phrase review failed; score kept without it')
         return project
+
+
+def _with_lead_ownership(directory: Path, project: dict) -> dict:
+    """Add the two singer-ownership layers after the review; neither changes a note.
+
+    ``leadOwnership`` lists the phrases located in the KARA2 backing branch,
+    which a Solo must not take as proven lead. ``leadIdentityDisputes`` is a
+    warning for shared-voice phrases where the lead branch carries a different
+    line. They fail independently: a failure keeps whatever was already built.
+    """
+    # Measure performance bends only after ownership checks. The sidecar is
+    # opt-in listening evidence; no step rewrites source events or score notes.
+    for module, hook in (('lead_ownership', 'attach_lead_ownership'),
+                         ('lead_competition', 'attach_lead_identity_disputes'),
+                         ('lead_onset_preview', 'attach_lead_onset_preview')):
+        try:
+            from importlib import import_module
+            project = getattr(import_module(f'.{module}', __package__), hook)(directory, project)
+        except Cancelled:
+            raise
+        except Exception:  # noqa: BLE001 - optional layers
+            logging.exception('%s failed; review kept without it', hook)
+    return project

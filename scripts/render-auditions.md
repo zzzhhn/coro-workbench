@@ -1,5 +1,7 @@
 # Audition renderer
 
+**音频主线归属。** `pop-audition.mjs` 默认不把强伴唱证据或听者明确否决的识别音分配给新 Solo。`--include-unverified` 只允许试听模型存疑的音；不能绕过听者否决。自动留空不证明原曲在那里没有人唱。旧工程不推断新标签；原谱、录音与已锁定的编配段落保留。工作台可在原谱「主旋律疑句 → 这一段跟错了声音？」记录原谱小节范围，再重新生成。工程有实测起音曲线时，还可用「试听起音滑音」单独比较 A/B；不是默认装饰符或已验收的新音序。
+
 ## 只验主唱：同一原曲片段与两份 Solo
 
 冻结 `FREEZE.json` 和另一目录的私有盲标映射，再运行实验；不要把映射放入展示页。`scripts/lead-input-candidate.py {replay-a,run-b,verify-b}` 接受 `--freeze FILE --expected-freeze-sha SHA --jobs DATA --song ID`：A 从已保存的原始事件重放，B 才对该作业的分离主唱重新运行 GAME + FCPE。A 的原始工程不覆盖。两臂各在新的目录放置 `arrangement.json`，只包含一个真正的主唱声部；音色、音量、原谱小节长度和节拍时钟必须一致。

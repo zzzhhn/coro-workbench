@@ -1,10 +1,11 @@
 import { writtenChoirAnswer } from './writtenChoir';
-import { arrangeForVoices, inspectArrangement } from './arrange';
+import { arrangeForVoices, inspectArrangement, recommendLeadPart } from './arrange';
 import { applyFormCuts, remapFormSections, sourceMeasureNumbers } from './arrangementForm';
 import { analyzeSong, explainDraft, listeningWindow, sounding, upperMelody } from './arrangementAdvisor';
 import { fitRanges, reviseInPlace } from './arrangementFeedback';
 import { validEnsemble } from './arrangementEngines';
 import { beatsPerBar, newId, validateProject } from './music';
+import { audioLeadOwnership, leadNotesForPolicy, noEligibleLeadMessage, omitLeadInterval } from './leadOwnership';
 import type { ArrangementOptions, MeasureLock, NoteEvent, ScoreProject } from './types';
 
 interface Interval { start: number; end: number }
@@ -126,9 +127,7 @@ export function generateArrangementVersion(source: ScoreProject, options: Arrang
   if (options.ensemble && (!validEnsemble(options.ensemble) ||
       options.divisi?.some(v => options.ensemble![v] < 2) || (options.vpSourceId && !options.ensemble.VP)))
     throw Error('请核对团员人数，分部和人声打击乐需要有对应的歌手。');
-  const material = options.upperMelody ? { ...source, parts: source.parts.map(p =>
-    p.id === options.leadPartId ? { ...p, notes: upperMelody(p) } : p) } : source;
-  let next = arrangeForVoices(material, options, toSource
+  let next = arrangeForVoices(source, options, toSource
     ? { protectedSpans: reserved, priorMap: previous?.options.sourceInterludes === 'compact' ? previous.measureMap : undefined }
     : undefined);
   if (options.trimIntroBars) {
@@ -137,6 +136,9 @@ export function generateArrangementVersion(source: ScoreProject, options: Arrang
     if (!Number.isInteger(n) || n < 1 || n >= next.measures || map[n] !== n + 1 ||
         reserved.some(r => r.start < n*bar)) throw Error('前奏包含锁定小节或原谱已变化，请保留原谱长度。');
     const meta = next.arrangement!;
+    if (meta.report.leadOwnership?.intervals.some(interval =>
+      interval.startBeat < n * bar && omitLeadInterval(interval, options.leadOwnershipPolicy)))
+      throw new Error('缩短前奏会删去主唱归属待确认的段落。请保留该段供核对。');
     const trimmed = applyFormCuts(next,[{start:0,end:n*bar}],{leadPartId:'solo'});
     next = trimmed.project;
     next.arrangement = meta;
@@ -217,18 +219,25 @@ function verifyDraft(source: ScoreProject, project: ScoreProject, current?: Scor
   const meta = project.arrangement!;
   const o = meta.options;
   const lead = source.parts.find(p => p.id === o.leadPartId)!;
+  const material = { ...lead, notes: leadNotesForPolicy(source, lead.id, o.leadOwnershipPolicy) };
   const bar = beatsPerBar(source);
   const map = sourceMeasureNumbers(project);
-  const locked = (a:number, b:number) => meta.locks?.some(l => a < l.last*bar && b > (l.first-1)*bar);
-  const line = o.vocalSplit || o.upperMelody ? upperMelody(lead) : lead.notes;
-  const expected = line.filter(sounding).map(n => {
+  const line = o.vocalSplit || o.upperMelody ? upperMelody(material) : material.notes;
+  let expected: NoteEvent[] = line.filter(sounding).map(n => {
     const i = Math.floor(n.start/bar);
     const slot = map.indexOf(i+1);
     if (slot < 0) throw Error('缩短段落会删去主唱，请保留原谱长度。');
     return { ...n, midi:n.midi + o.transpose, start:n.start + (slot-i)*bar };
-  }).filter(n => !locked(n.start,n.start+n.duration)).sort((a,b)=>a.start-b.start);
+  });
   const solo = project.parts.find(p => p.role === 'lead')!;
-  const actual = solo.notes.filter(n => sounding(n) && !locked(n.start,n.start+n.duration)).sort((a,b)=>a.start-b.start);
+  if (current?.arrangement?.locks?.length && meta.locks?.length) {
+    const rangeOf = (lock: MeasureLock) => ({ start: (lock.first - 1) * bar, end: lock.last * bar });
+    const old = current.parts.find(part => part.id === solo.id)!;
+    const accepted = lockedEvents(old.notes, current.arrangement.locks.map(rangeOf));
+    expected = restoreEvents(projectEvents(accepted, align(current, project)), expected, meta.locks.map(rangeOf));
+  }
+  expected = expected.filter(sounding).sort((a,b)=>a.start-b.start);
+  const actual = solo.notes.filter(sounding).sort((a,b)=>a.start-b.start);
   if (expected.length !== actual.length || expected.some((n,i) => n.midi !== actual[i].midi ||
       Math.abs(n.start-actual[i].start)>1e-5 || Math.abs(n.duration-actual[i].duration)>1e-5 ||
       (n.lyric ?? '') !== (actual[i].lyric ?? ''))) throw Error('主旋律与原谱未对齐，请先确认主旋律声部。');
@@ -270,9 +279,14 @@ function rehearsalCost(project: ScoreProject) {
 
 export function generateRecommendedVersion(source: ScoreProject, options: ArrangementOptions, current?: ScoreProject, other?: ScoreProject) {
   if (options.preset !== 'solo-satb' || !options.policy) return generateArrangementVersion(source,options,current,other);
-  const lead = source.parts.find(p => p.id === options.leadPartId);
+  const evidence = audioLeadOwnership(source);
+  const requestedId = options.leadPartId ?? (evidence && recommendLeadPart(source)?.id) ?? evidence?.partId;
+  const lead = source.parts.find(p => p.id === requestedId);
+  const notes = leadNotesForPolicy(source, requestedId, options.leadOwnershipPolicy);
+  if (evidence && requestedId === evidence.partId && !notes.some(sounding))
+    throw Error(noEligibleLeadMessage);
   if (!lead?.notes.some(sounding) || lead.role === 'percussion') throw Error('请先选择可用的主旋律。');
-  const analysis = analyzeSong(source,lead);
+  const analysis = analyzeSong(source, { ...lead, notes });
   const seen = new Set<string>();
   const candidates: Array<{ result: ReturnType<typeof generateArrangementVersion>; cost:number }> = [];
   let error: unknown;

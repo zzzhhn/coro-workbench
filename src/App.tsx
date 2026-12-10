@@ -154,6 +154,8 @@ import { useScoreZoom } from './components/useScoreZoom';
 import { useWorkspaceMotion } from './components/useWorkspaceMotion';
 import SourceEvidence from './components/SourceEvidence';
 import LeadPhraseDialog from './components/LeadPhraseDialog';
+import OnsetPreview from './components/OnsetPreview';
+import { markRejectedLeadRange } from './lib/leadOwnership';
 import { leadPhraseReviewOf } from './lib/leadPhraseReview';
 import ScoreTools from './components/ScoreTools';
 import RepairDialog from './components/RepairDialog';
@@ -246,6 +248,7 @@ export default function App({
   const [practicePartId, setPracticePartId] = useState('all');
   const sourceOpen = dialog === 'audio-comparison';
   const availablePhraseReview = useMemo(() => leadPhraseReviewOf(source), [source]);
+  const canReviewLead = availablePhraseReview || (source.source.kind==='audio' && source.parts.some(p=>p.id==='game-vocals'));
   const [chordNavOpen, setChordNavOpen] = useState(false);
   const [arrangeFocusLocks, setArrangeFocusLocks] = useState(false);
   const draftWorker = useRef<Worker | undefined>(undefined);
@@ -1783,7 +1786,7 @@ export default function App({
       const target = event.target as HTMLElement;
       if (
         switchingWorkspace.current ||
-        target.closest('[role=combobox], [role=slider], [role=switch], [role=radiogroup], [role=listbox], .queue-detail, .swipe-toast') ||
+        target.closest('dialog[open], [role=combobox], [role=slider], [role=switch], [role=radiogroup], [role=listbox], .queue-detail, .swipe-toast') ||
         target.isContentEditable ||
         ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) ||
         dialog ||
@@ -2295,7 +2298,8 @@ export default function App({
               </>}
             </div>
             <div className="document-tools">
-              {tab === 'workbench' && active === 'source' && availablePhraseReview &&
+              {tab === 'workbench' && active === 'source' && <OnsetPreview source={source} onBeforePlay={()=>stopPlayback()} />}
+              {tab === 'workbench' && active === 'source' && canReviewLead &&
                 <button className="text-button lead-phrase-open" type="button" onClick={() => { stopPlayback(); setDialog('lead-phrases'); }}>主旋律疑句</button>}
               {tab === 'workbench' && <div className="desk-reading-actions">
                 <div className="score-review-tools">
@@ -2890,7 +2894,8 @@ export default function App({
             onSeek={seekSource} onPlay={() => togglePlay()} onDownload={() => void downloadOriginal()}
           />
         )}
-        {dialog === 'lead-phrases' && availablePhraseReview && <LeadPhraseDialog source={source} onClose={() => setDialog(undefined)} />}
+        {dialog === 'lead-phrases' && active === 'source' && canReviewLead && <LeadPhraseDialog source={source} initialRange={range?[range.startBar,range.endBar]:[readingBar,readingBar]}
+          onReject={(first,last)=>updateProject(markRejectedLeadRange(source,first,last))} onClose={() => setDialog(undefined)} />}
         {dialog === 'source-evidence' && (
           <SourceEvidence
             project={project}

@@ -29,6 +29,8 @@ import { arrangeSourceChant } from './arrangeSourceChant';
 import { compactSourceInterludes, type InterludeContext } from './arrangeSourceInterludes';
 import { applyFormCuts, remapFormSections } from './arrangementForm';
 import { harmonyNoteDuration, minimumHarmonySeconds, planHarmonySlots } from './harmonyRhythm';
+import { upperMelody } from './arrangementAdvisor';
+import { audioLeadOwnership, leadOwnershipForPart, leadOwnershipWarning, noEligibleLeadMessage, omitLeadInterval } from './leadOwnership';
 
 const EPSILON = 0.00001;
 const VOICE_COLORS = ['#b35c42', '#6e826e', '#5e8195', '#9a804e'];
@@ -86,6 +88,7 @@ function clampRegister(midi: number, range: [number, number]): number {
 }
 
 export function recommendLeadPart(project: ScoreProject): ScorePart | undefined {
+  const ownership = audioLeadOwnership(project);
   const candidates = project.parts
     .filter(
       (part) =>
@@ -119,6 +122,8 @@ export function recommendLeadPart(project: ScoreProject): ScorePart | undefined 
         humanLead,
       };
     });
+  if (ownership && !candidates.some(candidate => candidate.humanLead))
+    return project.parts.find(part => part.id === ownership.partId && part.role !== 'percussion');
   if (!candidates.length) return undefined;
   const maxCoverage = Math.max(...candidates.map((candidate) => candidate.coverage));
   const maxSpan = Math.max(...candidates.map((candidate) => candidate.span));
@@ -489,6 +494,47 @@ export function arrangeForVoices(source: ScoreProject, options: ArrangementOptio
     throw new Error('此工作台未安装该编配方法，请选择可用的方法。');
   const errors = validateProject(source);
   if (errors.length) throw new Error(errors.join('\n'));
+  const evidence = audioLeadOwnership(source);
+  // Pin the GAME line before filtering. An empty eligible line must not change the
+  // selected singer or invite an engine to auto-select the most continuous part.
+  const leadPartId = options.leadPartId ?? (evidence && recommendLeadPart(source)?.id) ?? evidence?.partId;
+  const ownership = leadOwnershipForPart(source, leadPartId, options.leadOwnershipPolicy);
+  const part = source.parts.find(p => p.id === leadPartId);
+  if (evidence && (!part || part.role === 'percussion'))
+    throw new Error(leadPartId === evidence.partId ? noEligibleLeadMessage : '所选主旋律声部不存在。');
+  const notes = ownership?.eligibleNotes ?? part?.notes;
+  if (ownership && !notes?.some(note => note.midi !== null && note.velocity > 0))
+    throw new Error(noEligibleLeadMessage);
+  const material = part && notes && (notes !== part.notes || options.upperMelody)
+    ? { ...source, parts: source.parts.map(p => p === part
+      ? { ...p, notes: options.upperMelody ? upperMelody({ ...p, notes }) : notes }
+      : p) }
+    : source;
+  const protectedSpans = (ownership?.intervals ?? [])
+    .filter(interval => omitLeadInterval(interval, options.leadOwnershipPolicy))
+    .map(({ startBeat, endBeat }) => ({ start: startBeat, end: endBeat }));
+  const ending = options.grooveEndBar;
+  if (protectedSpans.length && options.engine === 'groove' && ending !== undefined &&
+      protectedSpans.some(span => span.end > ending * beatsPerBar(source) + EPSILON))
+    throw new Error('结束位置会截断主唱归属待确认的段落。请保留该段供核对。');
+  const context = protectedSpans.length ? {
+    ...interludeContext, protectedSpans: [...(interludeContext?.protectedSpans ?? []), ...protectedSpans],
+  } : interludeContext;
+  const draft = arrangeMaterial(material, leadPartId === options.leadPartId ? options : { ...options, leadPartId },
+    context, protectedSpans.length ? source : material);
+  if (ownership?.intervals.length) {
+    const report = draft.arrangement!.report;
+    report.leadOwnership = {
+      version: 'lead-ownership-1', partId: 'game-vocals', intervals: ownership.intervals,
+      policy: options.leadOwnershipPolicy ?? 'omit-unverified',
+    };
+    report.warnings.push(leadOwnershipWarning(report.leadOwnership));
+  }
+  return draft;
+}
+
+function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, interludeContext: InterludeContext | undefined,
+  formSource: ScoreProject): ScoreProject {
   if (options.engine === 'written-choir') {
     const copy = arrangeWrittenChoir(source, options);
     copy.arrangement!.report = { ...inspectArrangement(copy), changes: copy.arrangement!.report.changes };
@@ -512,7 +558,7 @@ export function arrangeForVoices(source: ScoreProject, options: ArrangementOptio
     }
     if (options.engine === 'groove' && options.grooveEndBar !== undefined)
       return endAfterBar(project, options.grooveEndBar, interludeContext);
-    return compactSourceInterludes(source, project, interludeContext);
+    return compactSourceInterludes(formSource, project, interludeContext);
   }
   if (
     !(options.preset in ENSEMBLES) ||
@@ -783,6 +829,9 @@ export function arrangeForVoices(source: ScoreProject, options: ArrangementOptio
 
 export function inspectArrangement(project: ScoreProject): ArrangementReport {
   const warnings = new Set<string>();
+  const meta = project.arrangement;
+  const ownership = meta?.report.leadOwnership;
+  if (ownership) warnings.add(leadOwnershipWarning(ownership, !!meta.locks?.length));
   const parts = project.parts.filter((part) => part.role !== 'percussion');
   const targetSeconds =
     project.arrangement?.options.difficulty === 'easy'
@@ -853,5 +902,5 @@ export function inspectArrangement(project: ScoreProject): ArrangementReport {
   }
   if (parts.some((part) => !part.notes.some((note) => note.midi !== null)))
     warnings.add('至少一个人声声部没有音符，请检查和弦或音域设置。');
-  return { warnings: [...warnings], changes: [], ranges, breathing };
+  return { warnings: [...warnings], changes: [], ranges, breathing, ...(ownership ? { leadOwnership: ownership } : {}) };
 }

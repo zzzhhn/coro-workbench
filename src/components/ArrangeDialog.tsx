@@ -16,6 +16,7 @@ import { vpSources } from '../lib/arrangeVocalPercussion';
 import { PlaybackEngine } from '../lib/audio';
 import { notesWithActiveDynamics } from '../lib/dynamics';
 import { beatsPerBar } from '../lib/music';
+import { leadOwnershipForPart, noEligibleLeadMessage } from '../lib/leadOwnership';
 import { vocalPhrases } from '../lib/vocalBreathing';
 import './arrangement-controls.css';
 import './arrange-method.css';
@@ -205,6 +206,8 @@ export default function ArrangeDialog({
   const lead = options.leadPartId
     ? leadChoices.find((part) => part.id === options.leadPartId)
     : recommended;
+  const ownership = useMemo(() => lead && leadOwnershipForPart(project,lead.id,options.leadOwnershipPolicy), [project,lead,options.leadOwnershipPolicy]);
+  const assignedLead = useMemo(() => lead && ownership?.omittedNoteIds.size ? { ...lead, notes:ownership.eligibleNotes } : lead, [lead,ownership]);
   const analysis = useMemo(() => lead && analyzeSong(project,lead), [project,lead]);
   const recommendation = useMemo(() => lead && recommendDraft(project,lead,profile,analysis), [project,lead,profile,analysis]);
   const confirmMaterial = !keeping && !!analysis?.uncertain && (!previous || previous.leadPartId !== lead?.id);
@@ -239,15 +242,16 @@ export default function ArrangeDialog({
         sopranoRelay:divisi?.includes('S') ? options.sopranoRelay : undefined });
     }
   };
-  const previewAvailable = lead?.notes.some((note) => note.midi !== null && note.velocity > 0) ?? false;
+  const previewAvailable = assignedLead?.notes.some((note) => note.midi !== null && note.velocity > 0) ?? false;
   const togglePreview = async (withBand = false) => {
     const mode = withBand ? 'band' : 'solo';
     if (stopPreview.current) {
       stopPreview.current();
       if (previewing === mode) return;
     }
-    if (!lead) return;
-    const top = options.upperMelody || options.vocalSplit ? { ...lead, notes:upperMelody(lead) } : lead;
+    const previewLead = withBand ? lead : assignedLead;
+    if (!previewLead) return;
+    const top = options.upperMelody || options.vocalSplit ? { ...previewLead, notes:upperMelody(previewLead) } : previewLead;
     const excerpt = leadPreviewExcerpt(project, top);
     if (!excerpt) return;
     if (withBand) {
@@ -364,7 +368,7 @@ export default function ArrangeDialog({
     setOptions(next);
   };
   const blocked = busy || (keeping ? !written || (!!options.variant && !answer) :
-    !lead || chantBlocked || (confirmMaterial && !confirmed));
+    !lead || (!!ownership?.omittedNoteIds.size && !previewAvailable) || chantBlocked || (confirmMaterial && !confirmed));
   const generate = async (variant = false) => {
     if (blocked) return;
     stopPreview.current?.();
@@ -436,7 +440,7 @@ export default function ArrangeDialog({
                 {!lead && <option value="" disabled>请选择主旋律</option>}
                 {likelyLeads.map((part) => (
                   <option key={part.id} value={part.id}>
-                    {part.name}{part.id === recommended?.id ? '（推荐）' : ''}
+                  {part.name}{part.id === recommended?.id ? project.source.kind==='audio' && part.roleSource!=='manual' ? '（候选，归属未核准）' : '（推荐）' : ''}
                   </option>
                 ))}
                 {leadChoices.length > likelyLeads.length && <optgroup label="其他声部">
@@ -454,6 +458,14 @@ export default function ArrangeDialog({
             原曲需要至少一个可选的有音高声部，才能生成合唱谱。
           </p>
         )}
+        {!!ownership?.intervals.length && <section className="choir-confirm" aria-label="主唱归属处理">
+          <strong>哪些音交给主唱唱？</strong>
+          <p>原谱保留全部识别音。{ownership.listenerRejectedCount > 0 && `听者已否决 ${ownership.listenerRejectedCount} 个音的主唱归属；这些音不进入新 Solo。`}
+            {ownership.reviewOnlyCount > 0 && `另有 ${ownership.reviewOnlyCount} 个音可能来自伴唱或效果人声，默认留作未分配；不是认定原唱休止。`}</p>
+          {ownership.reviewOnlyCount > 0 && <label><input type="checkbox" disabled={locked} checked={options.leadOwnershipPolicy==='include-unverified'}
+            onChange={e=>{stopPreview.current?.(); setOptions({...options,leadOwnershipPolicy:e.target.checked?'include-unverified':undefined});}}/>仅本次也试唱模型存疑的音（不含听者已否决的音）</label>}
+          {!previewAvailable && <p role="status">{noEligibleLeadMessage}</p>}
+        </section>}
         {previewError && <p className="workflow-status arrange-preview-error" role="alert">{previewError}</p>}
         {confirmMaterial && <div className="choir-confirm">
           <button className="secondary-button" onClick={()=>void togglePreview(true)}>{previewing==='band'?'停止试听':'试听原谱合奏'}</button>

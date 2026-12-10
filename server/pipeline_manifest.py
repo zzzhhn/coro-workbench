@@ -158,6 +158,9 @@ def build_manifest(directory: Path, request: dict, project: dict | None, runtime
             'leadNotationVersion': game.get('notationVersion'),
             'leadRawEvents': game.get('rawEvents'),
             'leadPhraseReviewVersion': (analysis.get('leadPhraseReview') or {}).get('version'),
+            'leadOwnershipVersion': (analysis.get('leadOwnership') or {}).get('version'),
+            'leadIdentityDisputesVersion': (analysis.get('leadIdentityDisputes') or {}).get('version'),
+            'leadOnsetPreviewCount': len((analysis.get('leadOnsetPreview') or {}).get('gestures') or []),
             'backingHarmony': {k: ((project or {}).get('source', {}).get('analysis', {}).get('backingHarmony') or {}).get(k)
                                for k in ('version', 'status', 'rawEvents', 'scoreNotes')},
         },

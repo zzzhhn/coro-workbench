@@ -1,0 +1,87 @@
+import { describe, expect, it } from 'vitest';
+import { createBlankProject } from '../src/lib/demo';
+import { markRejectedLeadRange } from '../src/lib/leadOwnership';
+import { onsetPreviewEnvelope, selectOnsetPreview } from '../src/lib/onsetPreview';
+import type { LeadOnsetGesture, NoteEvent } from '../src/lib/types';
+
+const note = (id: string, start: number, midi: number): NoteEvent =>
+  ({ id, start, midi, duration: 1, velocity: .8, origin: 'transcribed' });
+
+function fixture() {
+  const project = createBlankProject();
+  project.tempo = 120;
+  project.source.kind = 'audio';
+  const gesture: LeadOnsetGesture = {
+    noteId: 'onset', startBeat: 4, durationBeats: 1, direction: 'up',
+    points: [{ seconds: 0, cents: -105 }, { seconds: .055, cents: -60 }, { seconds: .12, cents: -5 }],
+  };
+  project.parts[0] = {
+    ...project.parts[0], id: 'game-vocals', role: 'lead',
+    notes: [note('before', 3, 63), note('onset', 4, 64), note('after', 5, 65)],
+  };
+  project.source.analysis = {
+    transforms: [], leadOnsetPreview: { version: 'lead-onset-preview-1', partId: 'game-vocals', gestures: [gesture] },
+  };
+  return { project, gesture };
+}
+
+describe('measured onset preview', () => {
+  it('keeps neighboring written notes and leaves the score intact', () => {
+    const { project, gesture } = fixture();
+    const saved = structuredClone(project);
+    const preview = selectOnsetPreview(project)!;
+    expect(preview.part.notes.map(n => n.id)).toEqual(['before', 'onset', 'after']);
+    expect(preview.clips).toEqual([{ from: 2, to: 7, note: project.parts[0].notes[1], gesture }]);
+    expect(project).toEqual(saved);
+  });
+
+  it('requires the current attack to match a real measurement', () => {
+    const { project, gesture } = fixture();
+    const target = project.parts[0].notes[1];
+    target.origin = 'manual';
+    expect(selectOnsetPreview(project)).toBeUndefined();
+    target.origin = 'transcribed';
+    target.start += .25;
+    expect(selectOnsetPreview(project)).toBeUndefined();
+    target.start = gesture.startBeat;
+    target.ornament = 'trill';
+    expect(selectOnsetPreview(project)).toBeUndefined();
+    delete target.ornament;
+    delete project.source.analysis!.leadOnsetPreview;
+    expect(selectOnsetPreview(project)).toBeUndefined();
+  });
+
+  it('does not reuse contested or explicitly rejected material', () => {
+    const { project } = fixture();
+    expect(selectOnsetPreview(markRejectedLeadRange(project, 2, 2))).toBeUndefined();
+    project.source.analysis!.leadIdentityDisputes = {
+      version: 'lead-identity-disputes-1', partId: 'game-vocals',
+      intervals: [{ startBeat: 3.9, endBeat: 4.1, startSeconds: 1.95, endSeconds: 2.05, reason: 'competing-line',
+        noteIds: ['before'], leadBranchPitches: [66], evidence: [] }],
+      coverage: { totalNotes: 3, sharedNotes: 1, testedNotes: 1, conflictNotes: 1, disputedNotes: 1 },
+    };
+    expect(selectOnsetPreview(project)).toBeUndefined();
+    delete project.source.analysis!.leadIdentityDisputes;
+    project.source.analysis!.uncertaintyIntervals = [
+      { partId: 'vocals', startSeconds: 2.1, endSeconds: 2.2, reason: 'check owner' },
+    ];
+    expect(selectOnsetPreview(project)).toBeUndefined();
+  });
+
+  it('rejects malformed or out-of-note envelope times rather than substituting a curve', () => {
+    const { project, gesture } = fixture();
+    gesture.points[2].seconds = .6;
+    expect(selectOnsetPreview(project)).toBeUndefined();
+    gesture.points[2].seconds = .04;
+    expect(selectOnsetPreview(project)).toBeUndefined();
+  });
+
+  it('maps the measured envelope to the performed duration and releases to written pitch', () => {
+    const { gesture } = fixture();
+    const points = onsetPreviewEnvelope(gesture, .5, .75);
+    expect(points[1].seconds).toBeCloseTo(.0825);
+    expect(points.map(p => p.cents)).toEqual([-105, -60, -5, 0]);
+    expect(points.at(-1)?.seconds).toBeCloseTo(.195);
+    expect(gesture.points).toHaveLength(3);
+  });
+});

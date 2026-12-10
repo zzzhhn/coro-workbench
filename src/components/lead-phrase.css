@@ -8,3 +8,6 @@
 .lead-phrase-review summary { cursor:pointer; color:var(--accent); }
 .lead-phrase-review ul { padding-inline-start:20px; }
 .document-tools .lead-phrase-open { color:var(--accent); white-space:nowrap; font-size:12px; }
+.lead-phrase-review .phrase-feedback { margin-top:16px; border-top:1px solid var(--line); padding-top:12px; }
+.phrase-feedback .lead-phrase-buttons { margin:8px 0; }
+.phrase-feedback input { width:5em; margin-left:5px; }

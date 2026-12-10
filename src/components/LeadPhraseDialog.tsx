@@ -4,6 +4,8 @@ import { PlaybackEngine } from '../lib/audio';
 import { isolatedLeadAudioUrl, leadPhraseReasonLabels, originalPhraseAudioUrl, recordingBeatRange, selectLeadPhraseCards } from '../lib/leadPhraseReview';
 import { resolveLocalAsset } from '../lib/projectBundle';
 import type { ScoreProject } from '../lib/types';
+import { leadOwnershipForPart } from '../lib/leadOwnership';
+import { beatsPerBar } from '../lib/music';
 import './lead-phrase.css';
 
 const labels = { original: '原唱', lead: '分离主唱', score: '当前 Solo' };
@@ -11,10 +13,20 @@ type Mode = keyof typeof labels;
 type Session = { id: string; mode: Mode; beat: number; started: boolean };
 
 /** Listening only. The source document, including its score and global transport position, is never edited. */
-export default function LeadPhraseDialog({ source, onClose }: { source: ScoreProject; onClose: () => void }) {
-  const review = source.source.analysis!.leadPhraseReview!;
+export default function LeadPhraseDialog({ source, onClose, initialRange, onReject }: {
+  source: ScoreProject; onClose: () => void; initialRange?: [number,number]; onReject?: (first:number,last:number) => void;
+}) {
+  const review = source.source.analysis?.leadPhraseReview;
   const cards = selectLeadPhraseCards(source);
-  const part = source.parts.find(p => p.id === review.partId);
+  const part = source.parts.find(p => p.id === (review?.partId ?? 'game-vocals'));
+  const ownership = leadOwnershipForPart(source,part?.id);
+  const bar = beatsPerBar(source);
+  const disputes = source.source.analysis?.leadIdentityDisputes;
+  const competing = disputes?.version==='lead-identity-disputes-1' && disputes.partId===part?.id && Array.isArray(disputes.intervals)
+    ? disputes.intervals.filter(x=>x?.reason==='competing-line' && Number.isFinite(x.startBeat) && Number.isFinite(x.endBeat) &&
+        x.startBeat>=0 && x.endBeat>x.startBeat && x.endBeat<=source.measures*bar+.001) : [];
+  const [bars,setBars] = useState<[string,string]>(()=>[String(initialRange?.[0]??1),String(initialRange?.[1]??1)]);
+  const [feedback,setFeedback] = useState('');
   const urls = { original: originalPhraseAudioUrl(source), lead: isolatedLeadAudioUrl(source) };
   const engine = useRef<PlaybackEngine | undefined>(undefined);
   const session = useRef<Session | undefined>(undefined);
@@ -55,7 +67,7 @@ export default function LeadPhraseDialog({ source, onClose }: { source: ScorePro
         if (value.startsWith('local:') && url.startsWith('blob:')) owned.current.add(url);
       }
       if (mode==='score' && !part) throw Error('工程缺少主旋律声部。');
-      const score = mode==='score' && part ? { ...source, parts:[{ ...part, muted:false,solo:false,program:52,instrument:'choir_aahs',volume:.92,pan:0 }] } : source;
+      const score = mode==='score' && part ? { ...source, parts:[{ ...part, notes:ownership?.eligibleNotes ?? part.notes, muted:false,solo:false,program:52,instrument:'choir_aahs',volume:.92,pan:0 }] } : source;
       await player.play(score,{mode:mode==='score'?'score':'source',sourceUrl:url,startBeat:beat,stopAt:end,
         loop:false,loopStart:start,loopEnd:end,countIn:false,metronome:false});
     } catch {
@@ -64,7 +76,11 @@ export default function LeadPhraseDialog({ source, onClose }: { source: ScorePro
     }
   }
   return <Modal title="主旋律疑句" onClose={onClose} wide><section className="lead-phrase-review">
-    <p>只核对原曲主线，不改谱、不拦截编配。{review.coverage.totalNotes} 个音中，{review.coverage.inspectedNotes} 个有足够的音高轮廓可供比对；没有提示不等于已核准。</p>
+    <p>来源于总人声的转写未必都是主唱。{review && `${review.coverage.totalNotes} 个音中，${review.coverage.inspectedNotes} 个有足够的音高轮廓可供比对；`}没有提示不等于已核准。</p>
+    {!!ownership?.omittedNoteIds.size && <p>当前自动 Solo 有 {ownership.omittedNoteIds.size} 个识别音未分配。原曲总谱上的音符保持原样，空位不是原唱休止的证据。</p>}
+    {disputes?.version==='lead-identity-disputes-1' && <details><summary>竞争声线检查 · {competing.length} 处成句提示</summary>
+      {Number.isSafeInteger(disputes.coverage?.testedNotes) && Number.isSafeInteger(disputes.coverage?.conflictNotes) && <p>检查了 {disputes.coverage.testedNotes} 个与伴唱重合的候选音，其中 {disputes.coverage.conflictNotes} 个有其他音高线索。没有成句提示不代表已经确认主唱。</p>}
+      {!!competing.length && <ul>{competing.map((x,i)=><li key={i}>第 {Math.floor(x.startBeat/bar)+1}–{Math.ceil(x.endBeat/bar)} 小节：两个声部都可能在唱，不自动改选。</li>)}</ul>}</details>}
     {!cards.length && <p role="status">当前没有可提示的疑句。</p>}
     {cards.map((p,i)=><article key={p.id} aria-label={`疑句 ${i+1}`}><small>优先核对 {i+1} · {p.reasonCodes.map(k=>leadPhraseReasonLabels[k]).join(' / ')}</small>
       <h3>第 {p.startBar}{p.endBar!==p.startBar?`–${p.endBar}`:''} 小节</h3>
@@ -74,6 +90,11 @@ export default function LeadPhraseDialog({ source, onClose }: { source: ScorePro
     </article>)}
     {(!urls.original || !urls.lead) && <p>{!urls.original?'此工程没有原唱素材。':''}{!urls.lead?'没有可用的分离主唱。':''}不能用合成音替代录音。</p>}
     {error && <p role="alert">{error}</p>}{Object.values(failed).some(Boolean) && <button type="button" className="text-button" onClick={()=>{setFailed({});setError('');}}>重新检查音源</button>}
+    {onReject && part && <details className="phrase-feedback"><summary>这一段跟错了声音？</summary>
+      <p>标记原谱小节后，新编配不会把其中的识别音交给 Solo；原谱和已有编配不变。可撤销。</p>
+      <div className="lead-phrase-buttons">{['起始小节','结束小节'].map((label,i)=><label key={label}>{label}<input type="number" min={1} max={source.measures} value={bars[i]} onChange={e=>{setBars(i?[bars[0],e.target.value]:[e.target.value,bars[1]]);setFeedback('');}}/></label>)}</div>
+      <button type="button" className="secondary-button" onClick={()=>{try{stop();onReject(Number(bars[0]),Number(bars[1]));setFeedback(`已标记第 ${bars[0]}–${bars[1]} 小节，下次编配生效。`);}catch(e){setFeedback(e instanceof Error?e.message:'未能标记。');}}}>不把这些识别音当主唱</button>
+      <p role="status">{feedback}</p></details>}
     <div className="modal-actions"><button className="secondary-button" onClick={onClose}>回到乐谱</button></div>
   </section></Modal>;
 }

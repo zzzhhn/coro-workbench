@@ -186,6 +186,37 @@ export interface OmrReview {
   }>;
 }
 
+export type LeadOwnershipInterval = {
+  startBeat: number;
+  endBeat: number;
+  noteIds: string[];
+} & (
+  | { reason: 'backing-dominant' | 'competing-voices' }
+  | { reason: 'listener-rejected'; firstBar: number; lastBar: number }
+);
+
+/** Model evidence and explicit listener decisions, keyed to the original GAME notes. */
+export interface LeadOwnership {
+  version: 'lead-ownership-1';
+  partId: 'game-vocals';
+  intervals: LeadOwnershipInterval[];
+}
+
+export interface LeadOnsetGesture {
+  noteId: string;
+  startBeat: number;
+  durationBeats: number;
+  direction: 'up' | 'down';
+  /** Measured seconds from note onset and cents relative to the written pitch. */
+  points: Array<{ seconds: number; cents: number }>;
+}
+
+export interface LeadOnsetPreviewData {
+  version: 'lead-onset-preview-1';
+  partId: 'game-vocals';
+  gestures: LeadOnsetGesture[];
+}
+
 export interface SourceInfo {
   /** Library tag. Older audio and OMR drafts start pending until the musician clears it. */
   reviewPending?: boolean;
@@ -221,6 +252,12 @@ export interface SourceInfo {
       alternatives?: string[];
     }>;
     leadPhraseReview?: LeadPhraseReview;
+    leadOnsetPreview?: LeadOnsetPreviewData;
+    leadOwnership?: LeadOwnership;
+    /** Other pitched material on the separated foreground branch, not a replacement melody. */
+    leadIdentityDisputes?: {version:'lead-identity-disputes-1';partId:'game-vocals';
+      intervals:Array<{startBeat:number;endBeat:number;startSeconds:number;endSeconds:number;reason:'competing-line';noteIds:string[];leadBranchPitches:number[];evidence:string[]}>;
+      coverage:{totalNotes:number;sharedNotes:number;testedNotes:number;conflictNotes:number;disputedNotes:number}};
     game?: Record<string, unknown>;
   };
   pages?: string[];
@@ -325,6 +362,8 @@ export interface ArrangementOptions {
   percussion: boolean;
   transpose: number;
   leadPartId?: string;
+  /** Permission to sing model-flagged notes. Listener-rejected notes still stay unassigned. */
+  leadOwnershipPolicy?: 'include-unverified';
   /** Solo + SATB only. Unset keeps the default arrangeV2 path. */
   engine?: ArrangementEngine;
   /** source-chant: source parts whose notes supply harmony evidence. */
@@ -342,6 +381,8 @@ export interface ArrangementReport {
   warnings: string[];
   changes: string[];
   ranges: Array<{ partId: string; low: number; high: number; violations: number }>;
+  /** Source beats and note IDs considered during generation, before restoring accepted bars. */
+  leadOwnership?: LeadOwnership & { policy: 'omit-unverified' | 'include-unverified' };
   breathing?: Array<{
     partId: string;
     longestPhraseSeconds: number;
