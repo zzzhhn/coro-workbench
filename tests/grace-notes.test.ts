@@ -7,6 +7,7 @@ import { performanceNotes } from '../src/lib/performance';
 import { modifyNote, transposeProject } from '../src/lib/editor';
 import { arrangeForVoices } from '../src/lib/arrange';
 import { prepareEngravingTune } from '../src/lib/engraving';
+import { sampleRequests } from '../src/lib/audio';
 
 const doc = (measures: string) =>
   `<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Voice</part-name></score-part></part-list><part id="P1">${measures}</part></score-partwise>`;
@@ -23,6 +24,20 @@ const xml = doc(
 const core = (n: { start: number; duration: number; midi: number | null }) => [n.start, n.duration, n.midi];
 
 describe('written grace groups', () => {
+  it('loads real samples for grace-only pitches at the time of the attack, not just for notes elsewhere in the score', () => {
+    const p = fromMusicXml(xml);
+    expect(
+      sampleRequests(p, { from: 0, to: 0.2 })
+        .map(([, midi]) => midi)
+        .sort(),
+    ).toEqual([61, 67]);
+    expect(
+      sampleRequests(p, { from: 0.26, to: 0.3 })
+        .map(([, midi]) => midi)
+        .sort(),
+    ).toEqual([64, 67]);
+    expect(sampleRequests(p).map(([, midi]) => midi)).toEqual(expect.arrayContaining([61, 64, 65, 62, 67]));
+  });
   it('preserves marked pitches, slash, note value and timing on the correct host through project, MusicXML and notation', () => {
     const p = fromMusicXml(xml);
     const melody = p.parts[0].notes.filter((n) => n.voice === '1');

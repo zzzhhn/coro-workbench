@@ -1,4 +1,5 @@
 import type { NoteEvent, ScorePart, ScoreProject } from './types';
+import { GRACE_ATTACK, type PerformedNote } from './graceNotes';
 import { validateProject } from './music';
 import { noteAttackAccent, noteGateRatio, notePlaybackLevel } from './dynamics';
 import { performanceNotes } from './performance';
@@ -140,7 +141,7 @@ export function sampleRequests(
   for (const part of project.parts) {
     if (part.role === 'percussion') continue;
     const bank = bankFor(part);
-    const notes = part.notes.some(note => note.ornament)
+    const notes = part.notes.some(note => note.ornament || note.graceBefore?.length)
       ? performanceNotes(part, project.tempo, project.measures * quarterBeats(project), project.key)
       : part.notes;
     for (const note of notes) {
@@ -245,10 +246,11 @@ function scheduleNote(
     source.loopEnd = buffer.duration * 0.7;
   }
   const gain = context.createGain();
-  const attack = Math.min(sustained ? 0.045 : 0.005, note.ornament ? duration * .2 : Infinity);
+  const ornamental = note.ornament || (note as PerformedNote)[GRACE_ATTACK];
+  const attack = Math.min(sustained ? 0.045 : 0.005, ornamental ? duration * .2 : Infinity);
   const gate = note.articulation === undefined || note.articulation === 'accent' ? .94 : noteGateRatio(note);
   const hold = Math.max(attack, duration * gate);
-  const release = note.ornament ? Math.min(.025, duration * .35) : bank === 'acoustic_grand_piano' ? 0.2 : 0.09;
+  const release = ornamental ? Math.min(.025, duration * .35) : bank === 'acoustic_grand_piano' ? 0.2 : 0.09;
   gain.gain.setValueAtTime(0, time);
   gain.gain.linearRampToValueAtTime(
     attackVolume,
