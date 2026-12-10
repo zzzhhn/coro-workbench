@@ -153,6 +153,8 @@ import { usePanelFocus } from './components/usePanelFocus';
 import { useScoreZoom } from './components/useScoreZoom';
 import { useWorkspaceMotion } from './components/useWorkspaceMotion';
 import SourceEvidence from './components/SourceEvidence';
+import LeadPhraseDialog from './components/LeadPhraseDialog';
+import { leadPhraseReviewOf } from './lib/leadPhraseReview';
 import ScoreTools from './components/ScoreTools';
 import RepairDialog from './components/RepairDialog';
 import LibraryDialog from './components/LibraryDialog';
@@ -181,6 +183,7 @@ type Dialog =
   | 'library'
   | 'source'
   | 'source-evidence'
+  | 'lead-phrases'
   | 'audio-comparison'
   | 'delete-part'
   | 'repair'
@@ -242,6 +245,7 @@ export default function App({
   const playbackMixer = useRef(playbackProject.parts);
   const [practicePartId, setPracticePartId] = useState('all');
   const sourceOpen = dialog === 'audio-comparison';
+  const availablePhraseReview = useMemo(() => leadPhraseReviewOf(source), [source]);
   const [chordNavOpen, setChordNavOpen] = useState(false);
   const [arrangeFocusLocks, setArrangeFocusLocks] = useState(false);
   const draftWorker = useRef<Worker | undefined>(undefined);
@@ -2291,6 +2295,8 @@ export default function App({
               </>}
             </div>
             <div className="document-tools">
+              {tab === 'workbench' && active === 'source' && availablePhraseReview &&
+                <button className="text-button lead-phrase-open" type="button" onClick={() => { stopPlayback(); setDialog('lead-phrases'); }}>主旋律疑句</button>}
               {tab === 'workbench' && <div className="desk-reading-actions">
                 <div className="score-review-tools">
                   {queue.length > 0 && <button
@@ -2884,6 +2890,7 @@ export default function App({
             onSeek={seekSource} onPlay={() => togglePlay()} onDownload={() => void downloadOriginal()}
           />
         )}
+        {dialog === 'lead-phrases' && availablePhraseReview && <LeadPhraseDialog source={source} onClose={() => setDialog(undefined)} />}
         {dialog === 'source-evidence' && (
           <SourceEvidence
             project={project}

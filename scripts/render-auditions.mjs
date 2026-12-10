@@ -19,8 +19,10 @@ if (rendererURL.protocol !== 'http:' || !['127.0.0.1', 'localhost', '::1', '[::1
 const origin = rendererURL.origin;
 const sampleRate = 44100;
 const sourceKit = process.argv.includes('--source-kit');
+const soloOnly = process.argv.includes('--solo-only');
+if (soloOnly && sourceKit) throw Error('Choose either --solo-only or --source-kit');
 const scoreFile = sourceKit ? 'score.json' : 'arrangement.json';
-const auditionNames = project => sourceKit ? ['mix','drums'] : ['mix', 'solo', 's', 'a', 't', 'b',
+const auditionNames = project => soloOnly ? ['solo'] : sourceKit ? ['mix','drums'] : ['mix', 'solo', 's', 'a', 't', 'b',
   ...['s2','a2','t2','bar','b2','vp'].filter(label => partFor(project, label))];
 const target = { integratedLUFS: -23, limiterTruePeakDBTP: -2, acceptedTruePeakDBTP: -1.5, loudnessToleranceLU: .25 };
 const samplerSourceSHA256 = createHash('sha256').update(await readFile(join(root, 'src/lib/audio.ts'))).digest('hex');
@@ -37,6 +39,8 @@ if (!directories.length) throw new Error('Usage: node scripts/render-auditions.m
 
 function checkParts(project) {
   if (!Array.isArray(project.parts) || !project.parts.length) throw new Error('The audition requires choir parts');
+  if (soloOnly && (project.parts.length !== 1 || project.parts[0].role !== 'lead'))
+    throw new Error('A solo-only audition must contain exactly one lead; no backing or mix.');
   if (sourceKit) {
     if (!project.parts.some(p => p.role === 'percussion')) throw new Error('The source score has no drum part');
     return;
