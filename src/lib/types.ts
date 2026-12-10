@@ -218,6 +218,11 @@ export interface LeadOwnership {
   intervals: LeadOwnershipInterval[];
 }
 
+export type SeparatorConflictReview =
+  | {version:'separator-conflict-1'; status:'unavailable'|'failed'}
+  | {version:'separator-conflict-1'; status:'checked'; durationSeconds:number; windows:number;
+     covered:[number,number][]; intervals:[number,number][]};
+
 export interface LeadOnsetGesture {
   noteId: string;
   startBeat: number;
@@ -270,6 +275,7 @@ export interface SourceInfo {
     leadPhraseReview?: LeadPhraseReview;
     leadOnsetPreview?: LeadOnsetPreviewData;
     leadOwnership?: LeadOwnership;
+    separatorConflictReview?: SeparatorConflictReview;
     leadEventAnchors?: { version: 'lead-event-anchors-1'; partId: 'game-vocals'; uploadSha256: string;
       notes: Array<{noteId: string; midi: number; startMs: number; endMs: number}> };
     /** Other pitched material on the separated foreground branch, not a replacement melody. */

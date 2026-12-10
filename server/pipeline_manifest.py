@@ -54,6 +54,7 @@ STAGES = {
     'game-align': ('GAME 词边界对齐（证据）', 'recognition'),
     'backing-game': ('GAME Medium 伴唱主导线', 'recognition'),
     'lead-phrase-review': ('主旋律疑句复核（不改音）', 'presentation'),
+    'separator-crosscheck': ('两种分离器的声部归属分歧（本机研究）','presentation'),
     'score': ('记谱推断与总谱', 'notation'),
     'complete': ('完成', 'runtime'),
 }
@@ -160,6 +161,7 @@ def build_manifest(directory: Path, request: dict, project: dict | None, runtime
             'leadPhraseReviewVersion': (analysis.get('leadPhraseReview') or {}).get('version'),
             'leadOwnershipVersion': (analysis.get('leadOwnership') or {}).get('version'),
             'leadIdentityDisputesVersion': (analysis.get('leadIdentityDisputes') or {}).get('version'),
+            'separatorCrosscheckStatus': (analysis.get('separatorConflictReview') or {}).get('status'),
             'leadOnsetPreviewCount': len((analysis.get('leadOnsetPreview') or {}).get('gestures') or []),
             'backingHarmony': {k: ((project or {}).get('source', {}).get('analysis', {}).get('backingHarmony') or {}).get(k)
                                for k in ('version', 'status', 'rawEvents', 'scoreNotes')},

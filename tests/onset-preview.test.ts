@@ -26,6 +26,13 @@ function fixture() {
 }
 
 describe('measured onset preview', () => {
+  it('does not attribute an ornament to a singer in a cross-separator conflict',()=>{
+    const {project}=fixture();project.originalAudio={url:'/api/audio/'+ 'b'.repeat(32)+'/original.wav',name:'audio',tempo:120,offsetSeconds:0,duration:16};
+    project.source.analysis!.separatorConflictReview={version:'separator-conflict-1',status:'checked',durationSeconds:16,windows:3,
+      covered:[[1,12]],intervals:[[2.1,2.3]]};
+    expect(selectOnsetPreview(project)).toBeUndefined();
+    project.source.analysis!.separatorConflictReview.intervals=[];expect(selectOnsetPreview(project)?.clips).toHaveLength(1);
+  });
   it('keeps neighboring written notes and leaves the score intact', () => {
     const { project, gesture } = fixture();
     const saved = structuredClone(project);

@@ -136,6 +136,38 @@ export function selectedListeningRange(source: ScoreProject, first: number, last
     endBeat: Math.min(last * bar, (endSeconds - offset) * tempo / 60) };
 }
 
+/** Stored on the recording clock: imported projects may have been edited or assigned a different score tempo. */
+export function separatorConflictOf(source: ScoreProject) {
+  const data=source.source.analysis?.separatorConflictReview;
+  if (source.source.kind!=='audio' || data?.version!=='separator-conflict-1') return;
+  if (data.status==='failed' || data.status==='unavailable') return data;
+  if (data.status!=='checked' || !Number.isFinite(data.durationSeconds) || data.durationSeconds<=0 || data.durationSeconds>86400 ||
+      !Number.isSafeInteger(data.windows) || data.windows<0 || data.windows>10_000) return;
+  const valid=(spans:unknown):spans is [number,number][]=>Array.isArray(spans) && spans.length<=10_000 && spans.every((x,i)=>
+    Array.isArray(x) && x.length===2 && x.every(Number.isFinite) && x[0]>=0 && x[1]>x[0] && x[1]<=data.durationSeconds+1e-5 &&
+    (i===0 || x[0]>=spans[i-1][1]));
+  if (!valid(data.covered) || !valid(data.intervals)) return;
+  let k=0;
+  for (const [a,b] of data.intervals) {
+    while (k<data.covered.length && data.covered[k][1]<=a) k++;
+    if (!data.covered[k] || a<data.covered[k][0] || b>data.covered[k][1]) return;
+  }
+  return data;
+}
+
+export function separatorConflictClips(source: ScoreProject) {
+  const data=separatorConflictOf(source), audio=source.originalAudio;
+  if (data?.status!=='checked' || !audio) return [];
+  const tempo=audio.tempo??source.tempo, bar=beatsPerBar(source),limit=source.measures*bar;
+  if (!Number.isFinite(tempo) || tempo<=0 || !Number.isFinite(audio.offsetSeconds)) return [];
+  return data.intervals.flatMap(([startSeconds,endSeconds],i)=>{
+    const startBeat=Math.max(0,(startSeconds-audio.offsetSeconds)*tempo/60), endBeat=Math.min(limit,(endSeconds-audio.offsetSeconds)*tempo/60);
+    if (endBeat<=startBeat) return [];
+    return [{id:`separator-cross-${i}`,startBeat,endBeat,startSeconds,endSeconds,
+      startBar:1+Math.floor(startBeat/bar),endBar:Math.max(1,Math.ceil((endBeat-1e-6)/bar))}];
+  });
+}
+
 export function originalPhraseAudioUrl(source: ScoreProject): string | undefined {
   const url = source.originalAudio?.url;
   if (!url || typeof url !== 'string') return undefined;

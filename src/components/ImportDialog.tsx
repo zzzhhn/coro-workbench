@@ -51,6 +51,7 @@ const stageLabels: Record<string, string> = {
   separating: '分离音轨',
   transcribing: '逐轨转谱',
   'voice-verification': '核对主唱音高',
+  'separator-crosscheck': '交叉核对声部分配',
   harmony: '从伴奏辨识和弦',
   'vocal-notes': '重建主唱词音节奏',
   multi: '联合识别伴奏声部',
@@ -69,6 +70,7 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
   const [quality, setQuality] = useState<'auto' | 'raw'>('auto');
   const [chosenDecoder, setChosenDecoder] = useState<VocalDecoder>();
   const [verification, setVerification] = useState<'full' | 'sampled'>('full');
+  const [vocalCrosscheck,setVocalCrosscheck] = useState(false);
   const [tempo, setTempo] = useState('');
   const [lyricsLrc, setLyricsLrc] = useState('');
   const [maxSeconds, setMaxSeconds] = useState(600);
@@ -346,6 +348,7 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
             decoder: requestDecoder,
             lyricsLrc: requestDecoder === 'game' ? lyricsLrc : undefined,
             verification: separateAuto ? verification : 'full',
+            vocalCrosscheck: mode==='multi' && requestDecoder==='game' && ready('separatorCrosscheck') && vocalCrosscheck,
           });
       activeJob.current = created.id;
       try {
@@ -623,6 +626,10 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
               </label>
             </>
           )}
+          {mode==='multi' && requestDecoder==='game' && ready('separatorCrosscheck') && <label className="check-option">
+            <input type="checkbox" checked={vocalCrosscheck} disabled={busy} onChange={e=>setVocalCrosscheck(e.target.checked)}/>
+            <span>本机非商业研究：交叉核对主唱/伴唱分轨<br/><small>额外跑一套已安装的模型，耗时可能增加数分钟；只提示两者分歧，不换音符。</small></span>
+          </label>}
           {requestDecoder === 'game' && (
             <details className="field-label">
               <summary>歌词辅助（可选）</summary>

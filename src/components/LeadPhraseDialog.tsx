@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Modal from './Modal';
 import { PlaybackEngine } from '../lib/audio';
-import { isolatedLeadAudioUrl, isolatedBackingAudioUrl, leadPhraseReasonLabels, originalPhraseAudioUrl, recordingBeatRange, selectedListeningRange, selectLeadPhraseCards } from '../lib/leadPhraseReview';
+import { isolatedLeadAudioUrl, isolatedBackingAudioUrl, leadPhraseReasonLabels, originalPhraseAudioUrl, recordingBeatRange, selectedListeningRange, selectLeadPhraseCards, separatorConflictClips, separatorConflictOf } from '../lib/leadPhraseReview';
 import { resolveLocalAsset } from '../lib/projectBundle';
 import type { ScoreProject } from '../lib/types';
 import { leadOwnershipForPart } from '../lib/leadOwnership';
@@ -19,6 +19,8 @@ export default function LeadPhraseDialog({ source, onClose, initialRange, onReje
 }) {
   const review = source.source.analysis?.leadPhraseReview;
   const cards = selectLeadPhraseCards(source);
+  const crosscheck=separatorConflictOf(source), crossClips=separatorConflictClips(source);
+  const [expandedCross,setExpandedCross]=useState(false);
   const part = source.parts.find(p => p.id === (review?.partId ?? 'game-vocals'));
   const ownership = leadOwnershipForPart(source,part?.id);
   const recalled = new Set(ownership?.intervals.flatMap(i => i.reason === 'listener-rejected' && i.via === 'identical-upload' ? i.noteIds : [])).size;
@@ -95,7 +97,17 @@ export default function LeadPhraseDialog({ source, onClose, initialRange, onReje
     {disputes?.version==='lead-identity-disputes-1' && <details><summary>竞争声线检查 · {competing.length} 处成句提示</summary>
       {Number.isSafeInteger(disputes.coverage?.testedNotes) && Number.isSafeInteger(disputes.coverage?.conflictNotes) && <p>检查了 {disputes.coverage.testedNotes} 个与伴唱重合的候选音，其中 {disputes.coverage.conflictNotes} 个有其他音高线索。没有成句提示不代表已经确认主唱。</p>}
       {!!competing.length && <ul>{competing.map((x,i)=><li key={i}>第 {Math.floor(x.startBeat/bar)+1}–{Math.ceil(x.endBeat/bar)} 小节：两个声部都可能在唱，不自动改选。</li>)}</ul>}</details>}
-    {!cards.length && <p role="status">当前没有可提示的疑句。</p>}
+    {crosscheck?.status==='checked' && <section aria-label="两种分离器交叉核对">
+      <h3>两种分离器交叉核对</h3>
+      <p>在 {crosscheck.durationSeconds.toFixed(1)} 秒素材中，有 {crosscheck.covered.reduce((s,[a,b])=>s+b-a,0).toFixed(1)} 秒得到两个不同窗口的复测。{crossClips.length?`发现 ${crossClips.length} 处把同一声音分到相反声部。`:'覆盖范围内未发现可重复的交换。'}这不证明哪一轨是主唱。</p>
+      {crossClips.slice(0,expandedCross?crossClips.length:3).map(c=><div className="crosscheck-phrase" key={c.id}>
+        <strong>第 {c.startBar}{c.startBar!==c.endBar?`–${c.endBar}`:''} 小节</strong> · {c.startSeconds.toFixed(2)}–{c.endSeconds.toFixed(2)} 秒
+        {listeningButtons(c)}
+      </div>)}
+      {crossClips.length>3 && <button type="button" className="text-button" onClick={()=>setExpandedCross(v=>!v)}>{expandedCross?'收起':'显示其余交叉分歧'}</button>}
+    </section>}
+    {(crosscheck?.status==='failed' || crosscheck?.status==='unavailable') && <p>所选交叉核对未完成；没有用单个分离器的结果冒充双重检查。</p>}
+    {!cards.length && !crossClips.length && <p role="status">当前没有可提示的疑句。</p>}
     {cards.map((p,i)=><article key={p.id} aria-label={`疑句 ${i+1}`}><small>优先核对 {i+1} · {p.reasonCodes.map(k=>leadPhraseReasonLabels[k]).join(' / ')}</small>
       <h3>第 {p.startBar}{p.endBar!==p.startBar?`–${p.endBar}`:''} 小节</h3>
       {listeningButtons(p)}

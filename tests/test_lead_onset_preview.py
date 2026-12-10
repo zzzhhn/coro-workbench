@@ -30,6 +30,14 @@ def saved_job(directory, first=60, target=62):
         'duration': 1., 'origin': 'transcribed', 'velocity': .7}]}], 'chords': []}
 
 
+def test_no_ornament_preview_on_cross_separator_disagreement(tmp_path):
+    project=saved_job(tmp_path,60,62)
+    assert attach_lead_onset_preview(tmp_path,project)['source']['analysis'].get(FIELD)
+    project['source']['analysis']['separatorConflictReview']={'version':'separator-conflict-1','status':'checked','intervals':[[1.1,1.3]]}
+    result=attach_lead_onset_preview(tmp_path,project)
+    assert FIELD not in result['source']['analysis'] and result['parts']==project['parts']
+
+
 @pytest.mark.parametrize('first,target,direction', [(60, 62, 'up'), (62, 60, 'down')])
 def test_saved_pipeline_inputs_attach_only_rebased_points(tmp_path, first, target, direction):
     project = saved_job(tmp_path, first, target)

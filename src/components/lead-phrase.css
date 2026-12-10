@@ -3,6 +3,8 @@
 .lead-phrase-review article small { color: var(--muted); }
 .lead-phrase-review article h3 { margin: 3px 0 8px; color: var(--ink); }
 .lead-phrase-buttons { display:flex; flex-wrap:wrap; gap:6px; }
+.crosscheck-phrase { margin: 9px 0; }
+.crosscheck-phrase .lead-phrase-buttons { margin-top: 4px; }
 .lead-phrase-buttons [aria-pressed=true] { color:var(--panel); background:var(--ink); }
 .lead-phrase-review details { font-size: 12px; margin:8px 0 0; }
 .lead-phrase-review summary { cursor:pointer; color:var(--accent); }

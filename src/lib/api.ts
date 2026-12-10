@@ -40,6 +40,7 @@ export async function analyzeAudio(
     decoder?: 'standard' | 'legato' | 'acoustic' | 'rosvot' | 'phoneme' | 'game';
     lyricsLrc?: string;
     verification?: 'full' | 'sampled';
+    vocalCrosscheck?: boolean;
   },
 ): Promise<AnalysisJob> {
   const data = new FormData();
@@ -50,6 +51,7 @@ export async function analyzeAudio(
   if (options.decoder) data.append('decoder', options.decoder);
   if (options.lyricsLrc?.trim()) data.append('lyrics_lrc', options.lyricsLrc);
   if (options.verification) data.append('verification', options.verification);
+  if (options.vocalCrosscheck) data.append('vocal_crosscheck','true');
   if (options.tempo) data.append('tempo', String(options.tempo));
   return jsonResponse(await fetch('/api/analyze', { method: 'POST', body: data }));
 }

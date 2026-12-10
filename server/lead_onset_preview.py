@@ -35,6 +35,10 @@ def _intersects(start, end, interval, start_key, end_key):
 def _protected(analysis, note, source_start, source_end):
     start = note['start']
     end = start + note['duration']
+    cross=analysis.get('separatorConflictReview') or {}
+    if cross.get('version')=='separator-conflict-1' and cross.get('status')=='checked':
+        if any(a < source_end and b > source_start for a,b in cross.get('intervals',[])):
+            return True
     for field in ('leadOwnership', 'leadIdentityDisputes'):
         record = analysis.get(field) or {}
         if record.get('partId') != PART_ID:

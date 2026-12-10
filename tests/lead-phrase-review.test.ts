@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
 import { saveLocalAudio, getLocalAudio } from '../src/lib/storage';
 import { createBlankProject } from '../src/lib/demo';
-import { isolatedLeadAudioUrl, isolatedBackingAudioUrl, selectedListeningRange, leadPhraseReviewOf, recordingBeatRange, selectLeadPhraseCards } from '../src/lib/leadPhraseReview';
+import { isolatedLeadAudioUrl, isolatedBackingAudioUrl, selectedListeningRange, leadPhraseReviewOf, recordingBeatRange, selectLeadPhraseCards, separatorConflictOf, separatorConflictClips } from '../src/lib/leadPhraseReview';
 import { validateProject } from '../src/lib/music';
 
 function sourceFixture(){
@@ -13,6 +13,18 @@ function sourceFixture(){
   return p;
 }
 describe('lead phrase review is bounded, optional and recording-aligned',()=>{
+  it('keeps separator disagreement on the original recording clock and distinguishes unchecked, failed and empty',()=>{
+    const p=sourceFixture();p.source.kind='audio';p.tempo=90;
+    expect(separatorConflictOf(p)).toBeUndefined();
+    p.source.analysis!.separatorConflictReview={version:'separator-conflict-1',status:'failed'};
+    expect(separatorConflictOf(p)?.status).toBe('failed');
+    const data={version:'separator-conflict-1' as const,status:'checked' as const,durationSeconds:30,windows:6,
+      covered:[[3,23]] as [number,number][],intervals:[[4,6]] as [number,number][]};
+    p.source.analysis!.separatorConflictReview=data;
+    expect(separatorConflictClips(p)[0]).toMatchObject({startBeat:12,endBeat:16,startBar:4,endBar:4});
+    data.intervals=[[22,24]];expect(separatorConflictOf(p)).toBeUndefined();
+    data.intervals=[];expect(separatorConflictOf(p)?.status).toBe('checked');expect(separatorConflictClips(p)).toEqual([]);
+  });
   it('can audition an unflagged selection on the recording clock without inventing audio outside it',()=>{
     const p=sourceFixture(); p.measures=32;
     expect(selectedListeningRange(p, 6, 7)).toMatchObject({startBeat:20,endBeat:28,startSeconds:8,endSeconds:12});

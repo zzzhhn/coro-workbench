@@ -1,4 +1,5 @@
 import { leadOwnershipForPart } from './leadOwnership';
+import { separatorConflictClips } from './leadPhraseReview';
 import { noteConnections } from './noteConnections';
 import { scoreClock } from './scoreClock';
 import type { LeadOnsetGesture, NoteEvent, ScorePart, ScoreProject } from './types';
@@ -20,7 +21,7 @@ export function selectOnsetPreview(source: ScoreProject): { part: ScorePart; cli
   const notes = ownership?.eligibleNotes ?? part.notes;
   const notesById = new Map(notes.map(note => [note.id, note]));
   const disputed = new Set(ownership?.noteIds);
-  const disputedRanges: Array<{ startBeat: number; endBeat: number }> = [...(ownership?.intervals ?? [])];
+  const disputedRanges: Array<{ startBeat: number; endBeat: number }> = [...(ownership?.intervals ?? []), ...separatorConflictClips(source)];
   const identity = source.source.analysis?.leadIdentityDisputes;
   if (identity?.version === 'lead-identity-disputes-1' && identity.partId === part.id &&
       Array.isArray(identity.intervals)) {

@@ -22,6 +22,24 @@ def test_public_multi_upload_accepts_game_and_preserves_selection(tmp_path):
         assert request['decoder'] == 'game'
         assert request['mode'] == 'multi'
         assert request['uploadSha256'] == hashlib.sha256(b'RIFF'+b'0'*80).hexdigest()
+        assert not request.get('vocal_crosscheck')
+
+
+def test_second_separator_requires_explicit_local_research_choice_and_never_falls_back(tmp_path):
+    app = create_app(tmp_path)
+    engines = {k: {'ready':True} for k in ('basicPitch','ffmpeg','yourMT3','demucs','quality','game')}
+    with patch('server.config.engine_health',return_value=engines), patch.object(app.state.manager,'submit') as submit, TestClient(app) as client:
+        def send(mode='multi', **extra):
+            return client.post('/api/analyze',files={'file':('clip.wav',b'RIFF'+b'0'*80)},
+                               data={'mode':mode,'decoder':'game','vocal_crosscheck':'true',**extra})
+        assert send('separate').status_code==422
+        with patch('server.separator_conflict.runtime_health',return_value={'ready':False}):
+            assert send().status_code==503
+        submit.assert_not_called()
+        with patch('server.separator_conflict.runtime_health',return_value={'ready':True}):
+            result=send()
+        assert result.status_code==202
+        assert json.loads((tmp_path/result.json()['id']/'request.json').read_bytes())['vocal_crosscheck'] is True
 
 
 def test_missing_game_never_queues_a_silent_legacy_fallback(tmp_path):

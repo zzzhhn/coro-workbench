@@ -398,6 +398,9 @@ def analyze_audio(directory: Path, request: dict, status: JobStatus) -> dict:
             # Optional addition after the lead is final; failures only warn.
             from .backing_harmony import transcribe_backing_line
             project = transcribe_backing_line(directory, project, request, status)
+            if request.get('vocal_crosscheck') is True:
+                from .separator_conflict import attach as attach_separator_crosscheck
+                project = attach_separator_crosscheck(directory, project, request, status)
         # Warning-only: reads saved evidence after the lead is final and lists
         # phrases to check first. It cannot change notes or fail the upload.
         from .lead_phrase_review import attach_lead_phrase_review

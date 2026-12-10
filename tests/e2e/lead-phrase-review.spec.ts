@@ -2,6 +2,20 @@ import { test, expect } from '@playwright/test';
 import { createBlankProject } from '../../src/lib/demo';
 import { markRejectedLeadRange } from '../../src/lib/leadOwnership';
 
+test('a separator disagreement has a playable time range even without a ranked card and never auto-rejects the score',async({page})=>{
+  const s=createBlankProject();s.source.kind='audio';s.measures=32;s.parts[0].id='game-vocals';s.parts[0].role='lead';s.tempo=120;
+  s.parts[0].notes=[{id:'a',midi:64,start:20,duration:2,velocity:.8,origin:'transcribed'}];
+  s.originalAudio={name:'input',url:'/api/audio/'+'b'.repeat(32)+'/original.wav',duration:60,offsetSeconds:-2,tempo:120};
+  s.source.analysis={transforms:[],separatorConflictReview:{version:'separator-conflict-1',status:'checked',windows:20,durationSeconds:60,covered:[[3,53]],intervals:[[8,9],[16,17],[24,25],[32,33]]}};
+  await page.addInitScript(p=>localStorage.setItem('coro.session.v1',JSON.stringify({source:p,active:'source',savedAt:p.updatedAt})),s);
+  await page.goto('/');await page.getByRole('button',{name:'主旋律疑句',exact:true}).click();
+  const panel=page.getByRole('region',{name:'两种分离器交叉核对'});await expect(panel).toContainText('50.0 秒');
+  const first=panel.locator('.crosscheck-phrase').first();await expect(first).toContainText('第 6 小节');
+  await expect(panel.locator('.crosscheck-phrase')).toHaveCount(3);await panel.getByText('显示其余交叉分歧').click();await expect(panel.locator('.crosscheck-phrase')).toHaveCount(4);
+  await first.getByRole('button',{name:'当前 Solo',exact:true}).click();await expect(first.getByRole('button',{name:'停止 · 当前 Solo'})).toBeVisible();
+  await page.getByRole('button',{name:'回到乐谱'}).click();await expect(page.getByRole('button',{name:'撤销',exact:true})).toBeDisabled();
+});
+
 test('optional phrase cards preserve backend order, isolate Solo, and never substitute missing recordings', async ({ page }) => {
   const source=createBlankProject(); source.source.kind='audio';
   source.parts[0].id='game-vocals';source.parts[0].role='lead';source.parts[0].notes=[{id:'solo-note',midi:65,start:4,duration:2,velocity:.8}];
