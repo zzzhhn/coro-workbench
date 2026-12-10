@@ -67,6 +67,20 @@ Multiple directory arguments render sequentially in one context. `--cache-root=D
 `--watch DIR` discovers new arrangement directories, ignoring hidden staging directories. `--exclude=DIR_NAME` excludes an input. A `.audio-stop` file in a watched root finishes the current directory and closes the browser. Completed inputs are skipped only when arrangement, rendering fingerprint, soundbank, and every output hash still match. `--verify-buffer` compares the direct-buffer API with the WAV wrapper on the first supplied fixture; use a small synthetic fixture because it performs two extra complete renders.
 
 `AUDITION_COMPATIBLE_RENDERER_SHA256` accepts comma-separated prior sampler hashes only when the caller has separately verified an algorithm-preserving refactor. This imports prior validated manifests while retaining their original renderer provenance and adding a compatibility receipt. It must not be used to conceal a sounding change.
+## Guided Vocal Pitch Probe
+
+This offline diagnostic asks a narrower question than transcription: given a separately performed, known guide voice, can the same part be *located in the current mixture*? It does not infer a foreground singer from an unlabelled mix. It is not part of `npm start` or the upload path. The source-identified benchmark and the rejected wrong-voice gate are described in [the pipeline](../docs/PIPELINE.md#2026-12-11--外部四重唱指定声部与书面倚音分开验收).
+
+```sh
+.venv/bin/python scripts/probe-guided-vocal-f0.py \
+  --mixture local/room-multif0.npz --guide local/guide-fcpe.npz \
+  --clocks local/corresponding-bars.json --output local/voice-probe.json
+```
+
+- Mixture NPZ: `salience` (frequency bins × frames, 0–1), `freqs` (positive Hz), `times` (seconds from start of clip). The study used the Late/Deep Cuesta model. Guide NPZ: Coro FCPE `f0`, `activation`, `time` from a **different take** of the designated voice, never the reference microphone of the test performance.
+- Clock JSON: `mixtureOrigin` and `guideOrigin` locate each clip's time zero in its own recording; `mixtureBars` and `guideBars` contain corresponding bar lines in absolute seconds. For example `{"mixtureOrigin":0,"guideOrigin":0,"mixtureBars":[12,14,16],"guideBars":[8,10.1,12.3]}`. Include the ending line, use a bounded excerpt, and align bars independently from the target pitch. The probe does not estimate bar correspondence.
+- The output contains 20 ms times, the mixture peaks, its unconditioned strongest pitch, guide pitch, and selected mixture pitch. `null` means no pitch could be reported, **not a written rest**. The guide cannot invent a missing peak. Files stay on the machine; an existing output is not overwritten. No annotations, audio files or noncommercial weights ship in this tool.
+
 ## VocalSet Trill Probe
 
 `scripts/probe-vocal-trill.py` is an offline experiment, not an upload stage. A is the frozen two-pitch alternation rule. B trains a 300-tree forest on local pitch, relative energy and brightness modulation; no singer ID, file name, register, or duration is used as a feature. Held predictions are immutable. Use Python 3.11 with NumPy, SciPy, soundfile and scikit-learn (evaluated with 1.9.1). Do not load external pickles. `fit` retrains from verified local data and saves predictions, not weights.
