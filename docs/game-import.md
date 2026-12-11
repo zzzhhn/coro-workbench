@@ -1,5 +1,7 @@
 # GAME Medium in normal audio imports
 
+团体歌曲不按成员提取：默认主线从**总人声**识别，是一条可编辑候选。换人接唱不要求换模型，但叠唱时可能跟错声部。整轨不适合排练，可在「原曲总谱 → 主旋律疑句」停用**这版**自动主线。原曲总谱、原声、旧编配及之前核准或否决的乐句都保留；不会自动从其他分轨挑人补空。参见[轮唱与叠唱对照](./PIPELINE.md#2026-12-11--团体接唱跟的是旋律角色不是固定成员)。
+
 启用「交叉核对主唱/伴唱分轨」后，新上传会把两套分离器意见相反、且能在同一录音中完整定位的发音标为主唱未定。原曲总谱不删音；只有生成新的 Solo 时默认暂不分配。可逐句单听并选线，或仅本次试唱模型疑音；听者明确否决的旧线不会因此恢复。此项研究检查仍默认关闭，旧工程不会自动重算。详见[主唱归属管线](./PIPELINE.md#2026-12-11--两个分离器把声音分反时不再直接派给新-solo)。
 
 The normal **多声部总谱 → GAME Medium 人声跟唱谱** upload now sends `decoder=game` to `/api/analyze`. It runs YourMT3+ for instruments, Demucs for the vocal waveform, GAME 1.0.3 Medium (8 steps, thresholds 0.2), FCPE evidence and the shared `singing_pipeline`/`singing_score` notation inference. The separate-stems mode also defaults to GAME. Direct transcription and explicitly selected legacy raw output retain their old engines.

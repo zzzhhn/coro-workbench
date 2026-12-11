@@ -602,7 +602,7 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
                 </select>
                 <small>
                   {decoder === 'game'
-                    ? '固定 Medium 8 步，分离人声后识别音高和起止，再推断记谱节奏。'
+                    ? '固定 Medium 8 步，从总人声提一条旋律候选，不区分成员。轮唱时可以换人接句，叠唱时可能跟到和声。'
                     : decoder === 'phoneme'
                       ? '需安装可选发音边界引擎。已用人工标注清唱对照，复杂混音仍需校对；不会生成歌词。'
                       : decoder === 'rosvot'

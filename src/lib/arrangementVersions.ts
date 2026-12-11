@@ -5,7 +5,7 @@ import { analyzeSong, explainDraft, listeningWindow, sounding, upperMelody } fro
 import { fitRanges, reviseInPlace } from './arrangementFeedback';
 import { validEnsemble } from './arrangementEngines';
 import { beatsPerBar, newId, validateProject } from './music';
-import { audioLeadOwnership, leadNotesForPolicy, noEligibleLeadMessage, omitLeadInterval } from './leadOwnership';
+import { audioLeadOwnership, heldLeadTrackId, leadNotesForPolicy, noEligibleLeadMessage, omitLeadInterval } from './leadOwnership';
 import type { ArrangementOptions, MeasureLock, NoteEvent, ScoreProject } from './types';
 
 interface Interval { start: number; end: number }
@@ -280,7 +280,7 @@ function rehearsalCost(project: ScoreProject) {
 export function generateRecommendedVersion(source: ScoreProject, options: ArrangementOptions, current?: ScoreProject, other?: ScoreProject) {
   if (options.preset !== 'solo-satb' || !options.policy) return generateArrangementVersion(source,options,current,other);
   const evidence = audioLeadOwnership(source);
-  const requestedId = options.leadPartId ?? (evidence && recommendLeadPart(source)?.id) ?? evidence?.partId;
+  const requestedId = options.leadPartId ?? heldLeadTrackId(evidence) ?? (evidence && recommendLeadPart(source)?.id) ?? evidence?.partId;
   const lead = source.parts.find(p => p.id === requestedId);
   const notes = leadNotesForPolicy(source, requestedId, options.leadOwnershipPolicy);
   if (evidence && requestedId === evidence.partId && !notes.some(sounding))

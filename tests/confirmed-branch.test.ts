@@ -2,7 +2,7 @@ import {expect,it} from 'vitest';
 import {confirmBranchPhrase,forgetBranchPhrase} from '../src/lib/confirmedBranch';
 import {createBlankProject} from '../src/lib/demo';
 import {arrangeForVoices} from '../src/lib/arrange';
-import {leadNotesForPolicy,markRejectedLeadRange} from '../src/lib/leadOwnership';
+import {leadNotesForPolicy,markRejectedLeadRange,setWholeLeadHold} from '../src/lib/leadOwnership';
 import {generateArrangementVersion} from '../src/lib/arrangementVersions';
 import {recallRepeatedLead} from '../src/lib/repeatedLeadFeedback';
 import {parseProject} from '../src/lib/storage';
@@ -21,6 +21,37 @@ function fixture(){
   return markRejectedLeadRange(p,2,2);
 }
 const musical=(notes:NoteEvent[])=>notes.filter(n=>n.midi!==null&&n.velocity>0).map(n=>[n.start,n.duration,n.midi]);
+it('parks the entire automatic line for this score, without inventing per-note rejections or silently picking a substitute',()=>{
+  const p=fixture(), old=structuredClone(p), draft=arrangeForVoices(p,options), saved=structuredClone(draft);
+  const held=parseProject(JSON.stringify(setWholeLeadHold(p,true)));
+  expect(held.parts).toEqual(p.parts);
+  expect(held.source.analysis!.leadOwnership!.intervals.filter(i=>i.reason==='listener-rejected')).toEqual(p.source.analysis!.leadOwnership!.intervals);
+  for(const policy of [undefined,'include-unverified'] as const){
+    expect(musical(leadNotesForPolicy(held,'game-vocals',policy))).toEqual([]);
+    expect(()=>arrangeForVoices(held,{...options,leadOwnershipPolicy:policy})).toThrow(/主唱归属/);
+  }
+  expect(setWholeLeadHold(held,false).source.analysis).toEqual(p.source.analysis);
+  expect(setWholeLeadHold(held,true)).toBe(held);
+  expect(p).toEqual(old);expect(draft).toEqual(saved);
+  const fresh=structuredClone(p);expect(recallRepeatedLead(held,fresh).project.source.analysis).toEqual(fresh.source.analysis);
+  const separate=structuredClone(held);
+  for (const s of [separate,p]) s.source.analysis!.leadEventAnchors={version:'lead-event-anchors-1',partId:'game-vocals',uploadSha256:'b'.repeat(64),notes:s.parts[0].notes.map(n=>({noteId:n.id,midi:n.midi!,startMs:n.start*500,endMs:(n.start+n.duration)*500}))};
+  const reupload=structuredClone(p);delete reupload.source.analysis!.leadOwnership;
+  const recalled=recallRepeatedLead(separate,reupload);
+  expect(recalled.count).toBe(2);
+  expect(recalled.project.source.analysis!.leadOwnership!.intervals.every(i=>i.reason==='listener-rejected')).toBe(true);
+});
+
+it('keeps a confirmed phrase and manual replacement independent from the held automatic take',()=>{
+  const p=fixture();p.parts[0].notes.push({...n('manual',69,16),origin:'manual'});
+  const approved=confirmBranchPhrase(p,2,2,'backing'),held=setWholeLeadHold(approved,true);
+  const material=[[4,4,58],[16,1,69]];
+  expect(musical(leadNotesForPolicy(held,'game-vocals','include-unverified'))).toEqual(material);
+  const result=arrangeForVoices(held,options);
+  expect(musical(result.parts.find(x=>x.role==='lead')!.notes)).toEqual(material);
+  expect(result.arrangement!.report.warnings.join('')).toContain('整轨');
+  expect(setWholeLeadHold(held,false).source.analysis).toEqual(approved.source.analysis);
+});
 it.each(['lead','backing'] as const)('applies %s only to the chosen bars, never to source notes or the old cached arrangement',side=>{
   const p=fixture(),old=structuredClone(p),previous=arrangeForVoices(p,options),savedDraft=structuredClone(previous);
   const chosen=confirmBranchPhrase(p,2,2,side);expect(chosen.parts).toEqual(old.parts);expect(p).toEqual(old);

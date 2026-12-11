@@ -31,7 +31,7 @@ import { applyFormCuts, remapFormSections } from './arrangementForm';
 import { harmonyNoteDuration, minimumHarmonySeconds, planHarmonySlots } from './harmonyRhythm';
 import { upperMelody } from './arrangementAdvisor';
 import { relinkCopiedMelody } from './noteConnections';
-import { audioLeadOwnership, leadOwnershipForPart, leadOwnershipWarning, noEligibleLeadMessage, omitLeadInterval } from './leadOwnership';
+import { audioLeadOwnership, heldLeadTrackId, leadOwnershipForPart, leadOwnershipWarning, noEligibleLeadMessage, omitLeadInterval } from './leadOwnership';
 
 const EPSILON = 0.00001;
 const VOICE_COLORS = ['#b35c42', '#6e826e', '#5e8195', '#9a804e'];
@@ -498,7 +498,7 @@ export function arrangeForVoices(source: ScoreProject, options: ArrangementOptio
   const evidence = audioLeadOwnership(source);
   // Pin the GAME line before filtering. An empty eligible line must not change the
   // selected singer or invite an engine to auto-select the most continuous part.
-  const leadPartId = options.leadPartId ?? (evidence && recommendLeadPart(source)?.id) ?? evidence?.partId;
+  const leadPartId = options.leadPartId ?? heldLeadTrackId(evidence) ?? (evidence && recommendLeadPart(source)?.id) ?? evidence?.partId;
   const ownership = leadOwnershipForPart(source, leadPartId, options.leadOwnershipPolicy);
   if (ownership?.choiceError) throw Error(ownership.choiceError);
   const part = source.parts.find(p => p.id === leadPartId);

@@ -157,7 +157,7 @@ import { useWorkspaceMotion } from './components/useWorkspaceMotion';
 import SourceEvidence from './components/SourceEvidence';
 import LeadPhraseDialog from './components/LeadPhraseDialog';
 import OnsetPreview from './components/OnsetPreview';
-import { markRejectedLeadRange, omitLeadInterval } from './lib/leadOwnership';
+import { markRejectedLeadRange, omitLeadInterval, setWholeLeadHold } from './lib/leadOwnership';
 import { confirmBranchPhrase, forgetBranchPhrase } from './lib/confirmedBranch';
 import { recallRepeatedLead, withoutRecalledLead } from './lib/repeatedLeadFeedback';
 import { leadPhraseReviewOf } from './lib/leadPhraseReview';
@@ -428,6 +428,7 @@ export default function App({
     if (report.branchPhrases?.some(p=>p.firstBar<=originalBar && originalBar<=p.lastBar)) return;
     const length = beatsPerBar(source), lo=(originalBar-1)*length, hi=originalBar*length;
     const held=report.intervals.filter(x=>omitLeadInterval(x,report.policy) && x.startBeat<hi && x.endBeat>lo);
+    if (held.some(x=>x.reason==='listener-track-held')) return '听者已停用这版自动主线';
     if (held.length) return held.some(x=>x.reason==='listener-rejected')?'听者否决了原识别声线':held.some(x=>x.reason==='reanalysis-changed')?'先前否决的时段出现新识别音，尚未核准':'模型无法核准这些音的主唱归属';
   }, [project,source,active,readingBar]);
   const measureRange = pageSize === 'all' ? undefined : scoreWindow(project.measures, readingBar, pageSize);
@@ -2976,6 +2977,7 @@ export default function App({
       </Modal>}
         {dialog === 'lead-phrases' && active === 'source' && canReviewLead && <LeadPhraseDialog source={source} initialScores={!!entryVoiceRange} initialRange={entryVoiceRange ?? (range?[range.startBar,range.endBar]:[readingBar,readingBar])}
           onReject={(first,last)=>updateProject(markRejectedLeadRange(source,first,last))}
+          onTrackHold={hold=>updateProject(setWholeLeadHold(source,hold))}
           onChoose={(first,last,side)=>updateProject(confirmBranchPhrase(source,first,last,side))}
           onForgetChoice={(first,last)=>updateProject(forgetBranchPhrase(source,first,last))}
           onArrangeChoice={()=>{setEntryVoiceRange(undefined);openArrangement();}}

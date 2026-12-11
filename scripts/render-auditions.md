@@ -116,3 +116,12 @@ python scripts/probe-vocal-trill.py score LOCAL_DATA NEW_OUTPUT --expected-sha25
 ```
 
 This run used vowels a/i/u. Singers F1,F2,F3,F5,F6,F7,M1–M6 were the training pool; F4,F8,F9,M7–M11 were held out. The positive label is `long-trill`; negatives are `long-straight`, `long-trillo`, `long-messa`, `arpeggios-vibrato`, `scales-vibrato`, `arpeggios-straight`, `scales-straight`, `arpeggios-lip_trill`. Missing sample slots are not replaced. Recording-level labels are not timestamps or written ornament truth: this probe cannot authorize inserting a trill into a score. See [the actual results and rejected gate](../docs/PIPELINE.md#技法与谱面分开验证两音交替揉音同音重复).
+## Relay pickups
+
+Offline only: can an explicitly known solo pickup tell us which anonymous output to follow for the rest of **that phrase**? Supply the same mono mix and its complete sample-synchronous anonymous outputs, plus a JSON array of non-overlapping `[startSeconds, endSeconds]` pickups, each 1.5 seconds long. Do not infer a clean pickup from the quieter track. No provided cue means no selection.
+
+```sh
+.venv/bin/python scripts/probe-relay-pickup.py --mix mix.wav --x branch-x.wav --y branch-y.wav --cues pickups.json --out new-results.json
+```
+
+Each half-second block may support one branch or neither; disagreement, silence and indistinguishable copies abstain. Picks reset for every new phrase. The test over known clean pickups still followed the other singer during some overlaps; a pickup match is **not** a foreground label for the later mixture. The script does not rewrite projects, name singers or run on uploads. Keep evaluation stems and annotations out of its inputs.

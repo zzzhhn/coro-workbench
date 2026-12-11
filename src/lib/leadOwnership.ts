@@ -21,7 +21,7 @@ export function validLeadOwnership(value: unknown): value is LeadOwnership {
     if (!interval || !Number.isFinite(interval.startBeat) || !Number.isFinite(interval.endBeat) ||
         interval.startBeat < 0 || interval.endBeat <= interval.startBeat ||
         (interval.reason !== 'backing-dominant' && interval.reason !== 'competing-voices' && interval.reason !== 'reanalysis-changed' && interval.reason !== 'separator-disagreement' &&
-          interval.reason !== 'listener-rejected') ||
+          interval.reason !== 'listener-rejected' && interval.reason !== 'listener-track-held') ||
         !Array.isArray(interval.noteIds) || !interval.noteIds.length) return false;
     if (interval.reason === 'listener-rejected' && (!Number.isSafeInteger(interval.firstBar) ||
       !Number.isSafeInteger(interval.lastBar) || interval.firstBar < 1 ||
@@ -37,6 +37,32 @@ export function audioLeadOwnership(project: ScoreProject) {
   if (validLeadOwnership(evidence) && evidence.intervals.length) return evidence;
   if (project.source.analysis?.confirmedBranchPhrases && (evidence === undefined || validLeadOwnership(evidence)))
     return {version,partId,intervals:[]} as LeadOwnership;
+}
+
+/** Park this take's recognized events, not the recording, the people or their future takes. */
+export function setWholeLeadHold(project: ScoreProject, hold: boolean): ScoreProject {
+  const analysis = project.source.analysis;
+  const prior = analysis?.leadOwnership;
+  if (prior !== undefined && !validLeadOwnership(prior)) throw Error('主唱归属核对数据无效。');
+  const intervals = prior?.intervals ?? [];
+  if (intervals.some(i => i.reason === 'listener-track-held') === hold) return project;
+  const kept: LeadOwnershipInterval[] = intervals.filter(i => i.reason !== 'listener-track-held');
+  if (hold) {
+    const part = project.source.kind === 'audio' && project.parts.find(p => p.id === partId && p.role === 'lead');
+    const notes = part && part.notes.filter(n => sounding(n) && isRecognizedLeadEvent(n));
+    if (!notes || !notes.length) throw Error('没有可以停用的自动识别主线。');
+    const startBeat = notes.reduce((a, n) => Math.min(a, n.start), Infinity);
+    const endBeat = notes.reduce((a, n) => Math.max(a, n.start + n.duration), 0);
+    kept.push({ reason: 'listener-track-held', startBeat, endBeat, noteIds: notes.map(n => n.id) });
+  }
+  const leadOwnership: LeadOwnership = {version, partId, intervals: kept};
+  if (!validLeadOwnership(leadOwnership)) throw Error('主唱归属校对范围超过工程上限。');
+  return {...project, updatedAt: new Date().toISOString(), source: {...project.source,
+    analysis: {...(analysis ?? {transforms: []}), leadOwnership}}};
+}
+
+export function heldLeadTrackId(evidence?: LeadOwnership) {
+  return evidence?.intervals.some(i => i.reason === 'listener-track-held') ? evidence.partId : undefined;
 }
 
 /** Mark an explicitly rejected range in source bars. Keep the full affected event IDs. */
@@ -76,18 +102,20 @@ export function markRejectedLeadRange(project: ScoreProject, firstBar: number, l
 }
 
 export function omitLeadInterval(interval: LeadOwnershipInterval, policy?: LeadPolicy) {
-  return interval.reason === 'listener-rejected' || policy !== 'include-unverified';
+  return interval.reason === 'listener-rejected' || interval.reason === 'listener-track-held' || policy !== 'include-unverified';
 }
 
 function leadOwnershipCounts(intervals: LeadOwnershipInterval[]) {
   const listenerRejected = new Set<string>();
   const reviewOnly = new Set<string>();
+  const trackHeld = new Set<string>();
   for (const interval of intervals) {
-    const ids = interval.reason === 'listener-rejected' ? listenerRejected : reviewOnly;
+    const ids = interval.reason === 'listener-track-held' ? trackHeld : interval.reason === 'listener-rejected' ? listenerRejected : reviewOnly;
     for (const id of interval.noteIds) ids.add(id);
   }
   for (const id of listenerRejected) reviewOnly.delete(id);
-  return { listenerRejectedCount: listenerRejected.size, reviewOnlyCount: reviewOnly.size };
+  for (const id of trackHeld) reviewOnly.delete(id);
+  return { listenerRejectedCount: listenerRejected.size, reviewOnlyCount: reviewOnly.size, heldTrackCount: trackHeld.size };
 }
 
 /** Resolve active disputes by note ID. The original evidence stays on the project
@@ -141,8 +169,9 @@ export function leadNotesForPolicy(project: ScoreProject, leadId?: string, polic
 }
 
 export function leadOwnershipWarning(report: NonNullable<ArrangementReport['leadOwnership']>, hasLocks = false) {
-  const { listenerRejectedCount, reviewOnlyCount } = leadOwnershipCounts(report.intervals);
+  const { listenerRejectedCount, reviewOnlyCount, heldTrackCount } = leadOwnershipCounts(report.intervals);
   const warnings = [];
+  if (heldTrackCount) warnings.push('这版自动提取的主线已整轨停用，不会换一条模型分轨来填空。');
   if (listenerRejectedCount) warnings.push(report.branchPhrases?.length
     ? `${listenerRejectedCount} 个明确否决的原识别音未交给 Solo。`
     : `${listenerRejectedCount} 个明确否决的识别音符已留作未分配。`);

@@ -1,6 +1,26 @@
 import { test, expect } from '@playwright/test';
 import { createBlankProject } from '../../src/lib/demo';
 import { markRejectedLeadRange } from '../../src/lib/leadOwnership';
+import { exportedProject } from './workspace-helpers';
+
+test('parking a whole take preserves its staff and individual rejections and prevents automatic Solo generation', async ({page})=>{
+  const p=createBlankProject();p.source.kind='audio';p.measures=8;p.tempo=120;
+  const part=p.parts[0];part.id='game-vocals';part.role='lead';part.roleSource='model';
+  part.notes=[0,4,8].map((start,i)=>({id:`s${i}`,start,duration:1,midi:64+i,velocity:.7,origin:'transcribed'}));
+  p.originalAudio={name:'dry',url:'/api/audio/'+'a'.repeat(32)+'/original.wav',duration:16,offsetSeconds:0,tempo:120};
+  p.chords=[{start:0,duration:32,symbol:'C',pitches:[48,52,55]}];const original=markRejectedLeadRange(p,2,2);
+  await page.addInitScript(value=>{if(!localStorage.getItem('coro.session.v1')) localStorage.setItem('coro.session.v1',JSON.stringify({source:value,active:'source',savedAt:value.updatedAt}));},original);
+  await page.goto('/');const open=page.getByRole('button',{name:'主旋律疑句',exact:true});await open.click();
+  await page.getByRole('button',{name:'停用这版自动主线',exact:true}).click();
+  await expect(page.getByRole('region',{name:'整条主线的排练状态'})).toContainText('这版自动主线已停用');
+  await page.getByRole('button',{name:'回到乐谱'}).click();await page.getByRole('button',{name:'生成阿卡贝拉',exact:true}).click();
+  const arrange=page.getByRole('dialog',{name:'阿卡贝拉编配'});await expect(arrange).toContainText('这版自动主线已整轨停用');
+  await expect(arrange.getByRole('button',{name:'生成阿卡贝拉谱',exact:true})).toBeDisabled();await page.keyboard.press('Escape');
+  const saved=await exportedProject(page);expect(saved.parts).toEqual(original.parts);
+  expect(saved.source.analysis?.leadOwnership?.intervals.map(i=>i.reason)).toEqual(['listener-rejected','listener-track-held']);
+  await open.click();await page.getByRole('button',{name:'恢复这版自动主线',exact:true}).click();await page.getByRole('button',{name:'回到乐谱'}).click();
+  expect((await exportedProject(page)).source.analysis?.leadOwnership).toEqual(original.source.analysis!.leadOwnership);
+});
 
 test('a separator disagreement has a playable time range even without a ranked card and never auto-rejects the score',async({page})=>{
   const s=createBlankProject();s.source.kind='audio';s.measures=32;s.parts[0].id='game-vocals';s.parts[0].role='lead';s.tempo=120;

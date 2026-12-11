@@ -57,7 +57,7 @@ function inspect(source:ScoreProject,first:number,last:number,side:VocalReviewSi
     throw Error(`${reviewBranchNames[side]}有跨出选区的音，完整发音涉及第 ${Math.min(first,from)}–${Math.max(last,to)} 小节。请调整范围后重新试听；没有截断或采用。`);
   }
   const original=lead.notes.filter(n=>touched(n,lo,hi));
-  const rejected=new Set((source.source.analysis?.leadOwnership?.intervals??[]).filter(i=>i.reason==='listener-rejected').flatMap(i=>i.noteIds));
+  const rejected=new Set((source.source.analysis?.leadOwnership?.intervals??[]).filter(i=>i.reason==='listener-rejected' || i.reason==='listener-track-held').flatMap(i=>i.noteIds));
   if (original.some(n=>n.origin!=='transcribed' || n.lyric || n.graceBefore?.length || n.articulation || n.ornament || n.fermata || n.slurTo || n.tieTo))
     throw Error('这句含有手改、歌词、连线或已写的装饰，不能用无词候选覆盖。');
   if (original.some(n=>(n.start<lo-eps || n.start+n.duration>hi+eps) && !rejected.has(n.id)))

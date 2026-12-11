@@ -5,7 +5,7 @@ import { isolatedLeadAudioUrl, isolatedBackingAudioUrl, leadPhraseReasonLabels, 
 import { resolveLocalAsset, verifiedBranchRecording } from '../lib/projectBundle';
 import { branchRecordingIdentity } from '../lib/branchRecordingIdentity';
 import type { ScoreProject, VocalReviewSide } from '../lib/types';
-import { leadOwnershipForPart } from '../lib/leadOwnership';
+import { audioLeadOwnership, heldLeadTrackId, leadOwnershipForPart } from '../lib/leadOwnership';
 import { beatsPerBar, pitchName } from '../lib/music';
 import { pairAudition, selectNotationPairs, type ReviewedPair } from '../lib/notationPairReview';
 import { branchScoreProject, checkedBranchScores, checkedDuetReview, reviewBranchNames, vocalLineProject } from '../lib/branchScoreReview';
@@ -19,9 +19,10 @@ type ListeningSpan = Pick<ReturnType<typeof selectLeadPhraseCards>[number], 'id'
 type Session = { id: string; mode: ListenMode; beat: number; started: boolean };
 
 /** Listening only. The source document, including its score and global transport position, is never edited. */
-export default function LeadPhraseDialog({ source, onClose, initialRange, initialScores=false, onReject, onForgetRecalled, onChoose, onForgetChoice, onArrangeChoice }: {
+export default function LeadPhraseDialog({ source, onClose, initialRange, initialScores=false, onReject, onTrackHold, onForgetRecalled, onChoose, onForgetChoice, onArrangeChoice }: {
   source: ScoreProject; onClose: () => void; initialRange?: [number,number]; initialScores?:boolean; onReject?: (first:number,last:number) => void; onForgetRecalled?: () => void;
   onChoose?:(first:number,last:number,branch:VocalReviewSide)=>void; onForgetChoice?:(first:number,last:number)=>void;
+  onTrackHold?:(hold:boolean)=>void;
   onArrangeChoice?:()=>void;
 }) {
   const review = source.source.analysis?.leadPhraseReview;
@@ -43,6 +44,7 @@ export default function LeadPhraseDialog({ source, onClose, initialRange, initia
   }),[source,kara,duet]);
   const part = source.parts.find(p => p.id === (review?.partId ?? 'game-vocals'));
   const ownership = leadOwnershipForPart(source,part?.id);
+  const trackHeld = !!heldLeadTrackId(audioLeadOwnership(source));
   const recalled = new Set(ownership?.intervals.flatMap(i => i.reason === 'listener-rejected' && i.via === 'identical-upload' ? i.noteIds : [])).size;
   const changed = new Set(ownership?.intervals.flatMap(i => i.reason === 'reanalysis-changed' ? i.noteIds : [])).size;
   const bar = beatsPerBar(source);
@@ -124,11 +126,16 @@ export default function LeadPhraseDialog({ source, onClose, initialRange, initia
     return <div className="lead-phrase-buttons">{(Object.keys(labels) as Mode[]).map(m=>{
       const on=!!p && active?.id===p.id && active.mode===m;
       return <button type="button" className="secondary-button" key={m} aria-pressed={on}
-        disabled={!p || (m==='score' ? !part || !!ownership?.choiceError : !urls[m] || failed[m])} onClick={()=>p && void hear(p,m)}>{on?(active.started?'停止':'取消载入')+' · ':''}{labels[m]}</button>;
+        disabled={!p || (m==='score' ? !part || !!ownership?.choiceError || (trackHeld && !ownership?.eligibleNotes.some(n=>n.midi!==null && n.velocity>0 && n.start<p.endBeat && n.start+n.duration>p.startBeat)) : !urls[m] || failed[m])} onClick={()=>p && void hear(p,m)}>{on?(active.started?'停止':'取消载入')+' · ':''}{labels[m]}</button>;
     })}</div>;
   }
   return <Modal title="主旋律疑句" onClose={onClose} wide><section className="lead-phrase-review">
     <p>来源于总人声的转写未必都是主唱。{review && `${review.coverage.totalNotes} 个音中，${review.coverage.inspectedNotes} 个有足够的音高轮廓可供比对；`}没有提示不等于已核准。</p>
+    {onTrackHold && source.source.kind==='audio' && part?.id==='game-vocals' && part.role==='lead' && <section className="branch-choice-list" aria-label="整条主线的排练状态">
+      <strong>{trackHeld ? '这版自动主线已停用' : '整条主线都不适合排练？'}</strong>
+      <p>{trackHeld ? '新 Solo 只采用你明确选过的分句或另写的音；原来的逐句否决仍有效。' : '总人声只转写一条线，不按成员分轨。不同人接唱时可以跟到下一位；同时唱时也可能跟到和声。停用后不自动换另一轨。'}原谱和已有编配都保留。</p>
+      <button className="secondary-button" type="button" onClick={()=>{stop();setPendingChoice(undefined);setChoiceMessage('');try{onTrackHold(!trackHeld);}catch(e){setChoiceMessage(e instanceof Error?e.message:'无法更改整轨状态。');}}}>{trackHeld?'恢复这版自动主线':'停用这版自动主线'}</button>
+    </section>}
     {!!ownership?.omittedNoteIds.size && <p>当前自动 Solo 有 {ownership.omittedNoteIds.size} 个识别音未分配。原曲总谱上的音符保持原样，空位不是原唱休止的证据。</p>}
     {(recalled>0 || changed>0) && <p>同一文件重传：{recalled>0 && `${recalled} 个音与先前否决的演唱起止、音高完全相同，沿用了你的决定。`}
       {changed>0 && `${changed} 个新识别音与先前否决的时段重叠，暂不自动分配。你没有否决这些新音，可以单独试唱。`}

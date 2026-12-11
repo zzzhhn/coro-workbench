@@ -211,7 +211,7 @@ export type LeadOwnershipInterval = {
   endBeat: number;
   noteIds: string[];
 } & (
-  | { reason: 'backing-dominant' | 'competing-voices' | 'reanalysis-changed' | 'separator-disagreement' }
+  | { reason: 'backing-dominant' | 'competing-voices' | 'reanalysis-changed' | 'separator-disagreement' | 'listener-track-held' }
   | { reason: 'listener-rejected'; firstBar: number; lastBar: number; via?: 'identical-upload' }
 );
 

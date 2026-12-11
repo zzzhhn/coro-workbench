@@ -462,6 +462,7 @@ export default function ArrangeDialog({
         {ownership?.choiceError && <p role="alert">{ownership.choiceError}</p>}
         {ownership && (ownership.intervals.length>0 || ownership.branchPhrases.length>0) && <section className="choir-confirm" aria-label="主唱归属处理">
           <strong>哪些音交给主唱唱？</strong>
+          {!!ownership.heldTrackCount && <p>这版自动主线已整轨停用；不会用伴唱顶替。可在「主旋律疑句」恢复，或明确选用另一声部。</p>}
           {ownership.branchPhrases.map(p=><p key={`${p.firstBar}-${p.lastBar}`}>第 {p.firstBar}–{p.lastBar} 小节：听者已选{reviewBranchNames[p.branch]}的 {p.notes} 个音。锁定段落仍用已接受的版本。</p>)}
           <p>原谱保留全部识别音。{ownership.listenerRejectedCount > 0 && `听者已否决 ${ownership.listenerRejectedCount} 个音的主唱归属；这些音不进入新 Solo。`}
             {ownership.reviewOnlyCount > 0 && `另有 ${ownership.reviewOnlyCount} 个识别音尚待核对，默认不分配；不是认定原唱休止。`}</p>
