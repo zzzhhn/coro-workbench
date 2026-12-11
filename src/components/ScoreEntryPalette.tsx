@@ -12,7 +12,7 @@ import type { KeyboardEvent, Ref } from 'react';
 import './score-entry-palette.css';
 import WarmTooltip, { WarmTooltipGroup } from './rehearsal/WarmTooltip';
 
-export type PaperTool = 'select' | 'barline' | 'pan' | 'zoom' | 'triplet' | 'slur' | 'tie';
+export type PaperTool = 'select' | 'barline' | 'pan' | 'zoom' | 'triplet' | 'beat-triplet' | 'slur' | 'tie';
 export type EntryMode = 'closed' | 'ready' | 'placing' | 'step';
 type Voice = 1 | 2 | 3 | 4;
 
@@ -52,7 +52,7 @@ const paperTools = [
   { id: 'zoom', label: '放大镜', hint: '点击谱面放大，按住 Shift 点击缩小', Icon: MagnifyingGlass },
 ] as const;
 
-const spanNames = { triplet: '三连音', slur: '圆滑线', tie: '延音线' };
+const spanNames = { triplet: '三连音', 'beat-triplet': '一拍内三等分', slur: '圆滑线', tie: '延音线' };
 
 export function DurationGlyph({ symbol: [glyph, size, x, baseline], staffLine = false }: {
   symbol: DurationSymbol;
@@ -173,6 +173,9 @@ export default function ScoreEntryPalette({
               <SpanGlyph kind={kind} />
             </button>
           ))}
+          <button type="button" className="entry-key fixed-beat-tool" aria-label="一拍内三等分"
+            title="保持这一个四分拍的首尾：点选首音和第三音，先试听" aria-pressed={tool === 'beat-triplet'}
+            onClick={() => onTool('beat-triplet')}>一拍内三等分</button>
         </div>
       </div>
       <div className="entry-section" role="group" aria-label="记谱声部">

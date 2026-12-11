@@ -117,6 +117,7 @@ import { changeMeter, deleteMeasures, insertMeasures, type MeasureChange } from 
 import {
   TUPLET_PRESETS,
   attacksBetween,
+  fitOneBeatTriplet,
   makeTuplet,
   reflowOnsets,
   removeTuplet,
@@ -174,6 +175,7 @@ import Modal from './components/Modal';
 import { readOriginalFile, resolveLocalAsset } from './lib/projectBundle';
 import type { LoadedAudition } from './lib/auditionLink';
 import PitchReviewDialog from './components/PitchReviewDialog';
+import FixedBeatTripletDialog, { type BeatTripletEdit } from './components/FixedBeatTripletDialog';
 import VocalRebuildDialog from './components/VocalRebuildDialog';
 import { readPendingVocalRebuild, vocalRebuildSourceId } from './lib/vocalRebuild';
 
@@ -190,6 +192,7 @@ type Dialog =
   | 'source-evidence'
   | 'lead-phrases'
   | 'grace-spelling'
+  | 'beat-triplet'
   | 'audio-comparison'
   | 'delete-part'
   | 'repair'
@@ -266,6 +269,7 @@ export default function App({
   const clearId = useRef(0);
   /** First/last notes of a rhythm span in one lane (⌥-click), for tuplets and re-onset. */
   const [span, setSpan] = useState<{ anchor: Selection; last: Selection }>();
+  const [beatTriplet, setBeatTriplet] = useState<BeatTripletEdit>();
   const clipboard = useRef<Clip | undefined>(undefined);
   const [entryVoice, setEntryVoice] = useState<1 | 2 | 3 | 4>(1);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -972,7 +976,7 @@ export default function App({
     }
     if (next.writtenRest && (paperTool !== 'select' || placing || stepEntry || extend || spanClick)) return;
     if (paperTool === 'barline') return;
-    if (paperTool === 'triplet' || paperTool === 'slur' || paperTool === 'tie') {
+    if (paperTool === 'triplet' || paperTool === 'beat-triplet' || paperTool === 'slur' || paperTool === 'tie') {
       pickLinkEndpoint(paperTool, next);
       return;
     }
@@ -1163,6 +1167,22 @@ export default function App({
       notify(cleanError(error), true);
     }
   };
+  const reviewBeatTriplet = (targets: Selection[]) => {
+    try {
+      const change = fitOneBeatTriplet(project, targets);
+      if (!change.changed) {
+        notify('这三个音已经均分一拍。');
+        return true;
+      }
+      stopPlayback();
+      setBeatTriplet({ source: project, targets, change });
+      setDialog('beat-triplet');
+      return true;
+    } catch (error) {
+      notify(cleanError(error), true);
+      return false;
+    }
+  };
   const toggleNoteTie = (part: ScorePart, from: NoteEvent, to: NoteEvent): boolean => {
     const linked = from.tieTo === to.id;
     if (!linked && !canConnectTie(from, to)) {
@@ -1177,7 +1197,7 @@ export default function App({
     notify(`已${linked ? '移除' : '添加'}延音线。`);
     return true;
   };
-  const pickLinkEndpoint = (tool: 'triplet' | 'slur' | 'tie', next: Selection) => {
+  const pickLinkEndpoint = (tool: 'triplet' | 'beat-triplet' | 'slur' | 'tie', next: Selection) => {
     const nextPart = project.parts.find((item) => item.id === next.partId);
     const note = nextPart?.notes.find((item) => item.id === next.noteId);
     if (!note || (tool !== 'triplet' && note.midi === null)) {
@@ -1206,13 +1226,16 @@ export default function App({
     const firstSelection = { partId: next.partId, noteId: first.id };
     const lastSelection = { partId: next.partId, noteId: last.id };
     try {
-      if (tool === 'triplet') {
+      if (tool === 'triplet' || tool === 'beat-triplet') {
         const targets = attacksBetween(project, firstSelection, lastSelection);
         if (targets.length !== 3) {
           notify('三连音需要正好三个起音，请重新点选末音。', true);
           return;
         }
-        applyRhythm(makeTuplet(project, targets), '三连音');
+        if (tool === 'beat-triplet') {
+          if (!reviewBeatTriplet(targets)) return;
+          setPaperTool('select');
+        } else applyRhythm(makeTuplet(project, targets), '三连音');
       } else {
         if (tool === 'tie' && !toggleNoteTie(nextPart, first, last)) return;
         if (tool === 'slur') {
@@ -2668,6 +2691,9 @@ export default function App({
               {project.parts.find((item) => item.id === spanTargets[0]?.partId)?.shortName} · {spanTargets.length} 个起音
             </strong>
             <span>⌥ 点击或 ⌥←→ 调整末尾</span>
+            {spanTargets.length === 3 && (
+              <button type="button" onClick={() => reviewBeatTriplet(spanTargets)} title="保持整拍首尾，先比较两种唱法">一拍内三等分…</button>
+            )}
             {TUPLET_PRESETS.map((preset) => (
               <button key={preset.label} onClick={() => tupletAction(preset)}>
                 {preset.label}
@@ -2921,6 +2947,16 @@ export default function App({
             onSeek={seekSource} onPlay={() => togglePlay()} onDownload={() => void downloadOriginal()}
           />
         )}
+      {dialog === 'beat-triplet' && beatTriplet && (
+        <FixedBeatTripletDialog edit={beatTriplet}
+          onClose={() => { setBeatTriplet(undefined); setDialog(undefined); }}
+          onApply={() => {
+            if (project === beatTriplet.source) applyRhythm(beatTriplet.change, '一拍内三等分');
+            else notify('原谱已变化，请重新选择这三个音。', true);
+            setBeatTriplet(undefined);
+            setDialog(undefined);
+          }} />
+      )}
       {dialog==='grace-spelling' && <Modal title={graceEdit?.action==='restore'?'还原为两个普通音？':'把识别出的前音校订为倚音？'} onClose={()=>setDialog(undefined)}>
         {graceEdit && selection ? <><p><strong>{part.name} · 第 {Math.floor(graceEdit.prefix.start/beatsPerBar(project))+1} 小节</strong></p>
           <p>{pitchName(graceEdit.prefix.midi!)} → {pitchName(graceEdit.host.midi!)}。{graceEdit.action==='restore'
