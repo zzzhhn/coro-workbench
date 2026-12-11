@@ -12,6 +12,7 @@ test('one-beat triplet keeps the landing, can be heard independently, and requir
   p.parts = p.parts.slice(0, 1);
   const part = p.parts[0];
   part.id = 'game-vocals';
+  part.name = '分离人声 · 快句复核';
   part.role = 'lead';
   part.instrument = 'choir_aahs';
   part.program = 52;
@@ -51,6 +52,13 @@ test('one-beat triplet keeps the landing, can be heard independently, and requir
   await expect(
     modal.getByRole('img', { name: '三等分五线谱' }).locator('.abcjs-triplet').first(),
   ).toBeVisible();
+  for (const frame of await modal.locator('figure svg').all()) {
+    const relativeSpan = await frame.evaluate((svg) => {
+      const heads = [...svg.querySelectorAll('.abcjs-notehead')].map((note) => note.getBoundingClientRect());
+      return (heads.at(-1)!.right - heads[0].left) / svg.getBoundingClientRect().width;
+    });
+    expect(relativeSpan).toBeGreaterThan(0.35);
+  }
   await modal.getByRole('button', { name: '听原写法', exact: true }).click();
   await expect(modal.getByRole('button', { name: '停止原写法' })).toHaveAttribute('aria-pressed', 'true');
   await modal.getByRole('button', { name: '听三等分', exact: true }).click();

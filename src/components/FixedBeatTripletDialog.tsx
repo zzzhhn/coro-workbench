@@ -15,7 +15,14 @@ function Staff({ score, part, bar, name }: { score: ScoreProject; part: string; 
     const node = el.current;
     if (!node) return;
     try {
-      const { abc } = toAbc({ ...score, title: '', composer: '' }, [part], {
+      // The dialog already names the part. Repeating it inside each short staff squeezes the noteheads.
+      const paper = {
+        ...score,
+        title: '',
+        composer: '',
+        parts: score.parts.map((p) => (p.id === part ? { ...p, name: '', shortName: '' } : p)),
+      };
+      const { abc } = toAbc(paper, [part], {
         measureRange: { start: bar, end: bar },
         barsPerSystem: 1,
       });
@@ -25,7 +32,9 @@ function Staff({ score, part, bar, name }: { score: ScoreProject; part: string; 
         staffwidth: 315,
         add_classes: true,
         paddingleft: 4,
-        paddingright: 4,
+        paddingright: 9,
+        paddingtop: 3,
+        paddingbottom: 5,
       });
       setFailed(!node.querySelector('svg'));
     } catch {
@@ -138,7 +147,7 @@ export default function FixedBeatTripletDialog({
     }
   }
   return (
-    <Modal title="一拍内三等分" eyebrow="手工节奏校订" onClose={onClose}>
+    <Modal title="一拍内三等分" eyebrow="手工节奏校订" onClose={onClose} wide>
       <p>
         <strong>
           {part.name} · 第 {bar} 小节
