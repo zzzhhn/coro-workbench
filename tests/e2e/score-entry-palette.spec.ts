@@ -114,7 +114,9 @@ test('the writing palette labels paired note and rest values and groups spans an
   await openDemoWorkspace(page);
   const left = palette(page);
   await expect(left.getByRole('heading', { name: '写谱', exact: true })).toBeVisible();
-  await expect(left.getByRole('button')).toHaveCount(25);
+  const spans = left.getByRole('group', { name: '连音' });
+  const spanTools = ['三连音', '圆滑线', '延音线', '一拍内三等分'];
+  await expect(left.getByRole('button')).toHaveCount(4 + 14 + spanTools.length + 4);
   await expect(tool(page, '选择')).toHaveAttribute('aria-pressed', 'true');
   const input = left.getByRole('group', { name: '音符输入工具' });
   await expect(input.locator('.entry-label > span')).toHaveText(['音符1–7', '时值', '休止⇧1–7']);
@@ -130,7 +132,8 @@ test('the writing palette labels paired note and rest values and groups spans an
     expect(note.x + note.width).toBeLessThan(value.x);
     expect(value.x + value.width).toBeLessThan(rest.x);
   }
-  await expect(left.getByRole('group', { name: '连音' }).getByRole('button')).toHaveCount(3);
+  await expect(spans.getByRole('button')).toHaveCount(spanTools.length);
+  for (const name of spanTools) await expect(spans.getByRole('button', { name, exact: true })).toBeVisible();
   await expect(left.getByRole('group', { name: '记谱声部' }).getByRole('button')).toHaveCount(4);
 });
 
