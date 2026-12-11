@@ -1,4 +1,5 @@
 import { leadOwnershipForPart } from './leadOwnership';
+import { isRecognizedLeadEvent } from './leadEventIdentity';
 import { separatorConflictClips } from './leadPhraseReview';
 import { noteConnections } from './noteConnections';
 import { scoreClock } from './scoreClock';
@@ -60,7 +61,7 @@ export function selectOnsetPreview(source: ScoreProject): { part: ScorePart; cli
     if (!gesture || typeof gesture.noteId !== 'string' || known.has(gesture.noteId) || disputed.has(gesture.noteId)) continue;
     const note = notesById.get(gesture.noteId);
     const targetMidi = gesture.targetMidi === undefined ? legacyTargets?.get(gesture.noteId) : gesture.targetMidi;
-    if (!note || note.midi === null || note.midi !== targetMidi || note.velocity <= 0 || note.origin !== 'transcribed' ||
+    if (!note || note.midi === null || note.midi !== targetMidi || note.velocity <= 0 || !isRecognizedLeadEvent(note) ||
         note.graceBefore?.length || note.ornament || note.articulation || note.fermata || note.tieTo || continuations.has(note.id) ||
         !Number.isFinite(gesture.startBeat) || !Number.isFinite(gesture.durationBeats) ||
         Math.abs(note.start - gesture.startBeat) > 1e-6 || Math.abs(note.duration - gesture.durationBeats) > 1e-6 ||

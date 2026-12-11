@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createBlankProject } from '../src/lib/demo';
-import { transposeProject } from '../src/lib/editor';
+import { modifyNote, transposeProject } from '../src/lib/editor';
+import { setPartStaffLayout } from '../src/lib/scoreTools';
 import { markRejectedLeadRange } from '../src/lib/leadOwnership';
 import { onsetPreviewEnvelope, selectOnsetPreview } from '../src/lib/onsetPreview';
 import type { LeadOnsetGesture, NoteEvent } from '../src/lib/types';
@@ -27,6 +28,25 @@ function fixture() {
 }
 
 describe('measured onset preview', () => {
+  it('retains the same measured curve through a lyric, level or staff edit but not a rewritten attack', () => {
+    const { project, gesture } = fixture();
+    const target = { partId: 'game-vocals', noteId: 'onset' };
+    const word = modifyNote(project, target, { lyric: 'ah' });
+    const level = modifyNote(word, target, { velocity: .58 });
+    const staff = setPartStaffLayout(level, target.partId, 'treble').project;
+    for (const edited of [word, level, staff]) {
+      const event = selectOnsetPreview(edited)?.clips[0];
+      expect(event?.note).toMatchObject({ id: 'onset', midi: 64, lyric: 'ah', origin: 'manual' });
+      expect(event?.gesture).toEqual(gesture);
+    }
+    const shifted = modifyNote(staff, target, { start: 4.25 });
+    expect(selectOnsetPreview(modifyNote(shifted, target, { start: 4 }))).toBeUndefined();
+    expect(selectOnsetPreview(modifyNote(staff, target, { midi: 65 }))).toBeUndefined();
+    expect(selectOnsetPreview(modifyNote(staff, target, { graceBefore: [{ midi: 63, slash: true }] }))).toBeUndefined();
+    expect(selectOnsetPreview(markRejectedLeadRange(staff, 2, 2))).toBeUndefined();
+    expect(project.parts[0].notes[1].origin).toBe('transcribed');
+  });
+
   it('does not present the old recording as a measured attack on a new pitch', () => {
     const {project} = fixture();
     const moved = transposeProject(project, 2);
