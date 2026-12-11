@@ -1,7 +1,6 @@
 """Optional KARA2 lead/backing probe. Caller must supply an isolated vocal stem."""
 from __future__ import annotations
 
-import hashlib
 import json
 import time
 from pathlib import Path
@@ -12,12 +11,18 @@ import soundfile as sf
 import torch
 
 
-KARA2_SHA256 = "f90e997ad60af6bf25bac77ad02f5e127a564d363a2b60ecb41100cd83e4ba12"
+if __package__:
+    from .separator_stems import KARA2_SHA256, file_sha256
+    from .storage import atomic_json
+else:  # Also keep the standalone CLI usable without a package install.
+    from separator_stems import KARA2_SHA256, file_sha256
+    from storage import atomic_json
 
 
 def separate_lead_backing(audio_path: Path, model_path: Path, output_dir: Path, check_cancelled=None) -> dict:
-    if hashlib.sha256(model_path.read_bytes()).hexdigest() != KARA2_SHA256:
+    if file_sha256(model_path) != KARA2_SHA256:
         raise ValueError("KARA2 checkpoint differs from pinned public model")
+    source_hash = file_sha256(audio_path)
     audio, sr = sf.read(audio_path, dtype="float32", always_2d=True)
     if sr != 44100 or audio.shape[1] != 2:
         raise ValueError("KARA2 requires 44100 Hz stereo isolated vocals")
@@ -63,8 +68,11 @@ def separate_lead_backing(audio_path: Path, model_path: Path, output_dir: Path, 
     sf.write(output_dir / "backing.wav", backing.T, sr, subtype="FLOAT")
     reconstruction = lead + 1.065 * backing
     error = float(np.sqrt(np.mean((reconstruction - audio.T) ** 2)))
-    report = {"model": "UVR KARA2 network (musetric time-band ONNX repack)", "sha256": KARA2_SHA256, "input": str(audio_path), "sampleRate": sr, "samples": len(audio), "runtimeSeconds": round(time.monotonic() - started, 3), "chunks": chunks, "leadRms": float(np.sqrt(np.mean(lead ** 2))), "backingRms": float(np.sqrt(np.mean(backing ** 2))), "compensatedReconstructionRmsError": error, "limitations": "Model-specific lead/backing hypotheses; reconstruction identity is arithmetic, not proof of vocal identity or separation quality."}
-    (output_dir / "evidence.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    if file_sha256(audio_path) != source_hash:
+        raise ValueError("Vocal input changed during primary separation")
+    hashes = {"vocals": source_hash, **{role: file_sha256(output_dir / f"{role}.wav") for role in ("lead", "backing")}}
+    report = {"model": "UVR KARA2 network (musetric time-band ONNX repack)", "sha256": KARA2_SHA256, "input": str(audio_path.resolve()), "stemSha256": hashes, "sampleRate": sr, "samples": len(audio), "runtimeSeconds": round(time.monotonic() - started, 3), "chunks": chunks, "leadRms": float(np.sqrt(np.mean(lead ** 2))), "backingRms": float(np.sqrt(np.mean(backing ** 2))), "compensatedReconstructionRmsError": error, "limitations": "Model-specific lead/backing hypotheses; reconstruction identity is arithmetic, not proof of vocal identity or separation quality."}
+    atomic_json(output_dir / "evidence.json", report)
     return report
 
 

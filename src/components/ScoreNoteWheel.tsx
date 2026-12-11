@@ -34,6 +34,7 @@ interface Props {
   onDots: (count: DotCount) => void;
   onArticulation: (value?: NoteArticulation) => void;
   onOrnament: (value?: NoteOrnament) => void;
+  graceEdit?: { label:string; onClick:()=>void };
   onAccidental: (value: Accidental | 'key') => void;
   onFermata: () => void;
   onArpeggio: (value?: 'up' | 'down') => void;
@@ -170,7 +171,7 @@ function focusWheelKey(wheel: HTMLDivElement | null, key?: string) {
 export default function ScoreNoteWheel({
   ref, target, scrollRef, rest, duration, previewing, pitchedStaff, articulation, ornament, accidental, fermata, arpeggio,
   canArpeggiate, canTie, canSlur, tied, slurred, onDuration, onDots, onArticulation, onOrnament, onAccidental,
-  onFermata, onArpeggio, onTie, onSlur, onToggleRest, onDismiss,
+  onFermata, onArpeggio, onTie, onSlur, onToggleRest, onDismiss, graceEdit,
 }: Props) {
   const wheelRef = useRef<HTMLDivElement>(null);
   const [category, setCategory] = useState<string>();
@@ -312,7 +313,11 @@ export default function ScoreNoteWheel({
   } else {
     if (pitchedStaff) categories.push(layer('accidental', 3, '变音', glyphPair('\ue262', '\ue260'), markOptions(accidentalChoices, accidental ?? 'key', onAccidental)));
     categories.push(layer('articulation', 4, '演奏法', glyphPair('\ue4a2', '\ue4a0'), [...markOptions(articulationChoices, articulation, onArticulation), fermataOption]));
-    if (pitchedStaff) categories.push(layer('ornament', 5, '装饰音', glyphPair('\ue566', '\ue56c'), markOptions(ornamentChoices, ornament, onOrnament)));
+    if (pitchedStaff) {
+      const choices=markOptions(ornamentChoices, ornament, onOrnament);
+      if (graceEdit) choices.push({key:'grace-spelling',label:graceEdit.label,caption:graceEdit.label,icon:glyph('\ue560'),onClick:graceEdit.onClick});
+      categories.push(layer('ornament', 5, '装饰音', glyphPair('\ue566', '\ue56c'), choices));
+    }
     if (canArpeggiate) categories.push(layer('arpeggio', 6, '琶音', glyph('\ue63c'), [
       { key: 'up', label: '向上琶音', caption: '向上', icon: glyph('\ue634'), pressed: arpeggio === 'up', onClick: () => onArpeggio('up') },
       { key: 'down', label: '向下琶音', caption: '向下', icon: glyph('\ue635'), pressed: arpeggio === 'down', onClick: () => onArpeggio('down') },

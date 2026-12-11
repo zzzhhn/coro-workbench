@@ -103,18 +103,69 @@ export function selectLeadPhraseCards(source: ScoreProject) {
   }));
 }
 
-/** Only a verified isolated lead stem counts; never fall back to the full vocal stem (`part.stemUrl`). */
-export function isolatedLeadAudioUrl(source: ScoreProject): string | undefined {
-  const value = source.source.analysis?.quality?.leadAudioUrl;
+function branchAudio(value: unknown, branch: 'lead' | 'backing'): string | undefined {
   if (typeof value !== 'string') return undefined;
-  if (
-    /^\/api\/audio\/[a-f0-9]{32}\/stem-lead\.wav$/.test(value) ||
-    /^local:bundle-[a-z0-9-]+$/i.test(value) ||
-    value.startsWith('blob:')
-  ) {
-    return value;
+  const server = /^\/api\/audio\/[a-f0-9]{32}\/stem-(lead|backing)\.wav$/.exec(value);
+  return server?.[1] === branch || /^local:bundle-[a-z0-9-]+$/i.test(value) || value.startsWith('blob:') ? value : undefined;
+}
+
+export function isolatedLeadAudioUrl(source: ScoreProject): string | undefined {
+  return branchAudio(source.source.analysis?.quality?.leadAudioUrl, 'lead');
+}
+
+export function isolatedBackingAudioUrl(source: ScoreProject): string | undefined {
+  const quality = source.source.analysis?.quality;
+  // Older uploads bundled the actual backing stem on this part, without a separate analysis URL.
+  const value = quality?.backingAudioUrl ?? source.parts.find(p => p.id === 'harmony-backing' && p.role === 'harmony')?.stemUrl;
+  if (value === quality?.leadAudioUrl || value === source.originalAudio?.url ||
+      value === source.parts.find(p => p.id === 'game-vocals')?.stemUrl) return undefined;
+  return branchAudio(value, 'backing');
+}
+
+/** A user-selected measure need not be in the automatic top three. Keep all sources on one clock. */
+export function selectedListeningRange(source: ScoreProject, first: number, last: number) {
+  if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || first < 1 || last < first || last > source.measures) return;
+  const audio = source.originalAudio, bar = beatsPerBar(source);
+  const tempo = audio?.tempo ?? source.tempo, offset = audio?.offsetSeconds ?? 0;
+  if (!Number.isFinite(tempo) || tempo <= 0 || !Number.isFinite(offset) || (audio && (!Number.isFinite(audio.duration) || audio.duration <= 0))) return;
+  const startSeconds = Math.max(0, offset + (first - 1) * bar * 60 / tempo);
+  const endSeconds = Math.min(audio?.duration ?? Infinity, offset + last * bar * 60 / tempo);
+  if (endSeconds <= startSeconds) return;
+  return { id: `selected-bars-${first}-${last}`, startSeconds, endSeconds,
+    startBeat: Math.max((first - 1) * bar, (startSeconds - offset) * tempo / 60),
+    endBeat: Math.min(last * bar, (endSeconds - offset) * tempo / 60) };
+}
+
+/** Stored on the recording clock: imported projects may have been edited or assigned a different score tempo. */
+export function separatorConflictOf(source: ScoreProject) {
+  const data=source.source.analysis?.separatorConflictReview;
+  if (source.source.kind!=='audio' || data?.version!=='separator-conflict-1') return;
+  if (data.status==='failed' || data.status==='unavailable') return data;
+  if (data.status!=='checked' || !Number.isFinite(data.durationSeconds) || data.durationSeconds<=0 || data.durationSeconds>86400 ||
+      !Number.isSafeInteger(data.windows) || data.windows<0 || data.windows>10_000) return;
+  const valid=(spans:unknown):spans is [number,number][]=>Array.isArray(spans) && spans.length<=10_000 && spans.every((x,i)=>
+    Array.isArray(x) && x.length===2 && x.every(Number.isFinite) && x[0]>=0 && x[1]>x[0] && x[1]<=data.durationSeconds+1e-5 &&
+    (i===0 || x[0]>=spans[i-1][1]));
+  if (!valid(data.covered) || !valid(data.intervals)) return;
+  let k=0;
+  for (const [a,b] of data.intervals) {
+    while (k<data.covered.length && data.covered[k][1]<=a) k++;
+    if (!data.covered[k] || a<data.covered[k][0] || b>data.covered[k][1]) return;
   }
-  return undefined;
+  return data;
+}
+
+export function separatorConflictClips(source: ScoreProject) {
+  const data=separatorConflictOf(source), audio=source.originalAudio;
+  if (data?.status!=='checked' || !audio) return [];
+  const tempo=audio.tempo??source.tempo, bar=beatsPerBar(source),limit=source.measures*bar;
+  if (!Number.isFinite(tempo) || tempo<=0 || !Number.isFinite(audio.offsetSeconds)) return [];
+  return data.intervals.flatMap(([startSeconds,endSeconds],i)=>{
+    const startBeat=Math.max(0,(startSeconds-audio.offsetSeconds)*tempo/60), endBeat=Math.min(limit,(endSeconds-audio.offsetSeconds)*tempo/60);
+    if (endBeat<=startBeat) return [];
+    return [{id:`separator-cross-${i}`,startBeat,endBeat,startSeconds,endSeconds,
+      startBar:1+Math.floor(startBeat/bar),endBar:Math.max(1,Math.ceil((endBeat-1e-6)/bar))}];
+  });
 }
 
 export function originalPhraseAudioUrl(source: ScoreProject): string | undefined {
@@ -130,7 +181,7 @@ export function recordingBeatRange(
 ): { startBeat: number; endBeat: number; startSeconds: number; endSeconds: number } {
   const audio = source.originalAudio;
   const tempo = audio?.tempo ?? source.tempo;
-  const offset = audio?.offsetSeconds ?? source.source.analysis?.rhythm?.offsetSeconds ?? 0;
+  const offset = audio?.offsetSeconds ?? 0;
   // `phrase.startSeconds` / `endSeconds` are on the source recording timeline; convert with the same
   // offsetSeconds + beat * 60 / sourceTempo inverse that PlaybackEngine uses for `currentTime`.
   const startSeconds = Number.isFinite(phrase.startSeconds)

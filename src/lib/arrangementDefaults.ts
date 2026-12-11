@@ -1,4 +1,5 @@
 import { recommendLeadPart } from './arrange';
+import { audioLeadOwnership, heldLeadTrackId } from './leadOwnership';
 import { chantSourceOptions, defaultChantSelection } from './arrangeSourceChant';
 import type { ArrangementEngine } from './arrangementEngines';
 import { metronomeGrid } from './audio';
@@ -22,6 +23,8 @@ export function arrangementLeadChoices(project: ScoreProject) {
 
 export function preferredArrangementLead(project: ScoreProject) {
   const candidates = arrangementLeadChoices(project);
+  const held = heldLeadTrackId(audioLeadOwnership(project));
+  if (held) return candidates.find(p => p.id === held);
   const confirmed = candidates.filter(part => writtenLead(part) && part.roleSource === 'manual');
   if (confirmed.length) return recommendLeadPart({ ...project, parts: confirmed });
 

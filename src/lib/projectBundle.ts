@@ -2,6 +2,7 @@ import { strFromU8, strToU8, unzip, zip } from 'fflate';
 import type { ScoreProject } from './types';
 import { getLocalAudio, parseProject, registerLocalAssetUrl, saveLocalAudio } from './storage';
 import type { WorkspaceState } from './storage';
+import { checkBundledBranchAudio } from './branchRecordingIdentity';
 
 const MAX_ARCHIVE = 300 * 1024 * 1024;
 const MAX_UNCOMPRESSED = 500 * 1024 * 1024;
@@ -36,6 +37,14 @@ async function readAsset(url: string): Promise<Blob> {
   const response = await fetch(url);
   if (!response.ok) throw new Error('无法读取工程素材。请保持本地服务运行。');
   return response.blob();
+}
+
+/** Play the same bytes that were checked, rather than issuing a second request against a mutable URL. */
+export async function verifiedBranchRecording(url: string, expected: string): Promise<Blob> {
+  const blob = await readAsset(url);
+  if (await assetDigest(new Uint8Array(await blob.arrayBuffer())) !== expected)
+    throw Error('分轨录音指纹不符：当前文件不是识谱所用的那一路。');
+  return blob;
 }
 
 export function originalFileUrl(audio: NonNullable<ScoreProject['originalAudio']>): string {
@@ -151,6 +160,16 @@ export async function createProjectBundle(
         else delete project.source.analysis.quality[key];
       }
     }
+    const duet=project.source.analysis?.anonymousDuetReview;
+    if (duet) for (const side of ['x','y'] as const) {
+      const track=duet[side];
+      if (!track?.audioUrl) continue;
+      if (!includeStems) { delete track.audioUrl;manifest.omissions.push('未打包研究分轨录音；识别谱仍保留。');continue; }
+      const ref=await bundleAsset(track.audioUrl);
+      if (manifest.assets.find(a=>'bundle:'+a.path===ref)?.sha256!==track.sha256) throw Error('研究分轨录音已变化，未导出错配的录音。');
+      track.audioUrl=ref;
+    }
+    checkBundledBranchAudio(project, ref => manifest.assets.find(a=>'bundle:'+a.path===ref)?.sha256);
   }
   files['manifest.json'] = strToU8(JSON.stringify(manifest));
   onProgress('正在压缩便携工程…');
@@ -162,11 +181,12 @@ export async function createProjectBundle(
 }
 
 export async function importProjectBundle(
-  file: File,
+  input: File | Uint8Array,
   options?: { document: WorkspaceState['active']; assetNamespace: string },
 ): Promise<WorkspaceState> {
-  if (file.size > MAX_ARCHIVE) throw new Error('便携工程文件不能超过 300 MB。');
-  const entries = await unpackProjectArchive(new Uint8Array(await file.arrayBuffer()));
+  const fromBytes = input instanceof Uint8Array;
+  if ((fromBytes ? input.byteLength : input.size) > MAX_ARCHIVE) throw new Error('便携工程文件不能超过 300 MB。');
+  const entries = await unpackProjectArchive(fromBytes ? input : new Uint8Array(await input.arrayBuffer()));
   if (!entries['manifest.json'] || entries['manifest.json'].byteLength > 30_000_000)
     throw new Error('没有找到有效的 Coro 工程清单。');
   const manifest = JSON.parse(strFromU8(entries['manifest.json'])) as BundleManifest;
@@ -184,6 +204,7 @@ export async function importProjectBundle(
   const assetKeys = new Map<string, string>();
   const staged: Array<{ key: string; blob: Blob }> = [];
   const references = new Map<string, string>();
+  const fingerprints = new Map<string, string>();
   for (const asset of manifest.assets) {
     if (
       !ENTRY.test(asset.path) ||
@@ -204,8 +225,10 @@ export async function importProjectBundle(
     assetKeys.set(asset.path, key);
     staged.push({ key, blob: new Blob([Uint8Array.from(entries[asset.path])], { type: asset.type }) });
     references.set(`bundle:${asset.path}`, `local:${key}`);
+    if (asset.sha256) fingerprints.set(`bundle:${asset.path}`,asset.sha256);
   }
   const checked = (project: ScoreProject): ScoreProject => {
+    checkBundledBranchAudio(project, ref => fingerprints.get(ref));
     const next = structuredClone(project);
     if (next.originalAudio) {
       const url = references.get(next.originalAudio.url);
@@ -240,6 +263,22 @@ export async function importProjectBundle(
           next.source.analysis.quality[key] = mapped;
         }
       }
+    const duet=next.source.analysis?.anonymousDuetReview;
+    if (duet) {
+      // Edits can invalidate the score clock. Keep that workspace openable: the score reader
+      // rejects stale lines, while the bundle reader always verifies the actual recordings.
+      if (duet.version!=='anonymous-duet-review-1' || !duet.x || !duet.y || duet.x.sha256===duet.y.sha256)
+        throw Error('研究双谱的两路录音身份不完整。');
+      const original=project.originalAudio;
+      if (!original || fingerprints.get(original.fileUrl??original.url)!==duet.uploadSha256 ||
+          fingerprints.get(original.url)!==duet.originalAudioSha256) throw Error('研究双谱和所附原录音的指纹不符。');
+      for (const side of ['x','y'] as const) {
+        const tr=duet[side];if (tr.audioUrl===undefined) continue;
+        const url=references.get(tr.audioUrl);
+        if (!url || fingerprints.get(tr.audioUrl)!==tr.sha256) throw Error('研究分轨与包内录音指纹不符；没有改用其他音轨。');
+        tr.audioUrl=url;
+      }
+    }
     const validated = parseProject(JSON.stringify(next));
     for (const part of validated.parts) if (stems.has(part.id)) part.stemUrl = stems.get(part.id);
     if (pages) validated.source.pages = pages;

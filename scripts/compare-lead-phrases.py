@@ -37,7 +37,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-VERSION = 'lead-phrase-ab-evidence-1'
+VERSION = 'lead-phrase-ab-evidence-2'
 PART_ID = 'game-vocals'
 # Heuristics, not validated limits. The numbers were set before the first real
 # run. One rule was added after it, in the conservative direction: a rest is
@@ -272,8 +272,9 @@ def _quiet(levels: dict) -> bool:
 
 def _branch_note(a: dict | None, b: dict | None, levels: dict) -> str | None:
     """Voice-identity context only; KARA2 branches are hypotheses and decide nothing."""
-    if a and _is(a['combBacking'], 'yes') and not _is(a['combLead'], 'yes'):
-        return 'A 的音高只在 KARA2 伴唱分支里找到，主唱分支里没有；谁是主唱无法由此判定。'
+    for arm,claim in [('A',a),('B',b)]:
+        if claim and _is(claim['combBacking'], 'yes') and not _is(claim['combLead'], 'yes'):
+            return f'{arm} 的音高在 KARA2 伴唱分支里找到，主唱分支证据不足；谁是主唱无法由此判定。'
     lead, backing = levels.get('lead'), levels.get('backing')
     if lead is not None and backing is not None and lead <= LIMITS['branchQuietDb'] and backing > lead + 10:
         return f'这一段 KARA2 主唱分支很弱（{lead} dB），人声几乎都在伴唱分支（{backing} dB）；谁是主唱无法由此判定。'
@@ -345,6 +346,14 @@ def judge_region(region: dict, evidence: Evidence, seconds) -> dict:
                 result['basis'].append(f"B 的音高找不到，但人声 stem 在这里并不安静（{levels.get('vocals')} dB），不能说 A 的休止成立。")
         else:
             result['basis'].append('A 在这里休止；B 的音没有足够的交叉证据。')
+    # Pitch existence and foreground identity are different claims. A tracker
+    # hearing the rival's backing hook is not independent ownership evidence.
+    selected = {'A-supported': a, 'B-supported': b}.get(result['verdict'])
+    if selected is not None and not _is(selected['combLead'], 'yes'):
+        result['pitchEvidenceVerdict'] = result['verdict']
+        result['identityVeto'] = True
+        result['verdict'] = 'unknown'
+        result['basis'].append('能测到这个音，不等于它属于主唱；分离主唱分支没有充分的独立音高支持。保留未分配，不据此判对方是休止。')
     return result
 
 
@@ -404,6 +413,8 @@ def judge_window(regions: list[dict]) -> dict:
     for_b = [r for r in regions if r['verdict'] == 'B-supported']
     if not regions:
         decision, status, reason = 'keep-A', 'identical', 'A 与 B 在这个窗口的音高、休止和起音完全相同。'
+    elif any(r.get('identityVeto') for r in regions):
+        decision, status, reason = 'withhold-endorsement', 'identity-unresolved', '这段有音符能听见，但缺乏主唱归属证据；不把 A 或 B 背书为主线，不改原始转写。'
     elif for_b and not for_a:
         decision, status = 'B-listen-only', 'B-supported'
         reason = '至少一处差异有多项独立测量支持 B，且没有任何一处支持 A；仅建议听审 B，不替换、不拼接。'

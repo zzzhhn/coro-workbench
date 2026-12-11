@@ -135,8 +135,9 @@ def replace_lead(project, notes, audit, job_id, *, raw=False):
     """Replace only the lead, preserving all instrumental and choir parts."""
     result = copy.deepcopy(project)
     old = [p for p in result['parts'] if p['role'] == 'lead']
-    part = {**(old[0] if old else {}), 'id':'game-vocals', 'name':'主唱 · GAME Medium',
-        'shortName':'Vox', 'instrument':'GAME Medium', 'role':'lead', 'clef':'treble',
+    # `lead` is a routing lane, not proof of the singer's identity. This model hears all vocals.
+    part = {**(old[0] if old else {}), 'id':'game-vocals', 'name':'主旋律候选 · 总人声 GAME Medium',
+        'shortName':'Vox', 'instrument':'GAME Medium', 'role':'lead', 'roleSource':'model', 'clef':'treble',
         'program':53, 'color':'#c47758', 'notes':notes, 'muted':False, 'solo':False,
         'volume':.8, 'pan':0, 'stemUrl':f'/api/audio/{job_id}/stem-vocals.wav'}
     result['parts'] = [part] + [p for p in result['parts'] if p['role'] != 'lead']
@@ -235,7 +236,8 @@ def transcribe_lead(directory, project, request, status):
         '-f','f32le','-ac','1','-ar','22050','-'])
     signals = acoustic_evidence(np.frombuffer(pcm,dtype='<f4'),22050,contour)
     status.update(98,'score','正在把 GAME 演唱事件推断为可读节奏，保留真实起音与原始对照。')
-    notes, details = build_singing_notes(events,words,grid,project['key'],signals,nucleus)
+    notes, details = build_singing_notes(events,words,grid,project['key'],signals,nucleus,
+        segments=None if audit['lyricsProvided'] else raw.get('segments'))
     audit.update(scoreNotes=len(notes),notationVersion=details['version'])
     # Evidence only, after notation: the score above cannot depend on it.
     audit['vocalEvidence'] = save_vocal_evidence(directory, stem, raw, audit['lyricsProvided'], status)

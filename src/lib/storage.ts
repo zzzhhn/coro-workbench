@@ -238,5 +238,11 @@ export function parseProject(content: string): ScoreProject {
         delete project.source.analysis.quality[key];
     }
   }
+  const duet=project.source.analysis?.anonymousDuetReview;
+  if (duet) for (const side of ['x','y'] as const) {
+    const track=duet[side];
+    if (track && typeof track==='object' && track.audioUrl!==undefined &&
+        (typeof track.audioUrl!=='string' || !/^local:bundle-[a-z0-9-]+$/i.test(track.audioUrl))) delete track.audioUrl;
+  }
   return project;
 }

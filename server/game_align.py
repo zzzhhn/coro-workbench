@@ -11,7 +11,10 @@ are recorded and do not change the score.
 """
 from __future__ import annotations
 
-VERSION = 'game-align-evidence-1'
+import math
+
+VERSION = 'game-align-evidence-2'
+FRAME_CLOCK = 'game-owned-frames-1'
 
 
 def align_regions(alignment: dict) -> list[dict]:
@@ -47,5 +50,37 @@ def align_regions(alignment: dict) -> list[dict]:
 
 
 def chunk_windows(raw: dict) -> list[list[float]]:
-    """GAME's own inference windows (silence-sliced chunks) in seconds."""
-    return [[s['offsetSeconds'], s['offsetSeconds']+s['durationSeconds']] for s in raw.get('segments', [])]
+    """GAME context bounds, followed by absolute ownership bounds when available."""
+    result = []
+    for segment in raw.get('segments', []):
+        start = segment['offsetSeconds']
+        row = [start, start + segment['durationSeconds']]
+        if 'ownedOnsets' in segment:
+            lo, hi = segment['ownedOnsets']
+            row.extend([start + lo, start + hi])
+        result.append(row)
+    return result
+
+
+def boundary_windows(rows):
+    """Reject overlapping owners; do not manufacture a clock by sorting model frames."""
+    windows = []
+    for row in rows:
+        if (not isinstance(row, (list, tuple)) or len(row) not in (2, 4)
+                or not all(type(x) in (int, float) and math.isfinite(x) for x in row)):
+            raise ValueError('Invalid boundary window')
+        start, end = row[:2]
+        lo, hi = row[-2:]
+        # GAME stores the context duration as float32 and the owned core as float64.
+        if not 0 <= start < end or lo < start - 1e-5 or hi > end + 1e-5:
+            raise ValueError('Owned frames outside GAME context')
+        lo, hi = max(start, lo), min(end, hi)
+        if windows:
+            previous_end = windows[-1][3]
+            if lo < previous_end - 1e-5:
+                raise ValueError('Overlapping text-free boundary evidence has no unique owner')
+            lo = max(lo, previous_end)
+        if not lo < hi:
+            raise ValueError('Empty boundary owner')
+        windows.append((start, end, lo, hi))
+    return windows

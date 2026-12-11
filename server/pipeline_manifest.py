@@ -54,6 +54,9 @@ STAGES = {
     'game-align': ('GAME 词边界对齐（证据）', 'recognition'),
     'backing-game': ('GAME Medium 伴唱主导线', 'recognition'),
     'lead-phrase-review': ('主旋律疑句复核（不改音）', 'presentation'),
+    'separator-crosscheck': ('两种分离器的声部归属分歧（本机研究）','presentation'),
+    'solo-identity-routing': ('分歧段的完整发音暂不交给自动 Solo', 'presentation'),
+    'vocal-branch-scores': ('两条分离人声各自的无词识谱（仅审阅）', 'recognition'),
     'score': ('记谱推断与总谱', 'notation'),
     'complete': ('完成', 'runtime'),
 }
@@ -158,6 +161,13 @@ def build_manifest(directory: Path, request: dict, project: dict | None, runtime
             'leadNotationVersion': game.get('notationVersion'),
             'leadRawEvents': game.get('rawEvents'),
             'leadPhraseReviewVersion': (analysis.get('leadPhraseReview') or {}).get('version'),
+            'leadOwnershipVersion': (analysis.get('leadOwnership') or {}).get('version'),
+            'leadIdentityDisputesVersion': (analysis.get('leadIdentityDisputes') or {}).get('version'),
+            'separatorCrosscheckStatus': (analysis.get('separatorConflictReview') or {}).get('status'),
+            'separatorUnassignedNotes': len({n for i in (analysis.get('leadOwnership') or {}).get('intervals', [])
+                                            if i.get('reason') == 'separator-disagreement' for n in i['noteIds']}),
+            'leadOnsetPreviewCount': len((analysis.get('leadOnsetPreview') or {}).get('gestures') or []),
+            'auditableVocalPairs': len((analysis.get('notationPairReview') or {}).get('pairs') or []),
             'backingHarmony': {k: ((project or {}).get('source', {}).get('analysis', {}).get('backingHarmony') or {}).get(k)
                                for k in ('version', 'status', 'rawEvents', 'scoreNotes')},
         },

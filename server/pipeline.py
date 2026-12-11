@@ -398,10 +398,24 @@ def analyze_audio(directory: Path, request: dict, status: JobStatus) -> dict:
             # Optional addition after the lead is final; failures only warn.
             from .backing_harmony import transcribe_backing_line
             project = transcribe_backing_line(directory, project, request, status)
+            if request.get('branch_scores') is True:
+                from .branch_score_review import attach as attach_branch_scores
+                project = attach_branch_scores(directory, project, request, status)
+            if request.get('vocal_crosscheck') is True:
+                from .separator_conflict import attach as attach_separator_crosscheck
+                project = attach_separator_crosscheck(directory, project, request, status)
         # Warning-only: reads saved evidence after the lead is final and lists
         # phrases to check first. It cannot change notes or fail the upload.
         from .lead_phrase_review import attach_lead_phrase_review
         project = attach_lead_phrase_review(directory, project, status)
+        from .lead_event_anchors import attach_lead_event_anchors
+        project = attach_lead_event_anchors(directory, project, request.get('uploadSha256'))
+        from .vocal_pair_review import attach as attach_vocal_pair_review
+        project = attach_vocal_pair_review(directory, project, request.get('uploadSha256'))
+        if request.get('vocal_crosscheck') is True:
+            from .separator_ownership import attach as attach_separator_ownership
+            status.update(99, 'solo-identity-routing', '核对分轨分歧覆盖的完整发音，标明新 Solo 中需要先听的音。')
+            project = attach_separator_ownership(project, request)
     if not any(part["notes"] for part in project["parts"]):
         raise ValueError("基础模型和主唱模型均未检出可用音符，请换用更清晰的片段；未生成空谱或示例音符。")
     atomic_json(directory / "project.json", project)

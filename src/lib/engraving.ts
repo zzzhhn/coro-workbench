@@ -297,9 +297,11 @@ export function prepareEngravingTune(tune: TuneObject, result: AbcRenderResult, 
   type Pitch = { startTie?: object; endTie?: boolean; pitch: number; midipitch?: number; coroNoteId?: string;
     startSlur?: Array<{ label: number }>; endSlur?: number[] };
   type Event = { el_type: string; startChar?: number; pitches?: Pitch[]; duration?: number; decoration?: string[];
+    gracenotes?: Array<{duration: number; endBeam?: boolean; startSlur?: Array<{label:number}>}>;
     rest?: { type: string }; startTriplet?: number; endTriplet?: boolean; tripletMultiplier?: number; tripletR?: number };
   const occurrences = new Map<string, Array<{ pitch: Pitch; start: number; end: number }>>();
   const hasExplicitSlurs = result.connections?.some(connection => connection.kind === 'slur');
+  let nextGraceSlur = 10001 + (result.connections?.length ?? 0);
   for (const line of tune.lines)
     for (const staff of line.staff ?? [])
       for (const voice of staff.voices ?? [])
@@ -320,9 +322,19 @@ export function prepareEngravingTune(tune: TuneObject, result: AbcRenderResult, 
             event.tripletR = 1;
             event.endTriplet = true;
           }
-          if (!event.pitches || event.startChar === undefined) continue;
+          if (event.startChar === undefined) continue;
           const segment = result.noteSegments[event.startChar];
           if (!segment) continue;
+          if (event.gracenotes && event.gracenotes.length===segment.graceHeads?.length) {
+            for (const [index,g] of event.gracenotes.entries()) {
+              const written=segment.graceHeads[index];
+              // abcjs halves grace durations again when deciding the number of beams.
+              g.duration=2*written.duration;
+              delete g.startSlur;
+              if (index+1<event.gracenotes.length) delete g.endBeam;
+            }
+          }
+          if (!event.pitches) continue;
           // abcjs parses the inverted turn but has no native glyph mapping;
           // reserve the ordinary turn's space and reflect its ink after layout.
           if (event.decoration?.includes('invertedturn'))
@@ -345,6 +357,15 @@ export function prepareEngravingTune(tune: TuneObject, result: AbcRenderResult, 
               .get(key)!
               .push({ pitch, start: segment.start, end: segment.start + segment.duration });
           });
+          const hostPitch=event.pitches[segment.graceHostIndex??0];
+          if (event.gracenotes && event.gracenotes.length === segment.graceHeads?.length && hostPitch) {
+            segment.graceHeads?.forEach((head,index)=>{
+              if (!head.slurToHost) return;
+              const label=nextGraceSlur++;
+              event.gracenotes![index].startSlur=[{label}];
+              (hostPitch.endSlur ??= []).push(label);
+            });
+          }
         }
   for (const segments of occurrences.values()) {
     segments.sort((a, b) => a.start - b.start);
@@ -379,6 +400,41 @@ export interface EngravingBox {
   y: number;
   width: number;
   height: number;
+}
+
+function paintWrittenGraces(systems: SVGSVGElement[], tune: TuneObject, result: AbcRenderResult) {
+  type Ink = { c?: string; scalex?: number; graphelem?: SVGGraphicsElement };
+  const flags = { whole:0, half:0, quarter:0, eighth:1, '16th':2, '32nd':3, '64th':4, '128th':5 };
+  const rendered = new Set(systems);
+  for (const {absEl,svgEl} of tune.getSelectableArray()) {
+    const start=absEl?.abcelem?.startChar;
+    const written=start===undefined ? undefined : result.noteSegments?.[start]?.graceHeads;
+    if (!written || !svgEl || !rendered.has(svgEl.ownerSVGElement!)) continue;
+    const ink=((absEl as unknown as {children:Ink[]}).children??[]).filter(c=>c.graphelem && c.scalex!==undefined && c.scalex<.9);
+    const heads=ink.filter(c=>c.c?.startsWith('noteheads.')).map(c=>c.graphelem!);
+    if (heads.length!==written.length) continue;
+    svgEl.querySelectorAll('[data-coro-grace-extra]').forEach(el=>el.remove());
+    heads.forEach((head,i)=>{
+      const spec=written[i];head.classList.add('coro-grace-head');head.dataset.graceType=spec.type;
+      const box=head.getBBox();
+      if (spec.dots) for (let dot=0;dot<spec.dots;dot++) {
+        const circle=document.createElementNS('http://www.w3.org/2000/svg','circle');
+        circle.setAttribute('cx',String(box.x+box.width+3+3*dot));circle.setAttribute('cy',String(box.y+box.height*.55));
+        circle.setAttribute('r','1');circle.setAttribute('fill','currentColor');circle.setAttribute('data-coro-grace-extra','dot');
+        circle.setAttribute('transform',head.getAttribute('transform')??'');svgEl.append(circle);
+      }
+    });
+    // abcjs always draws one eighth flag on an isolated grace, regardless of its written value.
+    const flag=heads.length===1 ? ink.find(c=>c.c==='flags.u8th')?.graphelem : undefined;
+    if (!flag?.parentNode) continue;
+    const count=flags[written[0].type];
+    if (!count) {flag.remove();continue;}
+    for (let i=1;i<count;i++) {
+      const other=flag.cloneNode(true) as SVGGraphicsElement;
+      other.setAttribute('transform',`translate(0 ${i*2.2}) ${flag.getAttribute('transform')??''}`);
+      other.setAttribute('data-coro-grace-extra','flag');flag.parentNode.insertBefore(other,flag);
+    }
+  }
 }
 
 /** ABC decorations are laid out once for an entire chord. Place each
@@ -471,6 +527,7 @@ export function alignEngravingStaffNames(systems: SVGSVGElement[]): number {
 export function alignEngravingArpeggios(
   systems: SVGSVGElement[], tune?: TuneObject | null, result?: AbcRenderResult,
 ): number {
+  if (tune && result?.hasGraceHeads) paintWrittenGraces(systems,tune,result);
   const directions = new Map<SVGElement, NonNullable<NoteEvent['arpeggioDirection']>>();
   if (result?.noteSegments) for (const { svgEl, absEl } of tune?.getSelectableArray() ?? []) {
     const start = absEl?.abcelem?.startChar;
@@ -490,7 +547,7 @@ export function alignEngravingArpeggios(
     const adjustments: Array<{ segment: SVGPathElement; delta?: number }> = [];
     const arrows: Array<{ note: SVGGElement; pathData: string; direction: 'up' | 'down' }> = [];
     for (const [note, segments] of segmentsByNote) {
-      const heads = [...note.querySelectorAll<SVGGraphicsElement>('.abcjs-notehead')];
+      const heads = [...note.querySelectorAll<SVGGraphicsElement>('.abcjs-notehead:not(.coro-grace-head)')];
       if (!heads.length) continue;
       const headBoxes = heads.map(head => head.getBBox());
       const top = Math.min(...headBoxes.map(box => box.y));

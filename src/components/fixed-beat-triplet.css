@@ -1,0 +1,32 @@
+.entry-spans .fixed-beat-tool {
+  grid-column: 1 / -1;
+  width: 100%;
+  font-size: 0.75rem;
+}
+.fixed-beat-staves {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 14px 0;
+}
+.fixed-beat-staves figure {
+  min-width: 0;
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+}
+.fixed-beat-staves figcaption {
+  font-weight: 600;
+}
+.fixed-beat-staves svg {
+  display: block;
+}
+.fixed-beat-staves button[aria-pressed='true'] {
+  color: var(--panel);
+  background: var(--ink);
+}
+@media (max-width: 600px) {
+  .fixed-beat-staves {
+    grid-template-columns: 1fr;
+  }
+}

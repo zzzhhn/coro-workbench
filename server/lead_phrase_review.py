@@ -162,7 +162,7 @@ def _measure_notes(project: dict, part: dict, evidence: dict) -> tuple[list[dict
             edge_time, edge = np.asarray(boundary['time'], dtype=float), np.asarray(boundary['edge'], dtype=float)
             if edge_time.ndim != 1 or edge.shape != edge_time.shape or len(edge_time) < 2 or not np.isfinite(edge_time).all():
                 raise ValueError
-            order = np.argsort(edge_time, kind='stable')  # GAME chunk windows are not stored in time order
+            order = np.argsort(edge_time, kind='stable')  # Older saved probes concatenated overlapping contexts.
             edge_time, edge = edge_time[order], np.nan_to_num(edge[order])
         except (KeyError, TypeError, ValueError):
             boundary = None
@@ -593,20 +593,42 @@ def attach_lead_phrase_review(directory: Path, project: dict, status=None) -> di
         analysis = result['source'].setdefault('analysis', {})
         analysis['leadPhraseReview'] = review
         quality = analysis.setdefault('quality', {})
-        # The KARA2 lead branch is a separator hypothesis of the vocal stem.
-        # Link it only when this job really saved it; the mixed vocal stem is
-        # never offered as the isolated lead, and a missing file leaves no link.
-        lead = directory / 'stem-lead.wav'
-        if ('leadAudioUrl' not in quality and lead.is_file() and not lead.is_symlink()
-                and isinstance(result.get('id'), str) and JOB_ID.fullmatch(result['id'])):
-            quality['leadAudioUrl'] = f"/api/audio/{result['id']}/stem-lead.wav"
+        # These are separator outputs, not singer identities. Expose each only if it exists.
+        if isinstance(result.get('id'), str) and JOB_ID.fullmatch(result['id']):
+            for branch in ('lead', 'backing'):
+                stem = directory / f'stem-{branch}.wav'
+                if stem.is_file() and not stem.is_symlink():
+                    quality.setdefault(f'{branch}AudioUrl', f"/api/audio/{result['id']}/{stem.name}")
         try:
             atomic_json(directory / EVIDENCE_FILE, diagnostics)
         except (OSError, ValueError):
             logging.exception('Lead phrase diagnostics were not saved; the review itself is kept')
-        return result
+        return _with_lead_ownership(directory, result)
     except Cancelled:
         raise
     except Exception:  # noqa: BLE001 - optional warning layer
         logging.exception('Lead phrase review failed; score kept without it')
         return project
+
+
+def _with_lead_ownership(directory: Path, project: dict) -> dict:
+    """Add the two singer-ownership layers after the review; neither changes a note.
+
+    ``leadOwnership`` lists the phrases located in the KARA2 backing branch,
+    which a Solo must not take as proven lead. ``leadIdentityDisputes`` is a
+    warning for shared-voice phrases where the lead branch carries a different
+    line. They fail independently: a failure keeps whatever was already built.
+    """
+    # Measure performance bends only after ownership checks. The sidecar is
+    # opt-in listening evidence; no step rewrites source events or score notes.
+    for module, hook in (('lead_ownership', 'attach_lead_ownership'),
+                         ('lead_competition', 'attach_lead_identity_disputes'),
+                         ('lead_onset_preview', 'attach_lead_onset_preview')):
+        try:
+            from importlib import import_module
+            project = getattr(import_module(f'.{module}', __package__), hook)(directory, project)
+        except Cancelled:
+            raise
+        except Exception:  # noqa: BLE001 - optional layers
+            logging.exception('%s failed; review kept without it', hook)
+    return project

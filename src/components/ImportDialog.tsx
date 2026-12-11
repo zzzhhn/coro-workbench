@@ -32,6 +32,7 @@ import './workflows.css';
 interface Props {
   onClose: () => void;
   onImport: (project: ScoreProject) => Promise<boolean>;
+  onAudioResult?: (project: ScoreProject) => Promise<boolean>;
   onDemo: () => void;
   onWorkspace: (workspace: WorkspaceState) => Promise<boolean>;
 }
@@ -50,6 +51,8 @@ const stageLabels: Record<string, string> = {
   separating: '分离音轨',
   transcribing: '逐轨转谱',
   'voice-verification': '核对主唱音高',
+  'separator-crosscheck': '交叉核对声部分配',
+  'solo-identity-routing': '核对新 Solo 中未分配的发音',
   harmony: '从伴奏辨识和弦',
   'vocal-notes': '重建主唱词音节奏',
   multi: '联合识别伴奏声部',
@@ -59,7 +62,7 @@ const stageLabels: Record<string, string> = {
   complete: '转谱完成',
 };
 
-export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }: Props) {
+export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo, onWorkspace }: Props) {
   const input = useRef<HTMLInputElement>(null);
   const parsedFile = useRef<{ workspace: WorkspaceState } | { project: ScoreProject } | undefined>(undefined);
   const [file, setFile] = useState<File>();
@@ -68,6 +71,8 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
   const [quality, setQuality] = useState<'auto' | 'raw'>('auto');
   const [chosenDecoder, setChosenDecoder] = useState<VocalDecoder>();
   const [verification, setVerification] = useState<'full' | 'sampled'>('full');
+  const [vocalCrosscheck,setVocalCrosscheck] = useState(false);
+  const [branchScores,setBranchScores] = useState(false);
   const [tempo, setTempo] = useState('');
   const [lyricsLrc, setLyricsLrc] = useState('');
   const [maxSeconds, setMaxSeconds] = useState(600);
@@ -224,7 +229,8 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
             ? result.project
             : undefined;
       if (!project) throw new Error('任务未返回可读取的乐谱。');
-      if (await onImport(project)) forgetPending(result.id);
+      const open = jobKind.current === 'audio' && onAudioResult ? onAudioResult : onImport;
+      if (await open(project)) forgetPending(result.id);
       else {
         setOpenFailed(true);
         setError('当前工程未能切换。识别结果已保留，可以重试打开。');
@@ -344,6 +350,8 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
             decoder: requestDecoder,
             lyricsLrc: requestDecoder === 'game' ? lyricsLrc : undefined,
             verification: separateAuto ? verification : 'full',
+            vocalCrosscheck: mode==='multi' && requestDecoder==='game' && ready('separatorCrosscheck') && vocalCrosscheck,
+            branchScores: mode==='multi' && requestDecoder==='game' && branchScores,
           });
       activeJob.current = created.id;
       try {
@@ -594,7 +602,7 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
                 </select>
                 <small>
                   {decoder === 'game'
-                    ? '固定 Medium 8 步，分离人声后识别音高和起止，再推断记谱节奏。'
+                    ? '固定 Medium 8 步，从总人声提一条旋律候选，不区分成员。轮唱时可以换人接句，叠唱时可能跟到和声。'
                     : decoder === 'phoneme'
                       ? '需安装可选发音边界引擎。已用人工标注清唱对照，复杂混音仍需校对；不会生成歌词。'
                       : decoder === 'rosvot'
@@ -621,6 +629,14 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
               </label>
             </>
           )}
+          {mode==='multi' && requestDecoder==='game' && <label className="check-option">
+            <input type="checkbox" checked={branchScores} disabled={busy} onChange={e=>setBranchScores(e.target.checked)}/>
+            <span>分别识谱：主唱分轨与伴唱分轨<br/><small>多跑一次人声识别，可按小节对照两份无词谱，不改当前 Solo。</small></span>
+          </label>}
+          {mode==='multi' && requestDecoder==='game' && ready('separatorCrosscheck') && <label className="check-option">
+            <input type="checkbox" checked={vocalCrosscheck} disabled={busy} onChange={e=>setVocalCrosscheck(e.target.checked)}/>
+            <span>本机非商业研究：交叉核对主唱/伴唱分轨<br/><small>额外跑一套模型，可能增加数分钟。若两者把同一声音分到相反声部，完整落在分歧段内的发音默认不进新 Solo；原谱保留，可单听核对。</small></span>
+          </label>}
           {requestDecoder === 'game' && (
             <details className="field-label">
               <summary>歌词辅助（可选）</summary>

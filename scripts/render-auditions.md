@@ -1,5 +1,30 @@
 # Audition renderer
 
+## Offline vocal duet
+
+`probe-vocal-duet.py` runs a pinned **third-party** MedleyVox re-training on one total-vocal stem. This is a local research tool, not an upload option or a singer classifier. Obtain `multi_singing_librispeech_138/{vocals.json,vocals.pth}` from the [fixed model snapshot](https://huggingface.co/Cyru5/MedleyVox/tree/5c9e4e0d909e5a006c992b3422901ed416f4e57f); keep the card and upstream notices. Supply an isolated research Python, not a new Torch install in Coro's main venv. Tested on CPU with Python 3.11, torch 2.5.1, asteroid 0.7.0, asteroid-filterbanks 0.4.0, pyloudnorm 0.1.1, librosa 0.10.2.post1, soxr 1.1.0 and soundfile 0.13.1. Neither command fetches models. Use new private output directories and the usual shared analysis lock.
+
+```sh
+.venv/bin/python -m server.analysis_lock -- "$DUET_PYTHON" scripts/probe-vocal-duet.py \
+  "$JOB/stem-vocals.wav" "$DUET_WEIGHTS" "$NEW_BRANCHES" --expected-sha "$VOCAL_SHA256"
+.venv/bin/python -m server.analysis_lock -- .venv/bin/python scripts/score-vocal-duet.py \
+  "$JOB" "$NEW_BRANCHES" "$NEW_SCORES"
+```
+
+The probe folds channels to mono, resamples once to 24 kHz, uses one full pass and preserves relative branch levels. It verifies both checkpoint files before deserialization (`weights_only=True`, strict EMA state), writes two float WAVs in the network's original order and records source/output hashes and native sample bounds. `--start` / `--end` are for **independent** context checks, never automatic chunk stitching. Both outputs may contain the same singer, a backing layer, artefacts, or no usable line. Do not normalize a faint layer to match its partner when judging ownership.
+
+The scoring command accepts only both complete branches of the exact original `stem-vocals.wav` for a finished formal GAME upload. It checks the formal five ONNX fingerprints, key/clock, each branch's file hash, frame count and source binding, then independently runs GAME Medium (8), FCPE and the same text-free notation code as the workbench. `result.json` is a detached score pair with measured and written timing, not a `.coro` project or a KARA2 `branchScoreReview`. Never import it as a verified lead or use its lane order as truth.
+
+To compare those staves in the normal workbench, start with a local `.coro` export of the matching unmodified source score (saved listener decisions and an existing arrangement are allowed). Generate a **new file**, never edit the original job or bundle:
+
+```sh
+.venv/bin/python scripts/package-vocal-duet.py "$BASE_CORO" "$JOB" "$NEW_BRANCHES" "$NEW_SCORES" "$NEW_CORO"
+```
+
+The compiler rechecks the raw model and contour files, reconstructs each written line, verifies the base bundle's source anchors, original assets and notes, and includes the exact upload, decoded original and both model-input WAVs. The SHA-256 printed is for the new bundle, not the source recording. Import it normally, or open a verified local audition link with `doc=source&voices=FIRST-LAST`. Choose the source pair in the branch-score review; only an explicit per-phrase confirmation can change a **subsequent** Solo. The system does not listen on the user's behalf. Local audio and per-note results stay out of the public repository.
+
+**音频主线归属。** `pop-audition.mjs` 默认不把强伴唱证据或听者明确否决的识别音分配给新 Solo。`--include-unverified` 只允许试听模型存疑的音；不能绕过听者否决。自动留空不证明原曲在那里没有人唱。旧工程不推断新标签；原谱、录音与已锁定的编配段落保留。工作台可在原谱「主旋律疑句 → 这一段跟错了声音？」记录原谱小节范围，再重新生成。工程有实测起音曲线时，还可用「试听起音滑音」单独比较 A/B；不是默认装饰符或已验收的新音序。
+
 ## 只验主唱：同一原曲片段与两份 Solo
 
 冻结 `FREEZE.json` 和另一目录的私有盲标映射，再运行实验；不要把映射放入展示页。`scripts/lead-input-candidate.py {replay-a,run-b,verify-b}` 接受 `--freeze FILE --expected-freeze-sha SHA --jobs DATA --song ID`：A 从已保存的原始事件重放，B 才对该作业的分离主唱重新运行 GAME + FCPE。A 的原始工程不覆盖。两臂各在新的目录放置 `arrangement.json`，只包含一个真正的主唱声部；音色、音量、原谱小节长度和节拍时钟必须一致。
@@ -65,3 +90,38 @@ Multiple directory arguments render sequentially in one context. `--cache-root=D
 `--watch DIR` discovers new arrangement directories, ignoring hidden staging directories. `--exclude=DIR_NAME` excludes an input. A `.audio-stop` file in a watched root finishes the current directory and closes the browser. Completed inputs are skipped only when arrangement, rendering fingerprint, soundbank, and every output hash still match. `--verify-buffer` compares the direct-buffer API with the WAV wrapper on the first supplied fixture; use a small synthetic fixture because it performs two extra complete renders.
 
 `AUDITION_COMPATIBLE_RENDERER_SHA256` accepts comma-separated prior sampler hashes only when the caller has separately verified an algorithm-preserving refactor. This imports prior validated manifests while retaining their original renderer provenance and adding a compatibility receipt. It must not be used to conceal a sounding change.
+## Guided Vocal Pitch Probe
+
+This offline diagnostic asks a narrower question than transcription: given a separately performed, known guide voice, can the same part be *located in the current mixture*? It does not infer a foreground singer from an unlabelled mix. It is not part of `npm start` or the upload path. The source-identified benchmark and the rejected wrong-voice gate are described in [the pipeline](../docs/PIPELINE.md#2026-12-11--外部四重唱指定声部与书面倚音分开验收).
+
+```sh
+.venv/bin/python scripts/probe-guided-vocal-f0.py \
+  --mixture local/room-multif0.npz --guide local/guide-fcpe.npz \
+  --clocks local/corresponding-bars.json --output local/voice-probe.json
+```
+
+- Mixture NPZ: `salience` (frequency bins × frames, 0–1), `freqs` (positive Hz), `times` (seconds from start of clip). The study used the Late/Deep Cuesta model. Guide NPZ: Coro FCPE `f0`, `activation`, `time` from a **different take** of the designated voice, never the reference microphone of the test performance.
+- Clock JSON: `mixtureOrigin` and `guideOrigin` locate each clip's time zero in its own recording; `mixtureBars` and `guideBars` contain corresponding bar lines in absolute seconds. For example `{"mixtureOrigin":0,"guideOrigin":0,"mixtureBars":[12,14,16],"guideBars":[8,10.1,12.3]}`. Include the ending line, use a bounded excerpt, and align bars independently from the target pitch. The probe does not estimate bar correspondence.
+- The output contains 20 ms times, the mixture peaks, its unconditioned strongest pitch, guide pitch, and selected mixture pitch. `null` means no pitch could be reported, **not a written rest**. The guide cannot invent a missing peak. Files stay on the machine; an existing output is not overwritten. No annotations, audio files or noncommercial weights ship in this tool.
+
+## VocalSet Trill Probe
+
+`scripts/probe-vocal-trill.py` is an offline experiment, not an upload stage. A is the frozen two-pitch alternation rule. B trains a 300-tree forest on local pitch, relative energy and brightness modulation; no singer ID, file name, register, or duration is used as a feature. Held predictions are immutable. Use Python 3.11 with NumPy, SciPy, soundfile and scikit-learn (evaluated with 1.9.1). Do not load external pickles. `fit` retrains from verified local data and saves predictions, not weights.
+
+Prepared data come from [VocalSet](https://doi.org/10.5281/zenodo.1442513) by Wilkins, Seetharaman, Wahl and Pardo (CC BY 4.0), [pinned mirror](https://huggingface.co/datasets/Bill13579/vocalset-mirror/tree/00fa241c9c941d8f6b1c5e640a1111e0e67a3815). Stage local audio and the corresponding 10 ms FCPE contour from `server/quality_runner.py::extract_f0`; never use manual F0 as input. `selection.json` has `revision` and `rows` with `row`, opaque 16-hex `code`, `singer`, `category`, `positive`, and `split` (`train` or `confirm`). `audio-receipt.json` is a list with one entry per row: `code`, `row`, original file `fileSha256`, decoded mono `pcmSha256`, `rate`, `frames` (hash convention in the script). Keep WAVs in `audio/<code>.wav` and archives with `time`, `f0`, `activation` in `contours/<code>.npz`.
+
+```bash
+python -m server.analysis_lock -- python scripts/probe-vocal-trill.py fit LOCAL_DATA NEW_OUTPUT
+python scripts/probe-vocal-trill.py score LOCAL_DATA NEW_OUTPUT --expected-sha256 HASH_FROM_FIT
+```
+
+This run used vowels a/i/u. Singers F1,F2,F3,F5,F6,F7,M1–M6 were the training pool; F4,F8,F9,M7–M11 were held out. The positive label is `long-trill`; negatives are `long-straight`, `long-trillo`, `long-messa`, `arpeggios-vibrato`, `scales-vibrato`, `arpeggios-straight`, `scales-straight`, `arpeggios-lip_trill`. Missing sample slots are not replaced. Recording-level labels are not timestamps or written ornament truth: this probe cannot authorize inserting a trill into a score. See [the actual results and rejected gate](../docs/PIPELINE.md#技法与谱面分开验证两音交替揉音同音重复).
+## Relay pickups
+
+Offline only: can an explicitly known solo pickup tell us which anonymous output to follow for the rest of **that phrase**? Supply the same mono mix and its complete sample-synchronous anonymous outputs, plus a JSON array of non-overlapping `[startSeconds, endSeconds]` pickups, each 1.5 seconds long. Do not infer a clean pickup from the quieter track. No provided cue means no selection.
+
+```sh
+.venv/bin/python scripts/probe-relay-pickup.py --mix mix.wav --x branch-x.wav --y branch-y.wav --cues pickups.json --out new-results.json
+```
+
+Each half-second block may support one branch or neither; disagreement, silence and indistinguishable copies abstain. Picks reset for every new phrase. The test over known clean pickups still followed the other singer during some overlaps; a pickup match is **not** a foreground label for the later mixture. The script does not rewrite projects, name singers or run on uploads. Keep evaluation stems and annotations out of its inputs.

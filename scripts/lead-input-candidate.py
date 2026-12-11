@@ -177,7 +177,8 @@ def notation(stem: Path, contour: Path, raw: dict, project: dict) -> tuple[list[
     pcm = subprocess.check_output([config.binary('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(stem),
                                    '-f', 'f32le', '-ac', '1', '-ar', '22050', '-'])
     signals = acoustic_evidence(np.frombuffer(pcm, dtype='<f4'), 22050, contour)
-    return (*singing_pipeline.build_singing_notes(events, [], grid, project['key'], signals, None)[:2], native)
+    return (*singing_pipeline.build_singing_notes(events, [], grid, project['key'], signals, None,
+                                                   segments=raw.get('segments'))[:2], native)
 
 
 def window_report(notes: list[dict], windows: list[dict]) -> list[dict]:

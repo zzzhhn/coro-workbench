@@ -7,6 +7,7 @@
 import type { NoteEvent, OmrBox, ScorePart, ScoreProject } from './types';
 import { beatsPerBar, keyPitchAlter, normalizeKey, notePitchSpelling, writtenPitchMidi } from './music';
 import { editId, replaceNotePitch, type Selection } from './editor';
+import { markLeadAwareEdit } from './leadEventIdentity';
 import { pruneNoteConnections } from './editAssociations';
 import { omrReviewOf, sourceRefOf, type OmrIssueKind } from './omrReview';
 import { scoreMeasureOf } from './sourceMap';
@@ -239,7 +240,9 @@ function editNote(
   next.parts[partIndex] = part;
   const note = part.notes[noteIndex];
   edit(note);
-  note.origin = 'manual';
+  const before = current.notes[noteIndex];
+  markLeadAwareEdit(project, part.id, before, note,
+    before.midi === note.midi && before.start === note.start && before.duration === note.duration);
   next.measures = Math.max(next.measures, Math.ceil((note.start + note.duration - EPS) / beatsPerBar(next)));
   if (next.measures > 2048) throw new Error('工程最多支持 2048 小节。');
   part.notes.sort((a, b) => a.start - b.start || (a.midi ?? 0) - (b.midi ?? 0));
@@ -461,6 +464,7 @@ export function commitLyric(
       .notes.find((item) => item.id === selection.noteId)!;
     if (clean) note.lyric = clean;
     else delete note.lyric;
+    markLeadAwareEdit(project, selection.partId, before, note, true);
     next.updatedAt = new Date().toISOString();
   }
   // Lyrics belong to sung attacks: skip rests and the lower tones of a chord.

@@ -75,7 +75,7 @@ import { generateArrangementVersion, generateRecommendedVersion } from './lib/ar
 import { comparisonWindow, rememberChoir } from './lib/arrangementAdvisor';
 import { reviseArrangement } from './lib/arrangementFeedback';
 import AdjustArrangementDialog from './components/AdjustArrangementDialog';
-import { mapArrangementBeat } from './lib/arrangementForm';
+import { mapArrangementBeat, sourceMeasureNumbers } from './lib/arrangementForm';
 import { createBlankProject, createDemoProject } from './lib/demo';
 import {
   changePart,
@@ -117,6 +117,7 @@ import { changeMeter, deleteMeasures, insertMeasures, type MeasureChange } from 
 import {
   TUPLET_PRESETS,
   attacksBetween,
+  fitOneBeatTriplet,
   makeTuplet,
   reflowOnsets,
   removeTuplet,
@@ -141,6 +142,7 @@ import {
 import Inspector from './components/Inspector';
 import ScoreEntryPalette, { EntryModeControls, type EntryMode, type PaperTool } from './components/ScoreEntryPalette';
 import { setNoteArticulation, setNoteOrnament } from './lib/noteMarks';
+import { applyRecognizedGrace, graceEditFor, restoreRecognizedGrace } from './lib/recognizedGrace';
 import { setWheelArpeggio, toggleNoteFermata, wheelChord } from './lib/scoreWheelEdits';
 import ScoreNoteWheel, { type NoteWheelHandle, type NoteWheelTarget } from './components/ScoreNoteWheel';
 import { usePaperPointer } from './components/usePaperPointer';
@@ -154,6 +156,10 @@ import { useScoreZoom } from './components/useScoreZoom';
 import { useWorkspaceMotion } from './components/useWorkspaceMotion';
 import SourceEvidence from './components/SourceEvidence';
 import LeadPhraseDialog from './components/LeadPhraseDialog';
+import OnsetPreview from './components/OnsetPreview';
+import { markRejectedLeadRange, omitLeadInterval, setWholeLeadHold } from './lib/leadOwnership';
+import { confirmBranchPhrase, forgetBranchPhrase } from './lib/confirmedBranch';
+import { recallRepeatedLead, withoutRecalledLead } from './lib/repeatedLeadFeedback';
 import { leadPhraseReviewOf } from './lib/leadPhraseReview';
 import ScoreTools from './components/ScoreTools';
 import RepairDialog from './components/RepairDialog';
@@ -169,6 +175,7 @@ import Modal from './components/Modal';
 import { readOriginalFile, resolveLocalAsset } from './lib/projectBundle';
 import type { LoadedAudition } from './lib/auditionLink';
 import PitchReviewDialog from './components/PitchReviewDialog';
+import FixedBeatTripletDialog, { type BeatTripletEdit } from './components/FixedBeatTripletDialog';
 import VocalRebuildDialog from './components/VocalRebuildDialog';
 import { readPendingVocalRebuild, vocalRebuildSourceId } from './lib/vocalRebuild';
 
@@ -184,6 +191,8 @@ type Dialog =
   | 'source'
   | 'source-evidence'
   | 'lead-phrases'
+  | 'grace-spelling'
+  | 'beat-triplet'
   | 'audio-comparison'
   | 'delete-part'
   | 'repair'
@@ -226,8 +235,9 @@ export default function App({
   const scoreScroll = useRef<HTMLDivElement>(null);
   const dismissNoteWheel = useCallback(() => setNoteWheel(undefined), []);
   const [visiblePart, setVisiblePart] = useState('all');
+  const [entryVoiceRange,setEntryVoiceRange]=useState(audition?.request.voiceRange);
   const [dialog, setDialog] = useState<Dialog>(() =>
-    audition ? undefined : readPendingVocalRebuild(localStorage) ? 'vocal-rebuild' : resumePendingImport && localStorage.getItem(PENDING_ANALYSIS_KEY) ? 'import' : undefined,
+    audition ? (audition.request.voiceRange ? 'lead-phrases' : undefined) : readPendingVocalRebuild(localStorage) ? 'vocal-rebuild' : resumePendingImport && localStorage.getItem(PENDING_ANALYSIS_KEY) ? 'import' : undefined,
   );
   const [openPanel, setOpenPanel] = useState<'parts' | 'inspector' | undefined>();
   usePanelFocus(openPanel, setOpenPanel);
@@ -246,6 +256,7 @@ export default function App({
   const [practicePartId, setPracticePartId] = useState('all');
   const sourceOpen = dialog === 'audio-comparison';
   const availablePhraseReview = useMemo(() => leadPhraseReviewOf(source), [source]);
+  const canReviewLead = availablePhraseReview || (source.source.kind==='audio' && source.parts.some(p=>p.id==='game-vocals'));
   const [chordNavOpen, setChordNavOpen] = useState(false);
   const [arrangeFocusLocks, setArrangeFocusLocks] = useState(false);
   const draftWorker = useRef<Worker | undefined>(undefined);
@@ -258,6 +269,7 @@ export default function App({
   const clearId = useRef(0);
   /** First/last notes of a rhythm span in one lane (⌥-click), for tuplets and re-onset. */
   const [span, setSpan] = useState<{ anchor: Selection; last: Selection }>();
+  const [beatTriplet, setBeatTriplet] = useState<BeatTripletEdit>();
   const clipboard = useRef<Clip | undefined>(undefined);
   const [entryVoice, setEntryVoice] = useState<1 | 2 | 3 | 4>(1);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -387,6 +399,12 @@ export default function App({
     !playingState.playing && !printing && !workspaceSwitching;
   const noteWheelVisible = Boolean(canOpenNoteWheel && selectedEntryNote && selection && noteWheel && !range && !span &&
     noteWheel.partId === selection.partId && noteWheel.noteId === selection.noteId);
+  const graceEdit=useMemo(()=>active==='source' && selection && !range && !span ? graceEditFor(project,selection) : undefined,
+    [active,project,selection,range,span]);
+  const [graceBorrow,setGraceBorrow]=useState<'following'|'previous'>('following');
+  const graceControl=graceEdit ? {label:graceEdit.action==='combine'?'校订为倚音':'还原为两音',onClick:()=>{
+    stopPlayback();dismissNoteWheel();setGraceBorrow(graceEdit.donor?'previous':'following');setDialog('grace-spelling');
+  }} : undefined;
   useEffect(() => {
     if (noteWheel && !noteWheelVisible) dismissNoteWheel();
   }, [noteWheel, noteWheelVisible, dismissNoteWheel]);
@@ -402,6 +420,17 @@ export default function App({
   const totalBeats = project.measures * barLength;
   const currentBar = Math.max(1, Math.min(project.measures, Math.floor(playingState.beat / barLength) + 1));
   const readingBar = followPlayback ? currentBar : Math.min(project.measures, browsedBar);
+  const soloGapReason = useMemo(() => {
+    const report = project.arrangement?.report.leadOwnership;
+    if (active !== 'arrangement' || !report || project.arrangement?.locks?.some(l=>l.first<=readingBar && readingBar<=l.last)) return;
+    const originalBar = sourceMeasureNumbers(project)[readingBar-1];
+    if (!originalBar) return;
+    if (report.branchPhrases?.some(p=>p.firstBar<=originalBar && originalBar<=p.lastBar)) return;
+    const length = beatsPerBar(source), lo=(originalBar-1)*length, hi=originalBar*length;
+    const held=report.intervals.filter(x=>omitLeadInterval(x,report.policy) && x.startBeat<hi && x.endBeat>lo);
+    if (held.some(x=>x.reason==='listener-track-held')) return '听者已停用这版自动主线';
+    if (held.length) return held.some(x=>x.reason==='listener-rejected')?'听者否决了原识别声线':held.some(x=>x.reason==='reanalysis-changed')?'先前否决的时段出现新识别音，尚未核准':'模型无法核准这些音的主唱归属';
+  }, [project,source,active,readingBar]);
   const measureRange = pageSize === 'all' ? undefined : scoreWindow(project.measures, readingBar, pageSize);
   const openingFullScore = pageSize === 'all' && pendingFullScore?.projectId === project.id;
   const visibleMeasures = openingFullScore ? scoreWindow(project.measures, readingBar, defaultPageSize) : measureRange;
@@ -793,11 +822,13 @@ export default function App({
       return false;
     }
   };
-  const importProject = async (next: ScoreProject) => {
+  const importProject = async (next: ScoreProject, newAudio = false) => {
     if (switchingWorkspace.current) return false;
     switchingWorkspace.current = true;
     setWorkspaceSwitching(true);
     try {
+    const recall = newAudio ? recallRepeatedLead(workspaceRef.current.source,next) : {project:next,count:0,reviewCount:0};
+    next = recall.project;
     const incoming: WorkspaceState = { source: next, active: 'source', savedAt: new Date().toISOString() };
     if (!await stash(incoming, true)) return false;
     if (audition) { audition.exit(incoming); return true; }
@@ -810,7 +841,7 @@ export default function App({
     setHistoryVersion((value) => value + 1);
     resetEditor(next);
     setDialog(undefined);
-    notify(`已导入「${next.title}」`);
+    notify(`已导入「${next.title}」${recall.count ? `；已沿用你对此录音 ${recall.count} 个相同识别音的否决。` : ''}${recall.reviewCount ? `另有 ${recall.reviewCount} 个新识别音待复核。` : ''}`);
     return true;
     } finally {
       switchingWorkspace.current = false;
@@ -946,7 +977,7 @@ export default function App({
     }
     if (next.writtenRest && (paperTool !== 'select' || placing || stepEntry || extend || spanClick)) return;
     if (paperTool === 'barline') return;
-    if (paperTool === 'triplet' || paperTool === 'slur' || paperTool === 'tie') {
+    if (paperTool === 'triplet' || paperTool === 'beat-triplet' || paperTool === 'slur' || paperTool === 'tie') {
       pickLinkEndpoint(paperTool, next);
       return;
     }
@@ -1137,6 +1168,22 @@ export default function App({
       notify(cleanError(error), true);
     }
   };
+  const reviewBeatTriplet = (targets: Selection[]) => {
+    try {
+      const change = fitOneBeatTriplet(project, targets);
+      if (!change.changed) {
+        notify('这三个音已经均分一拍。');
+        return true;
+      }
+      stopPlayback();
+      setBeatTriplet({ source: project, targets, change });
+      setDialog('beat-triplet');
+      return true;
+    } catch (error) {
+      notify(cleanError(error), true);
+      return false;
+    }
+  };
   const toggleNoteTie = (part: ScorePart, from: NoteEvent, to: NoteEvent): boolean => {
     const linked = from.tieTo === to.id;
     if (!linked && !canConnectTie(from, to)) {
@@ -1151,7 +1198,7 @@ export default function App({
     notify(`已${linked ? '移除' : '添加'}延音线。`);
     return true;
   };
-  const pickLinkEndpoint = (tool: 'triplet' | 'slur' | 'tie', next: Selection) => {
+  const pickLinkEndpoint = (tool: 'triplet' | 'beat-triplet' | 'slur' | 'tie', next: Selection) => {
     const nextPart = project.parts.find((item) => item.id === next.partId);
     const note = nextPart?.notes.find((item) => item.id === next.noteId);
     if (!note || (tool !== 'triplet' && note.midi === null)) {
@@ -1180,13 +1227,16 @@ export default function App({
     const firstSelection = { partId: next.partId, noteId: first.id };
     const lastSelection = { partId: next.partId, noteId: last.id };
     try {
-      if (tool === 'triplet') {
+      if (tool === 'triplet' || tool === 'beat-triplet') {
         const targets = attacksBetween(project, firstSelection, lastSelection);
         if (targets.length !== 3) {
           notify('三连音需要正好三个起音，请重新点选末音。', true);
           return;
         }
-        applyRhythm(makeTuplet(project, targets), '三连音');
+        if (tool === 'beat-triplet') {
+          if (!reviewBeatTriplet(targets)) return;
+          setPaperTool('select');
+        } else applyRhythm(makeTuplet(project, targets), '三连音');
       } else {
         if (tool === 'tie' && !toggleNoteTie(nextPart, first, last)) return;
         if (tool === 'slur') {
@@ -1783,7 +1833,7 @@ export default function App({
       const target = event.target as HTMLElement;
       if (
         switchingWorkspace.current ||
-        target.closest('[role=combobox], [role=slider], [role=switch], [role=radiogroup], [role=listbox], .queue-detail, .swipe-toast') ||
+        target.closest('dialog[open], [role=combobox], [role=slider], [role=switch], [role=radiogroup], [role=listbox], .queue-detail, .swipe-toast') ||
         target.isContentEditable ||
         ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) ||
         dialog ||
@@ -2295,7 +2345,8 @@ export default function App({
               </>}
             </div>
             <div className="document-tools">
-              {tab === 'workbench' && active === 'source' && availablePhraseReview &&
+              {tab === 'workbench' && active === 'source' && <OnsetPreview source={source} onBeforePlay={()=>stopPlayback()} />}
+              {tab === 'workbench' && active === 'source' && canReviewLead &&
                 <button className="text-button lead-phrase-open" type="button" onClick={() => { stopPlayback(); setDialog('lead-phrases'); }}>主旋律疑句</button>}
               {tab === 'workbench' && <div className="desk-reading-actions">
                 <div className="score-review-tools">
@@ -2641,6 +2692,9 @@ export default function App({
               {project.parts.find((item) => item.id === spanTargets[0]?.partId)?.shortName} · {spanTargets.length} 个起音
             </strong>
             <span>⌥ 点击或 ⌥←→ 调整末尾</span>
+            {spanTargets.length === 3 && (
+              <button type="button" onClick={() => reviewBeatTriplet(spanTargets)} title="保持整拍首尾，先比较两种唱法">一拍内三等分…</button>
+            )}
             {TUPLET_PRESETS.map((preset) => (
               <button key={preset.label} onClick={() => tupletAction(preset)}>
                 {preset.label}
@@ -2677,6 +2731,9 @@ export default function App({
             </button>
           </div>
         )}
+        {soloGapReason && <div className="solo-ownership-note" role="note" aria-label="主唱未分配提示">
+          <strong>第 {readingBar} 小节 · Solo 有音符未分配</strong>　{soloGapReason}。谱面留空不等于原曲休止。
+        </div>}
         <div className="score-desk-frame">
         {activeSymbolTool && tab === 'workbench' && <div className="desk-symbol-status" role="status">
           <span>{activeSymbolTool.label} · {symbolAnchor ? '点同一谱表的结束拍' : activeSymbolTool.id === 'lyrics' ? '点音符填词' : isSpanSymbol(activeSymbolTool) ? '点起始拍，再点结束拍' : '点击谱面放置'}</span>
@@ -2819,6 +2876,7 @@ export default function App({
                 onAccidental={applySelectedAccidental}
                 onArticulation={value => updateProject(setNoteArticulation(project, selection, value))}
                 onOrnament={value => updateProject(setNoteOrnament(project, selection, value))}
+                graceEdit={graceControl}
                 onFermata={() => {
                   try { applyDuration(toggleNoteFermata(project, selection)); }
                   catch (error) { notify(cleanError(error), true); }
@@ -2890,7 +2948,40 @@ export default function App({
             onSeek={seekSource} onPlay={() => togglePlay()} onDownload={() => void downloadOriginal()}
           />
         )}
-        {dialog === 'lead-phrases' && availablePhraseReview && <LeadPhraseDialog source={source} onClose={() => setDialog(undefined)} />}
+      {dialog === 'beat-triplet' && beatTriplet && (
+        <FixedBeatTripletDialog edit={beatTriplet}
+          onClose={() => { setBeatTriplet(undefined); setDialog(undefined); }}
+          onApply={() => {
+            if (project === beatTriplet.source) applyRhythm(beatTriplet.change, '一拍内三等分');
+            else notify('原谱已变化，请重新选择这三个音。', true);
+            setBeatTriplet(undefined);
+            setDialog(undefined);
+          }} />
+      )}
+      {dialog==='grace-spelling' && <Modal title={graceEdit?.action==='restore'?'还原为两个普通音？':'把识别出的前音校订为倚音？'} onClose={()=>setDialog(undefined)}>
+        {graceEdit && selection ? <><p><strong>{part.name} · 第 {Math.floor(graceEdit.prefix.start/beatsPerBar(project))+1} 小节</strong></p>
+          <p>{pitchName(graceEdit.prefix.midi!)} → {pitchName(graceEdit.host.midi!)}。{graceEdit.action==='restore'
+            ?'恢复保存的两枚识别音和原有起拍。':'将前音写成后一音前的斜线小符头；这两个音的音高、实际起唱时间和收音不变。'}</p>
+          {graceEdit.action==='combine' && <fieldset><legend>落音的书写拍位</legend>
+            {graceEdit.donor && <label className="check-option"><input type="radio" name="grace-clock" checked={graceBorrow==='previous'} onChange={()=>setGraceBorrow('previous')}/>保持落音原拍：倚音从前一音借时</label>}
+            <label className="check-option"><input type="radio" name="grace-clock" checked={graceBorrow==='following'} onChange={()=>setGraceBorrow('following')}/>在短音原拍写落音：倚音从落音借时</label>
+          </fieldset>}
+          <p>只改这一句的书写，不改变别的声部或已经生成的编配。这是你的校订，不是模型确认。</p>
+          <div className="modal-actions"><button className="secondary-button" onClick={()=>setDialog(undefined)}>保持原样</button>
+            <button className="primary-button" onClick={()=>{try{
+              const restore=graceEdit.action==='restore';const next=restore?restoreRecognizedGrace(project,selection):applyRecognizedGrace(project,selection,graceBorrow);
+              updateProject(next);setSelection({partId:selection.partId,noteId:restore?graceEdit.prefix.id:graceEdit.host.id});
+              setDialog(undefined);notify(restore?'已恢复原识别的两枚音。':'已校订为倚音，原有两个起音都保留。');
+            }catch(e){setDialog(undefined);notify(cleanError(e),true);}}}>{graceEdit.action==='restore'?'确认还原两音':'确认写成倚音'}</button></div></>
+          : <><p>当前选中的音已变化，未改动乐谱。</p><button onClick={()=>setDialog(undefined)}>回到乐谱</button></>}
+      </Modal>}
+        {dialog === 'lead-phrases' && active === 'source' && canReviewLead && <LeadPhraseDialog source={source} initialScores={!!entryVoiceRange} initialRange={entryVoiceRange ?? (range?[range.startBar,range.endBar]:[readingBar,readingBar])}
+          onReject={(first,last)=>updateProject(markRejectedLeadRange(source,first,last))}
+          onTrackHold={hold=>updateProject(setWholeLeadHold(source,hold))}
+          onChoose={(first,last,side)=>updateProject(confirmBranchPhrase(source,first,last,side))}
+          onForgetChoice={(first,last)=>updateProject(forgetBranchPhrase(source,first,last))}
+          onArrangeChoice={()=>{setEntryVoiceRange(undefined);openArrangement();}}
+          onForgetRecalled={()=>updateProject(withoutRecalledLead(source))} onClose={() => {setEntryVoiceRange(undefined);setDialog(undefined);}} />}
         {dialog === 'source-evidence' && (
           <SourceEvidence
             project={project}
@@ -2930,6 +3021,7 @@ export default function App({
         <button className="panel-scrim" tabIndex={-1} aria-label="关闭侧边面板" onClick={() => setOpenPanel(undefined)} />
       )}
       {tab === 'workbench' && <Inspector
+        graceEdit={graceControl}
         onDismiss={openPanel === 'inspector' ? () => setOpenPanel(undefined) : undefined}
         project={project}
         part={part}
@@ -3038,6 +3130,7 @@ export default function App({
         <ImportDialog
           onClose={() => setDialog(undefined)}
           onImport={importProject}
+          onAudioResult={next => importProject(next,true)}
           onWorkspace={state => openWorkspace(state, true)}
           onDemo={() => {
             generatedDemo.current = undefined;

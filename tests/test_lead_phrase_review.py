@@ -265,18 +265,22 @@ def test_the_hook_adds_only_the_review_and_writes_path_free_diagnostics(tmp_path
     assert json.dumps(analysis['leadPhraseReview'], ensure_ascii=False).count(str(tmp_path)) == 0
 
 
-def test_the_isolated_lead_link_is_added_only_for_a_saved_lead_branch(tmp_path):
+def test_isolated_links_are_added_only_for_their_own_saved_branch(tmp_path):
     project, evidence = song()
     save_job(tmp_path, project, evidence, lead_stem=True)
     result = attach_lead_phrase_review(tmp_path, project)
     quality = result['source']['analysis']['quality']
-    assert quality == {'leadAudioUrl': f'/api/audio/{JOB}/stem-lead.wav'}
+    assert quality == {f'{branch}AudioUrl': f'/api/audio/{JOB}/stem-{branch}.wav' for branch in ('lead', 'backing')}
     assert result['source']['analysis']['leadPhraseReview']['phrases'] == []
     assert load_evidence(tmp_path)['envelopes'].keys() == {'vocals', 'hop', 'lead', 'backing'}
     # An existing link from the identity stage is kept as it is.
-    project['source']['analysis']['quality'] = {'leadAudioUrl': 'local:bundle-1'}
+    project['source']['analysis']['quality'] = {'leadAudioUrl': 'local:bundle-1', 'backingAudioUrl': 'local:bundle-2'}
     kept = attach_lead_phrase_review(tmp_path, project)
-    assert kept['source']['analysis']['quality']['leadAudioUrl'] == 'local:bundle-1'
+    assert kept['source']['analysis']['quality'] == project['source']['analysis']['quality']
+    del project['source']['analysis']['quality']
+    (tmp_path / 'stem-backing.wav').unlink()
+    (tmp_path / 'stem-backing.wav').symlink_to(tmp_path / 'stem-lead.wav')
+    assert 'backingAudioUrl' not in attach_lead_phrase_review(tmp_path, project)['source']['analysis']['quality']
 
 
 def test_unreadable_evidence_and_internal_errors_never_change_or_fail_the_upload(tmp_path, monkeypatch):

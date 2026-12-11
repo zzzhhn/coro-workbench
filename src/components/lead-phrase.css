@@ -3,8 +3,31 @@
 .lead-phrase-review article small { color: var(--muted); }
 .lead-phrase-review article h3 { margin: 3px 0 8px; color: var(--ink); }
 .lead-phrase-buttons { display:flex; flex-wrap:wrap; gap:6px; }
+.crosscheck-phrase { margin: 9px 0; }
+.crosscheck-phrase .lead-phrase-buttons { margin-top: 4px; }
 .lead-phrase-buttons [aria-pressed=true] { color:var(--panel); background:var(--ink); }
 .lead-phrase-review details { font-size: 12px; margin:8px 0 0; }
 .lead-phrase-review summary { cursor:pointer; color:var(--accent); }
 .lead-phrase-review ul { padding-inline-start:20px; }
 .document-tools .lead-phrase-open { color:var(--accent); white-space:nowrap; font-size:12px; }
+.lead-phrase-review .phrase-feedback { margin-top:16px; border-top:1px solid var(--line); padding-top:12px; }
+.phrase-feedback .lead-phrase-buttons { margin:8px 0; }
+.phrase-feedback input { width:5em; margin-left:5px; }
+.solo-ownership-note { padding:5px 14px; border-bottom:1px solid var(--line); font-size:12px; color:var(--muted); background:var(--soft); }
+.solo-ownership-note strong { color:var(--accent); }
+.branch-review { margin-block:12px; padding-block:10px; border-block:1px solid var(--line); }
+.branch-review input { width:4.5em; margin-inline-start:6px; }
+.branch-scores { margin-top:10px; }
+.branch-scores figure { margin:12px 0; border-left:2px solid var(--line); padding:0 0 5px 10px; }
+.branch-scores figcaption { color:var(--ink); font-weight:600; }
+.branch-score-staff { color:var(--ink); max-width:620px; }
+.branch-score-staff svg { display:block; }
+.branch-scores small { display:block; color:var(--muted); }
+.branch-score-header p { margin:8px 0; }
+.branch-scores button[aria-pressed=true] { color:var(--panel); background:var(--ink); }
+.branch-choice-confirm,.branch-choice-list { margin:12px 0; padding:10px 12px; border-inline-start:2px solid var(--accent); background:var(--soft); }
+.branch-choice-confirm p { margin:6px 0 10px; color:var(--muted); }
+.notation-pair-review { margin-block:14px; }
+.pair-observation { border-left:2px solid var(--line-strong); padding:0 10px 8px; margin:10px 0; }
+.pair-observation p { margin:5px 0; }
+.pair-observation button[aria-pressed='true'] { color:var(--panel); background:var(--ink); }

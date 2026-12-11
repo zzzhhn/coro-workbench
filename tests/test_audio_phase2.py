@@ -124,10 +124,9 @@ def test_kara_host_zero_backing_preserves_input(tmp_path, monkeypatch):
     import server.lead_separation as module
     model = tmp_path / "model.onnx"
     model.write_bytes(b"fake test model; no real inference")
-    class Hash:
-        def hexdigest(self):
-            return module.KARA2_SHA256
-    monkeypatch.setattr(module.hashlib, "sha256", lambda _: Hash())
+    import hashlib
+    import json
+    monkeypatch.setattr(module, "KARA2_SHA256", hashlib.sha256(model.read_bytes()).hexdigest())
     class Session:
         def __init__(self, *args, **kwargs):
             pass
@@ -145,6 +144,10 @@ def test_kara_host_zero_backing_preserves_input(tmp_path, monkeypatch):
     assert sr == 44100 and lead.shape == waveform.shape
     np.testing.assert_allclose(lead, waveform, atol=1e-7)
     assert report["compensatedReconstructionRmsError"] < 1e-7
+    paths = {"vocals": source, "lead": tmp_path / "out/lead.wav", "backing": tmp_path / "out/backing.wav"}
+    expected = {role: hashlib.sha256(path.read_bytes()).hexdigest() for role, path in paths.items()}
+    assert report["stemSha256"] == expected
+    assert json.loads((tmp_path / "out/evidence.json").read_text())["stemSha256"] == expected
 
 
 def test_dense_uncertainty_merge_retains_different_reasons():

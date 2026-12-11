@@ -19,7 +19,7 @@ export default function AuditionGate() {
   const [nextWorkspace, setNextWorkspace] = useState<WorkspaceState>();
   const exit = useCallback((next?: WorkspaceState) => {
     const url = new URL(location.href);
-    for (const param of ['audition', 'sha256', 'doc']) url.searchParams.delete(param);
+    for (const param of ['audition', 'sha256', 'doc','voices']) url.searchParams.delete(param);
     history.replaceState(history.state, '', url.pathname + url.search + url.hash);
     setNextWorkspace(next);
     setExited(true);

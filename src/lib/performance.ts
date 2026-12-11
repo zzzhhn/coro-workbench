@@ -4,6 +4,8 @@ import { tiedPerformanceNotes } from './noteConnections';
 import type { NoteEvent, ScorePart } from './types';
 import { lookupSymbol, signatureAt } from './symbolTools';
 import { ornamentNeighbour } from './music';
+import { GRACE_ATTACK, graceAttack, graceFromPrevious, type PerformedNote } from './graceNotes';
+import { symbolOctaveOffset } from './musicXmlSymbols';
 
 /** Damper pedal: a released key keeps sounding while the pedal is down, until
  * the pedal lifts or the same key is struck again. Written values stay the
@@ -130,19 +132,26 @@ export function performanceNotes(part: ScorePart, tempo: number, scoreEnd?: numb
       if (delay > 0) notes[index] = { ...note, start: note.start + delay, duration: note.duration - delay };
     });
   }
-  if (!notes.some(note => note.ornament)) return notes;
+  if (!notes.some(note => note.ornament || note.graceBefore?.length)) return notes;
   const originals = new Map(part.notes.map(note => [note.id, note]));
-  return notes.flatMap(note => note.ornament ? realizeOrnament(note, originals.get(note.id)!, part, tempo, key) : [note]);
+  const previous=graceFromPrevious(notes,originals,part);
+  return notes.flatMap(scheduled => {
+    const note=previous.trimmed.get(scheduled.id)??scheduled;
+    const original = originals.get(note.id)!;
+    const shift = note.midi !== null && original.midi !== null ? note.midi-original.midi : symbolOctaveOffset(part,original);
+    const {heads,host} = graceAttack(note,original,tempo,shift);
+    return [...(previous.before.get(note.id)??[]),...heads,...(host.ornament ? realizeOrnament(host,original,part,tempo,key) : [host])];
+  });
 }
 
 /** A GM channel cannot keep two overlapping voices of the same pitch
  * independent. Keep the unornamented chord tone sounding through the overlap. */
 export function midiPerformanceNotes(part: ScorePart, tempo: number, scoreEnd: number, key: string): NoteEvent[] {
-  const notes = performanceNotes(part, tempo, scoreEnd, key);
-  if (part.role === 'percussion' || !notes.some(note => note.ornament)) return notes;
+  const notes: PerformedNote[] = performanceNotes(part, tempo, scoreEnd, key);
+  if (part.role === 'percussion' || !notes.some(note => note.ornament || note[GRACE_ATTACK])) return notes;
   const held = new Map<number, Array<{ start: number; end: number }>>();
   for (const note of notes) {
-    if (note.midi === null || note.ornament || note.velocity <= 0) continue;
+    if (note.midi === null || note.ornament || note[GRACE_ATTACK] || note.velocity <= 0) continue;
     const span = { start: note.start, end: note.start + note.duration * noteGateRatio(note) };
     const spans = held.get(note.midi);
     if (spans) spans.push(span);
@@ -160,7 +169,7 @@ export function midiPerformanceNotes(part: ScorePart, tempo: number, scoreEnd: n
     held.set(midi, merged);
   }
   return notes.filter(note => {
-    if (!note.ornament || note.midi === null) return true;
+    if ((!note.ornament && !note[GRACE_ATTACK]) || note.midi === null) return true;
     const spans = held.get(note.midi);
     if (!spans) return true;
     let first = 0, last = spans.length;

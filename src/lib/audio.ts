@@ -1,10 +1,12 @@
 import type { NoteEvent, ScorePart, ScoreProject } from './types';
+import { GRACE_ATTACK, ORIGINAL_ATTACK, type PerformedNote } from './graceNotes';
 import { validateProject } from './music';
 import { noteAttackAccent, noteGateRatio, notePlaybackLevel } from './dynamics';
 import { performanceNotes } from './performance';
 import { scoreClock } from './scoreClock';
 import { scheduleDrumHit } from './drumKitAudio';
 import { vocalStroke } from './vocalPercussionAudio';
+import { onsetPreviewEnvelope, type OnsetPreviewClip } from './onsetPreview';
 
 type Context = AudioContext | OfflineAudioContext;
 type Bank = Record<string, string>;
@@ -139,7 +141,7 @@ export function sampleRequests(
   for (const part of project.parts) {
     if (part.role === 'percussion') continue;
     const bank = bankFor(part);
-    const notes = part.notes.some(note => note.ornament)
+    const notes = part.notes.some(note => note.ornament || note.graceBefore?.length)
       ? performanceNotes(part, project.tempo, project.measures * quarterBeats(project), project.key)
       : part.notes;
     for (const note of notes) {
@@ -198,6 +200,7 @@ function scheduleNote(
   time: number,
   duration: number,
   offsetSeconds = 0,
+  onset?: ReadonlyArray<{ seconds: number; cents: number }>,
 ): AudioScheduledSourceNode[] {
   if (note.midi === null || duration <= 0) return [];
   const volume = notePlaybackLevel(note);
@@ -216,6 +219,10 @@ function scheduleNote(
   source.buffer = buffer;
   const clamped = Math.max(21, Math.min(108, note.midi));
   source.playbackRate.value = Math.pow(2, (note.midi - clamped) / 12);
+  if (onset?.length) {
+    source.detune.setValueAtTime(onset[0].cents, time);
+    for (const point of onset) source.detune.linearRampToValueAtTime(point.cents, time + point.seconds);
+  }
   const sustained = [
     'violin',
     'cello',
@@ -239,10 +246,12 @@ function scheduleNote(
     source.loopEnd = buffer.duration * 0.7;
   }
   const gain = context.createGain();
-  const attack = Math.min(sustained ? 0.045 : 0.005, note.ornament ? duration * .2 : Infinity);
+  const performed=note as PerformedNote;
+  const ornamental = note.ornament || (performed[GRACE_ATTACK] && !performed[ORIGINAL_ATTACK]);
+  const attack = Math.min(sustained ? 0.045 : 0.005, ornamental ? duration * .2 : Infinity);
   const gate = note.articulation === undefined || note.articulation === 'accent' ? .94 : noteGateRatio(note);
   const hold = Math.max(attack, duration * gate);
-  const release = note.ornament ? Math.min(.025, duration * .35) : bank === 'acoustic_grand_piano' ? 0.2 : 0.09;
+  const release = ornamental ? Math.min(.025, duration * .35) : bank === 'acoustic_grand_piano' ? 0.2 : 0.09;
   gain.gain.setValueAtTime(0, time);
   gain.gain.linearRampToValueAtTime(
     attackVolume,
@@ -867,6 +876,109 @@ export async function renderProjectAudioBuffer(
   }
   const buffer = await context.startRendering();
   return buffer;
+}
+
+export type OnsetPreviewMode = 'written' | 'measured';
+
+export async function renderOnsetPreviewBuffers(project: ScoreProject, part: ScorePart, clip: OnsetPreviewClip,
+  sampleRate: number): Promise<Record<OnsetPreviewMode, AudioBuffer>> {
+  const clock = scoreClock(project);
+  const from = clock.seconds(clip.from);
+  const end = clock.seconds(clip.to);
+  const frames = Math.ceil((end - from + .16) * sampleRate);
+  const contexts = {
+    written: new OfflineAudioContext(1, frames, sampleRate),
+    measured: new OfflineAudioContext(1, frames, sampleRate),
+  };
+  const notes = performanceNotes(part, project.tempo, project.measures * quarterBeats(project), project.key)
+    .filter(note => note.midi !== null && note.start < clip.to && note.start + note.duration > clip.from);
+  const bank = bankFor(part);
+  const pitches = new Set(notes.flatMap(note => note.midi === null ? [] : [note.midi]));
+  await decodeAll(contexts.written, [...pitches].map(midi => [bank, midi]));
+  const recordedDuration = clip.gesture.durationBeats * 60 / (project.originalAudio?.tempo ?? project.tempo);
+  const scheduledDuration = clock.seconds(clip.note.start + clip.note.duration) - clock.seconds(clip.note.start);
+  const points = onsetPreviewEnvelope(clip.gesture, recordedDuration, scheduledDuration);
+  for (const [mode, context] of Object.entries(contexts)) {
+    const gain = context.createGain();
+    gain.gain.value = .64 * part.volume;
+    gain.connect(context.destination);
+    for (const note of notes) {
+      const attack = clock.seconds(note.start);
+      const release = clock.seconds(note.start + note.duration);
+      const start = Math.max(from, attack);
+      const length = Math.min(end, release) - start;
+      const envelope = mode === 'measured' && note.id === clip.note.id ? points : undefined;
+      scheduleNote(context, gain, part, note, .015 + start - from, length, start - attack, envelope);
+    }
+  }
+  const [written, measured] = await Promise.all([contexts.written.startRendering(), contexts.measured.startRendering()]);
+  return { written, measured };
+}
+
+/** Both buffers share one clock. Only the selected buffer is audible. */
+export class OnsetPreviewPlayer {
+  private context?: AudioContext;
+  private generation = 0;
+  private mode: OnsetPreviewMode = 'written';
+  private nodes?: Record<OnsetPreviewMode, { source: AudioBufferSourceNode; gain: GainNode }>;
+
+  select(mode: OnsetPreviewMode) {
+    this.mode = mode;
+    if (!this.nodes || !this.context) return;
+    for (const [name, node] of Object.entries(this.nodes))
+      node.gain.gain.setValueAtTime(mode === name ? 1 : 0, this.context.currentTime);
+  }
+
+  async play(project: ScoreProject, part: ScorePart, clip: OnsetPreviewClip, onEnd: () => void) {
+    this.stop();
+    const token = this.generation;
+    const state = this.context?.state as string | undefined;
+    if (state === 'closed' || state === 'interrupted') {
+      if (state === 'interrupted') void this.context?.close().catch(() => undefined);
+      this.context = undefined;
+    }
+    const context = this.context ??= new AudioContext();
+    // Claim the output before the first wait so this also works after a tap in Safari.
+    if (context.state === 'suspended') await context.resume();
+    if (token !== this.generation) return;
+    const buffers = await renderOnsetPreviewBuffers(project, part, clip, context.sampleRate);
+    if (token !== this.generation) return;
+    const build = (mode: OnsetPreviewMode) => {
+      const source = context.createBufferSource();
+      source.buffer = buffers[mode];
+      const gain = context.createGain();
+      gain.gain.value = mode === this.mode ? 1 : 0;
+      source.connect(gain);
+      gain.connect(context.destination);
+      return { source, gain };
+    };
+    this.nodes = { written: build('written'), measured: build('measured') };
+    this.nodes.written.source.onended = () => {
+      this.stop();
+      onEnd();
+    };
+    const at = context.currentTime + .012;
+    this.nodes.written.source.start(at);
+    this.nodes.measured.source.start(at);
+  }
+
+  stop() {
+    this.generation++;
+    if (!this.nodes) return;
+    for (const { source, gain } of Object.values(this.nodes)) {
+      source.onended = null;
+      source.stop();
+      source.disconnect();
+      gain.disconnect();
+    }
+    this.nodes = undefined;
+  }
+
+  dispose() {
+    this.stop();
+    if (this.context && this.context.state !== 'closed') void this.context.close().catch(() => undefined);
+    this.context = undefined;
+  }
 }
 
 export async function renderProjectAudio(

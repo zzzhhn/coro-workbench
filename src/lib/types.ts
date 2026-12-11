@@ -13,6 +13,23 @@ export interface WrittenPitch {
   explicit?: boolean;
 }
 
+/** An explicitly written grace head. No score beat is consumed by this head. */
+export interface GraceNote {
+  midi: number;
+  /** Move the grace interval with a transposed host; absent for a rest. */
+  hostMidi?: number;
+  writtenPitch?: WrittenPitch;
+  type?: 'whole' | 'half' | 'quarter' | 'eighth' | '16th' | '32nd' | '64th' | '128th';
+  dots?: number;
+  slash?: boolean;
+  stealFollowing?: number;
+  stealPrevious?: number;
+  makeTimeBeats?: number;
+  slurToHost?: boolean;
+  /** A spelling edit retains the original sampled attack rather than shortening its envelope. */
+  preserveAttack?: true;
+}
+
 /** Written rhythm of a MusicXML tuplet. The note's own time remains the playback clock. */
 export interface SourceTuplet {
   group: string;
@@ -31,12 +48,15 @@ export interface NoteEvent {
   writtenPitch?: WrittenPitch;
   /** Last pitch of a manually converted rest, restored when it becomes a note. */
   restMidi?: number;
+  graceBefore?: GraceNote[];
   start: number;
   duration: number;
   velocity: number;
   lyric?: string;
   confidence?: number;
   origin?: NoteOrigin;
+  /** A manually annotated GAME lead can still be the same recognized acoustic event. */
+  retainedLeadEvent?: { id: string; midi: number; start: number; duration: number };
   articulation?: NoteArticulation;
   ornament?: NoteOrnament;
   fermata?: boolean;
@@ -186,6 +206,69 @@ export interface OmrReview {
   }>;
 }
 
+export type LeadOwnershipInterval = {
+  startBeat: number;
+  endBeat: number;
+  noteIds: string[];
+} & (
+  | { reason: 'backing-dominant' | 'competing-voices' | 'reanalysis-changed' | 'separator-disagreement' | 'listener-track-held' }
+  | { reason: 'listener-rejected'; firstBar: number; lastBar: number; via?: 'identical-upload' }
+);
+
+/** Model evidence and explicit listener decisions, keyed to the original GAME notes. */
+export interface LeadOwnership {
+  version: 'lead-ownership-1';
+  partId: 'game-vocals';
+  intervals: LeadOwnershipInterval[];
+}
+
+export type SeparatorConflictReview =
+  | {version:'separator-conflict-1'; status:'unavailable'|'failed'}
+  | {version:'separator-conflict-1'; status:'checked'; durationSeconds:number; windows:number;
+     covered:[number,number][]; intervals:[number,number][]; sourceVocalSha256?:string; uploadSha256?:string};
+
+export interface BranchWrittenNote {
+  id: string; midi: number; start: number; duration: number; sourceStartMs: number; sourceEndMs: number;
+}
+export type VocalReviewSide = 'lead'|'backing'|'x'|'y';
+export interface AnonymousDuetReview {
+  version:'anonymous-duet-review-1'; uploadSha256:string; originalAudioSha256:string; sourceVocalSha256:string; receiptSha256:string; modelSha256:string;
+  notation:string; bpm:number; offsetSeconds:number; durationSeconds:number; key:string; timeSignature:[number,number];
+  x:{sha256:string;audioUrl?:string;notes:BranchWrittenNote[]}; y:{sha256:string;audioUrl?:string;notes:BranchWrittenNote[]};
+}
+export interface ConfirmedBranchPhrase {
+  firstBar:number; lastBar:number; branch:VocalReviewSide; uploadSha256:string;
+  /** Exact snapshots of the written source and the proposed phrase, not a whole-stem preference. */
+  sourceSnapshot:string; branchSnapshot:string;
+}
+export type BranchScoreReview =
+  | {version:'vocal-branch-scores-1'; status:'failed'}
+  | {version:'vocal-branch-scores-1'; status:'ready'; uploadSha256:string; bpm:number; offsetSeconds:number;
+     durationSeconds:number; key:string; timeSignature:[number,number]; lead:BranchWrittenNote[]; backing:BranchWrittenNote[];
+     stemSha256?:{vocals:string;lead:string;backing:string}};
+
+export interface LeadOnsetGesture {
+  noteId: string;
+  /** Concert MIDI of the measured landing; older uploads may carry it only in leadEventAnchors. */
+  targetMidi?: number;
+  startBeat: number;
+  durationBeats: number;
+  direction: 'up' | 'down';
+  /** Measured seconds from note onset and cents relative to the written pitch. */
+  points: Array<{ seconds: number; cents: number }>;
+}
+
+export interface LeadOnsetPreviewData {
+  version: 'lead-onset-preview-1';
+  partId: 'game-vocals';
+  gestures: LeadOnsetGesture[];
+}
+
+export interface VocalNotationPair {
+  noteId: string; midi: number; startBeat: number; durationBeats: number;
+  raw: Array<{ id: string; midi: number; startMs: number; endMs: number }>;
+}
+
 export interface SourceInfo {
   /** Library tag. Older audio and OMR drafts start pending until the musician clears it. */
   reviewPending?: boolean;
@@ -221,6 +304,23 @@ export interface SourceInfo {
       alternatives?: string[];
     }>;
     leadPhraseReview?: LeadPhraseReview;
+    leadOnsetPreview?: LeadOnsetPreviewData;
+    notationPairReview?: { version:'vocal-pair-review-1'; partId:'game-vocals'; uploadSha256:string;
+      sourceVocalSha256:string; pairs:VocalNotationPair[] };
+    leadOwnership?: LeadOwnership;
+    separatorConflictReview?: SeparatorConflictReview;
+    branchScoreReview?: BranchScoreReview;
+    /** Offline full-vocal duet hypotheses; never implicitly replace the labelled KARA2 pair. */
+    anonymousDuetReview?: AnonymousDuetReview;
+    confirmedBranchPhrases?: {version:'listener-branch-phrases-1'; phrases:ConfirmedBranchPhrase[]};
+    /** Only for reversing an explicit local spelling edit. Not acoustic evidence or a new singer assignment. */
+    graceSpellings?: {version:'reviewed-grace-spelling-1'; pairs:Array<{partId:string; prefix:NoteEvent; host:NoteEvent; donor?:NoteEvent}>};
+    leadEventAnchors?: { version: 'lead-event-anchors-1'; partId: 'game-vocals'; uploadSha256: string;
+      notes: Array<{noteId: string; midi: number; startMs: number; endMs: number}> };
+    /** Other pitched material on the separated foreground branch, not a replacement melody. */
+    leadIdentityDisputes?: {version:'lead-identity-disputes-1';partId:'game-vocals';
+      intervals:Array<{startBeat:number;endBeat:number;startSeconds:number;endSeconds:number;reason:'competing-line';noteIds:string[];leadBranchPitches:number[];evidence:string[]}>;
+      coverage:{totalNotes:number;sharedNotes:number;testedNotes:number;conflictNotes:number;disputedNotes:number}};
     game?: Record<string, unknown>;
   };
   pages?: string[];
@@ -325,6 +425,8 @@ export interface ArrangementOptions {
   percussion: boolean;
   transpose: number;
   leadPartId?: string;
+  /** Permission to sing model-flagged notes. Listener-rejected notes still stay unassigned. */
+  leadOwnershipPolicy?: 'include-unverified';
   /** Solo + SATB only. Unset keeps the default arrangeV2 path. */
   engine?: ArrangementEngine;
   /** source-chant: source parts whose notes supply harmony evidence. */
@@ -342,6 +444,9 @@ export interface ArrangementReport {
   warnings: string[];
   changes: string[];
   ranges: Array<{ partId: string; low: number; high: number; violations: number }>;
+  /** Source beats and note IDs considered during generation, before restoring accepted bars. */
+  leadOwnership?: LeadOwnership & { policy: 'omit-unverified' | 'include-unverified';
+    branchPhrases?: {firstBar:number;lastBar:number;branch:VocalReviewSide;notes:number}[] };
   breathing?: Array<{
     partId: string;
     longestPhraseSeconds: number;
@@ -418,6 +523,7 @@ export interface WrittenRest {
 
 export interface AbcRenderResult {
   abc: string;
+  hasGraceHeads?: boolean;
   noteMap: Record<number, { partId: string; noteId: string }>;
   writtenRests?: Record<number, { partId: string; noteId: string; writtenRest: WrittenRest }>;
   /** Explicit event connections, separate from automatic duration-splitting ties. */
@@ -440,6 +546,8 @@ export interface AbcRenderResult {
       start: number;
       duration: number;
       midiPitches?: number[];
+      graceHeads?: Array<{ type: NonNullable<GraceNote['type']>; duration: number; dots: number; slurToHost: boolean }>;
+      graceHostIndex?: number;
       marks?: Array<{ noteId: string; articulation?: NoteArticulation; ornament?: NoteOrnament }>;
       arpeggioDirection?: NoteEvent['arpeggioDirection'];
       /** The original playback span when this glyph uses an inferred rhythm. */

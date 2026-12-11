@@ -2,11 +2,13 @@ import { AUDITION_MAX_BYTES, AUDITION_PATH, auditionFilename } from './auditionP
 import { assetDigest, importProjectBundle, resolveLocalAsset } from './projectBundle';
 import type { WorkspaceState } from './storage';
 import type { ScoreProject } from './types';
+import { checkedBranchScores, checkedDuetReview } from './branchScoreReview';
 
 export interface AuditionRequest {
   filename: string;
   sha256: string;
   document: WorkspaceState['active'];
+  voiceRange?: [number,number];
 }
 
 export interface LoadedAudition {
@@ -32,7 +34,13 @@ export function parseAuditionLink(search: string): AuditionRequest | undefined {
   ) {
     throw new Error('试听链接需要本地便携工程、完整的 SHA‑256 和有效的乐谱版本。');
   }
-  return { filename, sha256, document };
+  const focus=query.getAll('voices');
+  if (!focus.length) return { filename, sha256, document };
+  const match=/^([1-9]\d{0,3})-([1-9]\d{0,3})$/.exec(focus[0]);
+  const first=Number(match?.[1]), last=Number(match?.[2]);
+  if (focus.length!==1 || document!=='source' || !match || first>last || last>2048 || last-first>=4)
+    throw new Error('分轨试听链接需要原曲总谱中连续的 1–4 小节。');
+  return { filename, sha256, document, voiceRange:[first,last] };
 }
 
 export async function loadAudition(request: AuditionRequest, signal: AbortSignal): Promise<LoadedAudition> {
@@ -57,10 +65,13 @@ export async function loadAudition(request: AuditionRequest, signal: AbortSignal
   if ((await assetDigest(bytes)) !== request.sha256)
     throw new Error('文件的 SHA‑256 与试听链接不一致，已停止打开。');
   signal.throwIfAborted();
-  const workspace = await importProjectBundle(new File([bytes], request.filename), {
+  // These are already the checked archive bytes. WebKit can fail a second, redundant File read on large packs.
+  const workspace = await importProjectBundle(bytes, {
     document: request.document,
     assetNamespace: request.sha256,
   });
+  if (request.voiceRange && ((!checkedBranchScores(workspace.source) && !checkedDuetReview(workspace.source)) || request.voiceRange[1]>workspace.source.measures))
+    throw new Error('这份试听工程没有链接指定的分轨谱或小节。未打开其他段落。');
   const urls = new Map<string, string>();
   const release = () => {
     for (const url of urls.values()) URL.revokeObjectURL(url);

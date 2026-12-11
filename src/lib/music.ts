@@ -7,10 +7,15 @@ import { musicXmlKind, parseChord } from './chordSymbols';
 import type { Midi as MidiType } from '@tonejs/midi';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { parseMidi, writeMidi } from 'midi-file';
-import type { AbcRenderResult, ChordEvent, Clef, NoteArticulation, NoteEvent, NoteOrnament, ScorePart, ScoreProject, SourceTuplet, WrittenPitch } from './types';
+import type { AbcRenderResult, ChordEvent, Clef, GraceNote, NoteArticulation, NoteEvent, NoteOrnament, ScorePart, ScoreProject, SourceTuplet, WrittenPitch } from './types';
+import { GRACE_VALUES, MAX_GRACES, gracePitch, graceValue, validGrace } from './graceNotes';
 import { createEngravingPlan } from './engraving';
 import { layoutOf, planSystems, validateLayout } from './layout';
 import { validateLeadPhraseReview } from './leadPhraseReview';
+import { validLeadOwnership } from './leadOwnership';
+import { validRetainedLeadEvent } from './leadEventIdentity';
+import { validBranchChoices, validBranchReport } from './confirmedBranch';
+import { validGraceSpellings } from './recognizedGrace';
 import { noteAttackAccent, noteGateRatio, notePlaybackLevel } from './dynamics';
 import { midiPerformanceNotes } from './performance';
 import { noteConnections } from './noteConnections';
@@ -322,6 +327,14 @@ export function validateProject(project: ScoreProject): string[] {
         problems.push(`${part.name}: 谱写音高无效。`);
         break;
       }
+      if (note.graceBefore !== undefined && (!Array.isArray(note.graceBefore) || !note.graceBefore.length ||
+          note.graceBefore.length > MAX_GRACES || part.role === 'percussion' || note.graceBefore.some(g => !validGrace(g) ||
+            (g.writtenPitch !== undefined && (!validWrittenPitch(g.writtenPitch) || writtenPitchMidi(g.writtenPitch) !== g.midi)) ||
+            gracePitch(g,note.midi) < 0 || gracePitch(g,note.midi) > 127))) {
+        problems.push(`${part.name}: 倚音音高、组长或记谱时值无效。`);
+        break;
+      }
+      noteCount += note.graceBefore?.length ?? 0;
       if (
         !Number.isFinite(note.start) ||
         note.start < 0 ||
@@ -345,6 +358,8 @@ export function validateProject(project: ScoreProject): string[] {
         problems.push(`${part.name}: 音符模型分必须在 0–1 之间。`);
         break;
       }
+      if (note.retainedLeadEvent !== undefined && !validRetainedLeadEvent(note.retainedLeadEvent))
+        problems.push('识别音符的编辑来源无效。');
       if (note.origin !== undefined && !['transcribed', 'arranged', 'manual', 'demo'].includes(note.origin)) {
         problems.push(`${part.name}: 音符来源无效。`);
         break;
@@ -506,6 +521,13 @@ export function validateProject(project: ScoreProject): string[] {
   // A clipped arrangement or a later bar edit can make a historical phrase out of bounds.
   // Suppress that review in the UI rather than making an otherwise valid score unplayable.
   if (leadPhraseReview !== undefined) problems.push(...validateLeadPhraseReview(leadPhraseReview));
+  const leadOwnership = project.source?.analysis?.leadOwnership;
+  if (leadOwnership !== undefined && !validLeadOwnership(leadOwnership))
+    problems.push('主唱归属核对数据无效。');
+  if (project.source?.analysis?.confirmedBranchPhrases!==undefined && !validBranchChoices(project.source.analysis.confirmedBranchPhrases))
+    problems.push('听者保存的局部主线选择记录无效。');
+  if (project.source?.analysis?.graceSpellings!==undefined && !validGraceSpellings(project.source.analysis.graceSpellings))
+    problems.push('倚音校订的原始两音记录无效。');
   if (project.originalAudio !== undefined) {
     const audio = project.originalAudio;
     if (
@@ -534,6 +556,7 @@ export function validateProject(project: ScoreProject): string[] {
       !Number.isInteger(options.transpose) ||
       Math.abs(options.transpose) > 24 ||
       !optionalText(options.leadPartId) ||
+      (options.leadOwnershipPolicy !== undefined && options.leadOwnershipPolicy !== 'include-unverified') ||
       !optionalText(options.vpSourceId) ||
       (options.ensemble !== undefined && !validEnsemble(options.ensemble)) ||
       (options.policy !== undefined && options.policy !== 'local-1') ||
@@ -607,6 +630,9 @@ export function validateProject(project: ScoreProject): string[] {
       !report ||
       !stringList(report.warnings) ||
       !stringList(report.changes) ||
+      (report.leadOwnership !== undefined && (!validLeadOwnership(report.leadOwnership) ||
+        !['omit-unverified', 'include-unverified'].includes(report.leadOwnership.policy) ||
+        (report.leadOwnership.branchPhrases!==undefined && !validBranchReport(report.leadOwnership.branchPhrases)))) ||
       !Array.isArray(report.ranges) ||
       report.ranges.length > 32 ||
       report.ranges.some(
@@ -768,7 +794,7 @@ const ABC_ACCIDENTALS = { [-2]: '__', [-1]: '_', 0: '=', 1: '^', 2: '^^' };
 const XML_ACCIDENTALS = { [-2]: 'flat-flat', [-1]: 'flat', 0: 'natural', 1: 'sharp', 2: 'double-sharp' };
 
 function abcPitch(
-  note: NoteEvent, key: string, accidentals: Map<string, number>, startsNote: boolean, octaveOffset: number,
+  note: Pick<NoteEvent, 'midi'|'writtenPitch'>, key: string, accidentals: Map<string, number>, startsNote: boolean, octaveOffset: number,
 ): string {
   const { step, alter, octave: writtenOctave, explicit } = notePitchSpelling(note, key)!;
   const octave = writtenOctave + octaveOffset;
@@ -914,6 +940,7 @@ export function toAbc(
   const noteMap: AbcRenderResult['noteMap'] = {};
   const writtenRests: NonNullable<AbcRenderResult['writtenRests']> = {};
   const noteSegments: NonNullable<AbcRenderResult['noteSegments']> = {};
+  let hasGraceHeads = false;
   const displayedHarmony = harmonyChanges(project);
   const chordCounts = new Map<number, number>();
   for (const chord of displayedHarmony) {
@@ -1089,6 +1116,14 @@ export function toAbc(
                 prefix += '('.repeat(slurStarts.get(`${part.id}\0${note.id}`) ?? 0);
             const first = segment.notes[0];
             const firstAttack = first && Math.abs(first.start - segment.start) < EPSILON;
+            const graceHost = segment.notes.find(n => n.graceBefore?.length && Math.abs(n.start-segment.start)<EPSILON);
+            if (graceHost) {
+              hasGraceHeads = true;
+              // abcjs reads a slash after an explicit grace duration as part of that duration.
+              // Separate the heads lexically; prepareEngravingTune supplies their actual values.
+              prefix += '{' + graceHost.graceBefore!.map(g => (g.slash ? '/' : '') +
+                abcPitch({midi:gracePitch(g,graceHost.midi),writtenPitch:g.writtenPitch},writtenKey,accidentals,true,writtenClef==='treble8'?1:0)).join(' ') + '}';
+            }
             if (segment.notes.some(note => note.fermata && Math.abs(note.start - segment.start) < EPSILON)) prefix += '!fermata!';
             if (firstAttack && first.dynamic) prefix += `!${first.dynamic}!`;
             const pitches = segment.notes.filter((note) => note.midi !== null);
@@ -1150,6 +1185,7 @@ export function toAbc(
                 partId: part.id,
                 noteIds: (pitches.length ? pitches : segment.notes).map((note) => note.id),
                 midiPitches: pitches.map((note) => note.midi!),
+                ...(graceHost ? {graceHostIndex:pitches.indexOf(graceHost),graceHeads:graceHost.graceBefore!.map(g=>({type:g.type??'eighth',duration:graceValue(g)/4,dots:g.dots??0,slurToHost:!!g.slurToHost}))} : {}),
                 start: segment.start,
                 duration: segment.duration,
                 ...(marks ? { marks } : {}),
@@ -1255,6 +1291,7 @@ export function toAbc(
     connections,
     harmonyVoiceId,
     noteSegments,
+    ...(hasGraceHeads ? {hasGraceHeads:true} : {}),
     systemMeasures,
     staffLayout: plan.staves.map(staff => ({ partId: staff.part.id, auxiliary: staff.auxiliary })),
     staffMap: voices.map((staff) => ({
@@ -1571,6 +1608,7 @@ function xmlNote(
   measureRest = false,
   printedKit = false,
   connections?: XmlConnections,
+  graceSlurEnds: number[] = [],
 ): string {
   const pitched = note?.midi !== null && note?.midi !== undefined;
   const duration = Math.max(1, Math.round(segment.duration * divisions));
@@ -1636,12 +1674,23 @@ function xmlNote(
   const rhythm = measureRest ? '' : `<type>${value.type}</type>${'<dot/>'.repeat(value.dots)}${accidental}${value.actual ? `<time-modification><actual-notes>${value.actual}</actual-notes><normal-notes>${value.normal}</normal-notes></time-modification>` : ''}`;
   const fermata = note?.fermata && !tiedFrom ? '<fermata/>' : '';
   const notations = tiedNotation + slurs + tupletNotation + articulation + ornament + fermata + arpeggio
+    + graceSlurEnds.map(number => `<slur type="stop" number="${number}"/>`).join('')
     + (note && !tiedFrom ? connections?.symbols.get(note.id) ?? '' : '');
   const head = part.role === 'percussion' && pitched ? drumNotehead(note!.midi!) : 'normal';
   const octaveId = note && octave ? `coro-octave-${part.id}-${Array.from(String(voice)).map(c => c.codePointAt(0)!.toString(16)).join('-')}-${Math.round(segment.start * divisions)}-m${note.midi}` : undefined;
   const ref = octaveId ? ` id="${octaveId}"` : printedKit && !tiedFrom && note?.sourceRef?.startsWith('pdf-drum-')
     ? ` id="${xmlText(note.sourceRef)}"` : '';
   return `<note${ref}${hiddenRest ? ' print-object="no"' : ''}${note ? ` dynamics="${Math.round((note.velocity * 10000) / 90)}"` : ''}>${chord ? '<chord/>' : ''}${pitch}<duration>${duration}</duration>${tie}${instrument}<voice>${xmlText(voice)}</voice>${rhythm}${head === 'normal' ? '' : `<notehead>${head}</notehead>`}${staff !== undefined ? `<staff>${staff}</staff>` : ''}${notations ? `<notations>${notations}</notations>` : ''}${lyric}</note>`;
+}
+
+function xmlGrace(g: GraceNote, note: NoteEvent, part: ScorePart, key: string, divisions: number,
+  voice: string | number, staff: number | undefined, slurNumber?: number): string {
+  const midi=gracePitch(g,note.midi), spelling=notePitchSpelling({midi,writtenPitch:g.writtenPitch},key)!;
+  const shift=symbolOctaveOffset(part,note), oct=spelling.octave+shift/12;
+  const time=(g.stealFollowing!==undefined?` steal-time-following="${g.stealFollowing}"`:'')+
+    (g.stealPrevious!==undefined?` steal-time-previous="${g.stealPrevious}"`:'')+
+    (g.makeTimeBeats!==undefined?` make-time="${g.makeTimeBeats*divisions}"`:'');
+  return `<note${shift?` id="coro-octave-grace-${xmlText(note.id)}-${xmlText(String(voice))}-${note.graceBefore!.indexOf(g)}-m${midi}"`:''}><grace${g.slash!==undefined?` slash="${g.slash?'yes':'no'}"`:''}${time}/><pitch><step>${spelling.step}</step>${spelling.alter?`<alter>${spelling.alter}</alter>`:''}<octave>${oct}</octave></pitch><voice>${xmlText(voice)}</voice>${g.type?`<type>${g.type}</type>`:''}${'<dot/>'.repeat(g.dots??0)}${spelling.explicit?`<accidental>${XML_ACCIDENTALS[spelling.alter]}</accidental>`:''}${staff!==undefined?`<staff>${staff}</staff>`:''}${slurNumber!==undefined?`<notations><slur type="start" number="${slurNumber}"/></notations>`:''}</note>`;
 }
 
 export function toMusicXml(project: ScoreProject, partIds?: string[]): string {
@@ -1755,7 +1804,20 @@ export function toMusicXml(project: ScoreProject, partIds?: string[]): string {
             const first = segment.notes[0];
             if (first?.dynamic && Math.abs(first.start - segment.start) < EPSILON)
               content += `<direction placement="below"><direction-type><dynamics><${first.dynamic}/></dynamics></direction-type>${first.dynamicScope === 'voice' ? `<voice>${xmlText(voice)}</voice>` : ''}${staves.length > 1 || part.staves ? `<staff>${lane.staff}</staff>` : ''}</direction>`;
-            const notes = segment.notes.length ? segment.notes : [undefined];
+            const graceEnds: number[] = [];
+            const graceHost = segment.notes.find(n=>n.graceBefore?.length && Math.abs(n.start-segment.start)<EPSILON);
+            // MusicXML anchors grace to the first member of its chord. Export that member
+            // first even when the layout has sorted a different pitch to the top.
+            const notes = graceHost ? [graceHost,...segment.notes.filter(n=>n!==graceHost)] : segment.notes.length ? segment.notes : [undefined];
+            if (graceHost) {
+              const staff = staves.length>1 || part.staves ? lane.staff : undefined;
+              const busy = new Set([...(connections.slurStarts.get(graceHost.id)??[]),...(connections.slurEnds.get(graceHost.id)??[])]);
+              for (const g of graceHost.graceBefore!) {
+                const num = g.slurToHost ? Array.from({length:16},(_,i)=>16-i).find(n=>!busy.has(n)) : undefined;
+                if (num!==undefined) {busy.add(num);graceEnds.push(num);}
+                content+=xmlGrace(g,graceHost,part,project.key,divisions,voice,staff,num);
+              }
+            }
             notes.forEach((note, noteIndex) => {
               content += xmlNote(
                 segment,
@@ -1770,6 +1832,7 @@ export function toMusicXml(project: ScoreProject, partIds?: string[]): string {
                 isMeasureRest(segment, start, barLength),
                 printedKit,
                 connections,
+                noteIndex===0 ? graceEnds : [],
               );
             });
           }
@@ -1807,6 +1870,79 @@ const childNumber = (node: XmlNode | undefined, name: string, fallback: number):
   const raw = childText(node, name);
   return raw !== '' && Number.isFinite(Number(raw)) ? Number(raw) : fallback;
 };
+
+type PendingGrace = { beat: number; notes: Array<{ grace: GraceNote; slurs: string[] }> };
+
+/** Only a duration-exact implicit continuation is proof that a short regular measure is not missing rests. */
+function implicitFragmentLength(measure: XmlNode | undefined, divisions: number): number | undefined {
+  if (!measure || attrs(measure)['@_implicit'] !== 'yes') return;
+  // A forward repeat introduces its own pickup; the prior bar is not its first half.
+  if (allNamed(kids(measure),'barline').some(b=>attrs(named(kids(b),'repeat'))['@_direction']==='forward')) return;
+  let cursor=0, extent=0, previous=0;
+  for (const node of kids(measure)) {
+    const tag=nodeTag(node);
+    if (tag==='attributes') {
+      if (named(kids(node),'time')) return;
+      divisions=childNumber(node,'divisions',divisions);
+      if (!Number.isFinite(divisions) || divisions<=0 || divisions>10_000_000) return;
+    } else if (tag==='note' && !named(kids(node),'grace')) {
+      const chord=!!named(kids(node),'chord'), onset=chord ? previous : cursor;
+      const duration=childNumber(node,'duration',0)/divisions;
+      if (duration<=0) return;
+      extent=Math.max(extent,onset+duration);
+      if (!chord) {previous=cursor;cursor+=duration;}
+    } else if (tag==='forward' || tag==='backup') {
+      const duration=childNumber(node,'duration',0)/divisions;
+      if (duration<=0) return;
+      cursor+=(tag==='forward'?1:-1)*duration;
+      if (cursor< -EPSILON) return;
+      extent=Math.max(extent,cursor);
+    }
+  }
+  return extent;
+}
+
+function readXmlGrace(node: XmlNode, mark: XmlNode, transpose: number, divisions: number, warnings: Set<string>): PendingGrace['notes'][number] | undefined {
+  const children=kids(node), pitch=named(children,'pitch');
+  if (!pitch || named(children,'chord')) return;
+  const step=childText(pitch,'step') as WrittenPitch['step'], octave=Number(childText(pitch,'octave')), alter=Number(childText(pitch,'alter')||0);
+  if (!/^[A-G]$/.test(step) || !childText(pitch,'octave') || !Number.isInteger(octave) || !Number.isInteger(alter) || Math.abs(alter)>2) return;
+  let midi=(octave+1)*12+SHARP_NAMES.indexOf(step)+alter+transpose;
+  const encoded=String(attrs(node)['@_id']??'').match(/^coro-octave-grace-.+-m(\d+)$/);
+  if (encoded && Number(encoded[1])<=127) midi=Number(encoded[1]);
+  if (!Number.isInteger(midi) || midi<0 || midi>127) return;
+  const grace: GraceNote={midi}, writtenAlter=alter as WrittenPitch['alter'];
+  if (!transpose) {
+    const accidental=childText(node,'accidental');
+    const explicit=accidental===XML_ACCIDENTALS[writtenAlter] || (alter===2 && accidental==='sharp-sharp') || (alter===-2 && accidental==='double-flat');
+    const spelling={step,alter:writtenAlter,octave:octave+(encoded?(midi-((octave+1)*12+SHARP_NAMES.indexOf(step)+alter))/12:0),...(explicit?{explicit:true}:{})};
+    if (validWrittenPitch(spelling) && writtenPitchMidi(spelling)===midi) grace.writtenPitch=spelling;
+  }
+  const type=childText(node,'type');
+  if (type && !Object.hasOwn(GRACE_VALUES,type)) return;
+  if (type) grace.type=type as GraceNote['type'];
+  const dots=allNamed(children,'dot').length;
+  if (dots>3) return;
+  if (dots) grace.dots=dots;
+  const a=attrs(mark);
+  if (a['@_slash']!==undefined) {
+    if (!['yes','no'].includes(a['@_slash'])) return;
+    grace.slash=a['@_slash']==='yes';
+  }
+  for (const [attribute,field] of [['steal-time-following','stealFollowing'],['steal-time-previous','stealPrevious'],['make-time','makeTimeBeats']] as const) {
+    const raw=a[`@_${attribute}`];
+    if (raw!==undefined) {
+      if (!raw.trim()) return;
+      grace[field]=Number(raw)/(field==='makeTimeBeats'?divisions:1);
+    }
+  }
+  if (!validGrace(grace)) return;
+  if (grace.makeTimeBeats!==undefined) warnings.add('倚音指定另加时长，本机保留书写但不擅自移动全谱时钟。');
+  else if (grace.stealPrevious!==undefined) warnings.add('倚音从前一音取时：仅在本声部有唯一相接且未延长的可借音时回放，不占后音。');
+  const slurs=allNamed(children,'notations').flatMap(kids).filter(n=>nodeTag(n)==='slur' && attrs(n)['@_type']==='start')
+    .map(n=>String(attrs(n)['@_number']??'1'));
+  return {grace,slurs};
+}
 
 interface XmlTupletAttack {
   notes: NoteEvent[];
@@ -2065,7 +2201,12 @@ export function fromMusicXml(xml: string): ScoreProject {
     const explicitTies = new Set<string>();
     const slurEndpoints = new Map<string, Array<{ note: NoteEvent; type: string }>>();
     const openPedals = new Map<string, number>();
-    for (const measure of allNamed(kids(partNode), 'measure')) {
+    const pendingGraces = new Map<string,PendingGrace>();
+    const graceLane = (staff:string,voice:string) => `${staff}\0${voice}`;
+    const orphanGrace = () => warnings.add('有倚音缺少同声部、同拍位的落音，未接到别的音或声部。');
+    const partMeasures=allNamed(kids(partNode),'measure');
+    let fragmentTail=false;
+    for (const [measureIndex,measure] of partMeasures.entries()) {
       // Printed line / page starts of the source (first part only; all parts share them).
       if (partIndex === 0 && measureStart > EPSILON) {
         const print = named(kids(measure), 'print');
@@ -2228,8 +2369,17 @@ export function fromMusicXml(xml: string): ScoreProject {
             project.chords.push(chord);
           }
         } else if (tag === 'note') {
-          if (named(kids(node), 'grace')) {
-            warnings.add('装饰性倚音暂未导入；请在原始乐谱中核对。');
+          const graceMark=named(kids(node),'grace');
+          if (graceMark) {
+            const lane=graceLane(childText(node,'staff')||'1',childText(node,'voice')||'1');
+            const item=part.role==='percussion'?undefined:readXmlGrace(node,graceMark,transpose,divisions,warnings);
+            const beat=roundWrittenBeat(measureStart+cursor);
+            if (!item || beat<0) {warnings.add('不支持此倚音的音高、时值属性或打击乐/和弦形式；请核对原谱。');continue;}
+            const prev=pendingGraces.get(lane);
+            if (prev && Math.abs(prev.beat-beat)>EPSILON) {orphanGrace();pendingGraces.delete(lane);}
+            const group=pendingGraces.get(lane)??{beat,notes:[]};
+            if (group.notes.length>=MAX_GRACES) throw Error('同一组倚音不能超过 32 个。');
+            group.notes.push(item);pendingGraces.set(lane,group);
             continue;
           }
           const xmlDuration = childNumber(node, 'duration', 0) / divisions;
@@ -2311,8 +2461,28 @@ export function fromMusicXml(xml: string): ScoreProject {
             && String(attrs(mark)['@_id'] ?? '').startsWith('coro-explicit-tie-'));
           const explicitStart = allNamed(notations, 'tied').some(mark => attrs(mark)['@_type'] === 'start'
             && String(attrs(mark)['@_id'] ?? '').startsWith('coro-explicit-tie-'));
-          const boundary = tiedFrom && (explicitStop || explicitTies.has(tieKey));
           const absoluteStart = roundWrittenBeat(measureStart + onset);
+          const pendingKey=graceLane(staff,voice), pending=pendingGraces.get(pendingKey);
+          const graceStops=new Set<string>();
+          let graceBefore: GraceNote[] | undefined;
+          if (pending) {
+            pendingGraces.delete(pendingKey);
+            if (chord || Math.abs(pending.beat-absoluteStart)>EPSILON) orphanGrace();
+            else {
+              const stops=new Set(allNamed(notations,'slur').filter(s=>attrs(s)['@_type']==='stop').map(s=>String(attrs(s)['@_number']??'1')));
+              graceBefore=pending.notes.map(({grace,slurs})=>{
+                const paired=slurs.filter(n=>stops.has(n));paired.forEach(n=>graceStops.add(n));
+                return {...grace,...(midi!==null?{hostMidi:midi}:{}),...(paired.length?{slurToHost:true}:{})};
+              });
+              if (graceBefore.reduce((sum,g)=>sum+(g.stealFollowing??0),0)>=100)
+                warnings.add('倚音借用的时值没有给主音留下空间；已保留 MusicXML，本机不擅改主音的演唱时值。');
+            }
+          }
+          const ornaments = allNamed(notations, 'ornaments').flatMap(kids).map(nodeTag);
+          const ornament = !pitch || part.role === 'percussion' ? undefined : (Object.keys(NOTE_ORNAMENTS) as NoteOrnament[])
+            .find(mark => ornaments.includes(NOTE_ORNAMENTS[mark].xml));
+          // A turn or grace on the continuation belongs at that beat, not at the beginning of the sustain.
+          const boundary = tiedFrom && (explicitStop || explicitTies.has(tieKey) || !!graceBefore || !!ornament);
           let importedNote: NoteEvent | undefined;
           if (
             midi !== null &&
@@ -2326,11 +2496,8 @@ export function fromMusicXml(xml: string): ScoreProject {
             if (!tiedTo) openTies.delete(tieKey);
           } else {
             const articulations = allNamed(notations, 'articulations').flatMap(kids).map(nodeTag);
-            const ornaments = allNamed(notations, 'ornaments').flatMap(kids).map(nodeTag);
             const articulation = midi === null ? undefined : (Object.keys(NOTE_ARTICULATIONS) as NoteArticulation[])
               .find(mark => articulations.includes(NOTE_ARTICULATIONS[mark].xml));
-            const ornament = !pitch || part.role === 'percussion' ? undefined : (Object.keys(NOTE_ORNAMENTS) as NoteOrnament[])
-              .find(mark => ornaments.includes(NOTE_ORNAMENTS[mark].xml));
             const roll = midi === null ? undefined : named(notations, 'arpeggiate');
             const direction = attrs(roll)['@_direction'];
             const number = Number(attrs(roll)['@_number']);
@@ -2347,6 +2514,7 @@ export function fromMusicXml(xml: string): ScoreProject {
               id: newId('note'),
               midi,
               ...(writtenPitch ? { writtenPitch } : {}),
+              ...(graceBefore ? { graceBefore } : {}),
               start: absoluteStart,
               duration: roundWrittenBeat(duration),
               velocity: Math.min(
@@ -2389,6 +2557,7 @@ export function fromMusicXml(xml: string): ScoreProject {
               const type = attrs(mark)['@_type'];
               if (type !== 'start' && type !== 'stop') continue;
               const number = String(attrs(mark)['@_number'] ?? '1');
+              if (type==='stop' && graceStops.has(number)) continue;
               const endpoints = slurEndpoints.get(number) ?? [];
               endpoints.push({ note: slurNote, type });
               slurEndpoints.set(number, endpoints);
@@ -2437,7 +2606,12 @@ export function fromMusicXml(xml: string): ScoreProject {
       resolveXmlArpeggios(chordAttacks, expandSparseArpeggios);
       const implicit = attrs(measure)['@_implicit'] === 'yes';
       const pickup = implicit && extent > EPSILON && extent < localBarLength - EPSILON;
-      if (pickup) warnings.add('弱起小节按绝对拍点导入，工作台从第一个音符开始等长分小节。');
+      const nextExtent=!implicit && extent>EPSILON && extent<localBarLength-EPSILON
+        ? implicitFragmentLength(partMeasures[measureIndex+1],divisions) : undefined;
+      const split = nextExtent!==undefined && nextExtent>EPSILON && Math.abs(extent+nextExtent-localBarLength)<EPSILON;
+      if (pickup && !fragmentTail) warnings.add('弱起小节按绝对拍点导入，工作台从第一个音符开始等长分小节。');
+      if (split) warnings.add('互补的半小节按原谱实长衔接，未在中间插入休止。');
+      fragmentTail=split;
       if (extent > localBarLength + EPSILON)
         warnings.add(
           `${part.name} 第 ${attrs(measure)['@_number'] || '?'} 小节记有 ${roundBeat(extent)} 拍，超过拍号规定的 ${localBarLength} 拍；保留全部音符及原时值，超长音符允许跨入下一小节，后续小节仍按拍号对齐。请对照原谱校正。`,
@@ -2445,9 +2619,10 @@ export function fromMusicXml(xml: string): ScoreProject {
       // A malformed OMR measure must not shift every later event in this part.
       // Its overhang remains audible, including beyond the last nominal bar.
       maxEnd = Math.max(maxEnd, measureStart + extent);
-      measureStart += pickup ? extent : localBarLength;
+      measureStart += pickup || split ? extent : localBarLength;
       maxEnd = Math.max(maxEnd, measureStart);
     }
+    if (pendingGraces.size) orphanGrace();
     for (const opened of openPedals.values())
       if (measureStart > opened + EPSILON) (part.pedals ??= []).push({ start: opened, end: roundBeat(measureStart) });
     part.symbols?.sort((a, b) => a.beat - b.beat);

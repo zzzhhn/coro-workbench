@@ -15,6 +15,7 @@ import type { NoteEvent, ScorePart, ScoreProject } from '../lib/types';
 import type { Selection } from '../lib/editor';
 import { beatsPerBar, pitchName } from '../lib/music';
 import { inspectArrangement } from '../lib/arrange';
+import { isRecognizedLeadEvent } from '../lib/leadEventIdentity';
 import { ReviewNoteQueue } from './rehearsal/flow/ReviewNoteQueue';
 import { playbackInstruments } from '../lib/instruments';
 
@@ -48,6 +49,7 @@ interface Props {
   tab: 'note' | 'check';
   onTabChange: (tab: 'note' | 'check') => void;
   onChangeNote: (patch: Partial<NoteEvent>) => void;
+  graceEdit?: {label:string;onClick:()=>void};
   onChangePart: (patch: Partial<ScorePart>) => void;
   onDelete: () => void;
   onDuplicate: () => void;
@@ -67,6 +69,7 @@ export default function Inspector({
   tab,
   onTabChange: setTab,
   onChangeNote,
+  graceEdit,
   onChangePart,
   onDelete,
   onDuplicate,
@@ -213,6 +216,7 @@ export default function Inspector({
                     <SpeakerHigh size={21} />
                   </button>
                 </div>
+                {graceEdit && <button className="secondary-button" type="button" onClick={graceEdit.onClick}>{graceEdit.label}</button>}
                 <div className="pitch-adjust">
                   <button
                     onClick={() => onChangeNote({ midi: (note.midi ?? 60) - 1 })}
@@ -397,7 +401,7 @@ export default function Inspector({
                         ? '编配生成'
                         : note.origin === 'demo'
                           ? '原创示例'
-                          : '手动编辑'}
+                          : isRecognizedLeadEvent(note) ? '记谱已编辑，音高与起止仍来自识别' : '手动编辑'}
                   </span>
                   {note.confidence !== undefined && <span>模型分 {Math.round(note.confidence * 100)}</span>}
                 </div>

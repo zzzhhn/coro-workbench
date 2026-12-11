@@ -152,6 +152,19 @@ def test_many_unverifiable_differences_do_not_add_up_to_support(tmp_path):
     assert all(r['verdict'] == 'unknown' for r in window['regions'])
 
 
+@pytest.mark.parametrize('arm', ['A', 'B'])
+def test_backing_only_pitch_is_not_evidence_for_a_solo_or_for_a_rest(tmp_path, arm):
+    # Both trackers return the hook, even on a nominally isolated input. The
+    # vocal effect is really present but only the backing stem supports it.
+    hook = [(58, 2, 4)]; line = notes((58, 2, 4))
+    a, b = (line, []) if arm == 'A' else ([], line)
+    window = run(tmp_path, a, b, lead=[], backing=hook, contour_a=hook, contour_b=hook)
+    region = window['regions'][0]
+    assert region['measurements'][arm]['combBacking']['state'] == 'yes'
+    assert region['verdict'] == 'unknown' and region['identityVeto']
+    assert not window['supported'] and window['status'] == 'identity-unresolved'
+
+
 OCTAVE_ERROR = ((1, .015), (2, .25), (4, .11), (6, .07))  # an upper note with a faint sub-harmonic
 
 
