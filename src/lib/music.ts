@@ -2461,7 +2461,6 @@ export function fromMusicXml(xml: string): ScoreProject {
             && String(attrs(mark)['@_id'] ?? '').startsWith('coro-explicit-tie-'));
           const explicitStart = allNamed(notations, 'tied').some(mark => attrs(mark)['@_type'] === 'start'
             && String(attrs(mark)['@_id'] ?? '').startsWith('coro-explicit-tie-'));
-          const boundary = tiedFrom && (explicitStop || explicitTies.has(tieKey));
           const absoluteStart = roundWrittenBeat(measureStart + onset);
           const pendingKey=graceLane(staff,voice), pending=pendingGraces.get(pendingKey);
           const graceStops=new Set<string>();
@@ -2479,12 +2478,16 @@ export function fromMusicXml(xml: string): ScoreProject {
                 warnings.add('倚音借用的时值没有给主音留下空间；已保留 MusicXML，本机不擅改主音的演唱时值。');
             }
           }
+          const ornaments = allNamed(notations, 'ornaments').flatMap(kids).map(nodeTag);
+          const ornament = !pitch || part.role === 'percussion' ? undefined : (Object.keys(NOTE_ORNAMENTS) as NoteOrnament[])
+            .find(mark => ornaments.includes(NOTE_ORNAMENTS[mark].xml));
+          // A turn or grace on the continuation belongs at that beat, not at the beginning of the sustain.
+          const boundary = tiedFrom && (explicitStop || explicitTies.has(tieKey) || !!graceBefore || !!ornament);
           let importedNote: NoteEvent | undefined;
           if (
             midi !== null &&
             tiedFrom &&
             !boundary &&
-            !graceBefore &&
             existing &&
             Math.abs(existing.start + existing.duration - absoluteStart) < 0.01
           ) {
@@ -2493,11 +2496,8 @@ export function fromMusicXml(xml: string): ScoreProject {
             if (!tiedTo) openTies.delete(tieKey);
           } else {
             const articulations = allNamed(notations, 'articulations').flatMap(kids).map(nodeTag);
-            const ornaments = allNamed(notations, 'ornaments').flatMap(kids).map(nodeTag);
             const articulation = midi === null ? undefined : (Object.keys(NOTE_ARTICULATIONS) as NoteArticulation[])
               .find(mark => articulations.includes(NOTE_ARTICULATIONS[mark].xml));
-            const ornament = !pitch || part.role === 'percussion' ? undefined : (Object.keys(NOTE_ORNAMENTS) as NoteOrnament[])
-              .find(mark => ornaments.includes(NOTE_ORNAMENTS[mark].xml));
             const roll = midi === null ? undefined : named(notations, 'arpeggiate');
             const direction = attrs(roll)['@_direction'];
             const number = Number(attrs(roll)['@_number']);
@@ -2540,7 +2540,7 @@ export function fromMusicXml(xml: string): ScoreProject {
               ...(ornament ? { ornament } : {}),
             };
             part.notes.push(note);
-            if ((boundary || (tiedFrom && graceBefore)) && existing && midi !== null && existing.midi === midi
+            if (boundary && existing && midi !== null && existing.midi === midi
               && Math.abs(existing.start + existing.duration - absoluteStart) < 0.01) existing.tieTo = note.id;
             importedNote = note;
             if (midi !== null) chordAttack.notes.push({ note, duration });
