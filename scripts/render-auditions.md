@@ -13,7 +13,15 @@
 
 The probe folds channels to mono, resamples once to 24 kHz, uses one full pass and preserves relative branch levels. It verifies both checkpoint files before deserialization (`weights_only=True`, strict EMA state), writes two float WAVs in the network's original order and records source/output hashes and native sample bounds. `--start` / `--end` are for **independent** context checks, never automatic chunk stitching. Both outputs may contain the same singer, a backing layer, artefacts, or no usable line. Do not normalize a faint layer to match its partner when judging ownership.
 
-The scoring command accepts only both complete branches of the exact original `stem-vocals.wav` for a finished formal GAME upload. It checks the formal five ONNX fingerprints, key/clock, each branch's file hash, frame count and source binding, then independently runs GAME Medium (8), FCPE and the same text-free notation code as the workbench. `result.json` is a detached score pair with measured and written timing; it is **not** a `.coro` project or a `branchScoreReview` payload. Never import it as a verified lead, overwrite listener decisions, or use its lane order as truth. Local audio and per-note results are not for publication.
+The scoring command accepts only both complete branches of the exact original `stem-vocals.wav` for a finished formal GAME upload. It checks the formal five ONNX fingerprints, key/clock, each branch's file hash, frame count and source binding, then independently runs GAME Medium (8), FCPE and the same text-free notation code as the workbench. `result.json` is a detached score pair with measured and written timing, not a `.coro` project or a KARA2 `branchScoreReview`. Never import it as a verified lead or use its lane order as truth.
+
+To compare those staves in the normal workbench, start with a local `.coro` export of the matching unmodified source score (saved listener decisions and an existing arrangement are allowed). Generate a **new file**, never edit the original job or bundle:
+
+```sh
+.venv/bin/python scripts/package-vocal-duet.py "$BASE_CORO" "$JOB" "$NEW_BRANCHES" "$NEW_SCORES" "$NEW_CORO"
+```
+
+The compiler rechecks the raw model and contour files, reconstructs each written line, verifies the base bundle's source anchors, original assets and notes, and includes the exact upload, decoded original and both model-input WAVs. The SHA-256 printed is for the new bundle, not the source recording. Import it normally, or open a verified local audition link with `doc=source&voices=FIRST-LAST`. Choose the source pair in the branch-score review; only an explicit per-phrase confirmation can change a **subsequent** Solo. The system does not listen on the user's behalf. Local audio and per-note results stay out of the public repository.
 
 **音频主线归属。** `pop-audition.mjs` 默认不把强伴唱证据或听者明确否决的识别音分配给新 Solo。`--include-unverified` 只允许试听模型存疑的音；不能绕过听者否决。自动留空不证明原曲在那里没有人唱。旧工程不推断新标签；原谱、录音与已锁定的编配段落保留。工作台可在原谱「主旋律疑句 → 这一段跟错了声音？」记录原谱小节范围，再重新生成。工程有实测起音曲线时，还可用「试听起音滑音」单独比较 A/B；不是默认装饰符或已验收的新音序。
 

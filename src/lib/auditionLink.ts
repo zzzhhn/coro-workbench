@@ -2,7 +2,7 @@ import { AUDITION_MAX_BYTES, AUDITION_PATH, auditionFilename } from './auditionP
 import { assetDigest, importProjectBundle, resolveLocalAsset } from './projectBundle';
 import type { WorkspaceState } from './storage';
 import type { ScoreProject } from './types';
-import { checkedBranchScores } from './branchScoreReview';
+import { checkedBranchScores, checkedDuetReview } from './branchScoreReview';
 
 export interface AuditionRequest {
   filename: string;
@@ -69,7 +69,7 @@ export async function loadAudition(request: AuditionRequest, signal: AbortSignal
     document: request.document,
     assetNamespace: request.sha256,
   });
-  if (request.voiceRange && (!checkedBranchScores(workspace.source) || request.voiceRange[1]>workspace.source.measures))
+  if (request.voiceRange && ((!checkedBranchScores(workspace.source) && !checkedDuetReview(workspace.source)) || request.voiceRange[1]>workspace.source.measures))
     throw new Error('这份试听工程没有链接指定的分轨谱或小节。未打开其他段落。');
   const urls = new Map<string, string>();
   const release = () => {

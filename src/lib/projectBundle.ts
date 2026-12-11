@@ -151,6 +151,15 @@ export async function createProjectBundle(
         else delete project.source.analysis.quality[key];
       }
     }
+    const duet=project.source.analysis?.anonymousDuetReview;
+    if (duet) for (const side of ['x','y'] as const) {
+      const track=duet[side];
+      if (!track?.audioUrl) continue;
+      if (!includeStems) { delete track.audioUrl;manifest.omissions.push('未打包研究分轨录音；识别谱仍保留。');continue; }
+      const ref=await bundleAsset(track.audioUrl);
+      if (manifest.assets.find(a=>'bundle:'+a.path===ref)?.sha256!==track.sha256) throw Error('研究分轨录音已变化，未导出错配的录音。');
+      track.audioUrl=ref;
+    }
   }
   files['manifest.json'] = strToU8(JSON.stringify(manifest));
   onProgress('正在压缩便携工程…');
@@ -184,6 +193,7 @@ export async function importProjectBundle(
   const assetKeys = new Map<string, string>();
   const staged: Array<{ key: string; blob: Blob }> = [];
   const references = new Map<string, string>();
+  const fingerprints = new Map<string, string>();
   for (const asset of manifest.assets) {
     if (
       !ENTRY.test(asset.path) ||
@@ -204,6 +214,7 @@ export async function importProjectBundle(
     assetKeys.set(asset.path, key);
     staged.push({ key, blob: new Blob([Uint8Array.from(entries[asset.path])], { type: asset.type }) });
     references.set(`bundle:${asset.path}`, `local:${key}`);
+    if (asset.sha256) fingerprints.set(`bundle:${asset.path}`,asset.sha256);
   }
   const checked = (project: ScoreProject): ScoreProject => {
     const next = structuredClone(project);
@@ -240,6 +251,22 @@ export async function importProjectBundle(
           next.source.analysis.quality[key] = mapped;
         }
       }
+    const duet=next.source.analysis?.anonymousDuetReview;
+    if (duet) {
+      // Edits can invalidate the score clock. Keep that workspace openable: the score reader
+      // rejects stale lines, while the bundle reader always verifies the actual recordings.
+      if (duet.version!=='anonymous-duet-review-1' || !duet.x || !duet.y || duet.x.sha256===duet.y.sha256)
+        throw Error('研究双谱的两路录音身份不完整。');
+      const original=project.originalAudio;
+      if (!original || fingerprints.get(original.fileUrl??original.url)!==duet.uploadSha256 ||
+          fingerprints.get(original.url)!==duet.originalAudioSha256) throw Error('研究双谱和所附原录音的指纹不符。');
+      for (const side of ['x','y'] as const) {
+        const tr=duet[side];if (tr.audioUrl===undefined) continue;
+        const url=references.get(tr.audioUrl);
+        if (!url || fingerprints.get(tr.audioUrl)!==tr.sha256) throw Error('研究分轨与包内录音指纹不符；没有改用其他音轨。');
+        tr.audioUrl=url;
+      }
+    }
     const validated = parseProject(JSON.stringify(next));
     for (const part of validated.parts) if (stems.has(part.id)) part.stemUrl = stems.get(part.id);
     if (pages) validated.source.pages = pages;

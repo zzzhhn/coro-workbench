@@ -1,4 +1,5 @@
 import { arrangementMethods, type ArrangementEngine } from '../lib/arrangementEngines';
+import { reviewBranchNames } from '../lib/branchScoreReview';
 import { writtenChoirAnswer, writtenChoirOptions } from '../lib/writtenChoir';
 import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, LockSimple, MusicNotes, Play, Sparkle, Stop, X } from '@phosphor-icons/react';
@@ -461,7 +462,7 @@ export default function ArrangeDialog({
         {ownership?.choiceError && <p role="alert">{ownership.choiceError}</p>}
         {ownership && (ownership.intervals.length>0 || ownership.branchPhrases.length>0) && <section className="choir-confirm" aria-label="主唱归属处理">
           <strong>哪些音交给主唱唱？</strong>
-          {ownership.branchPhrases.map(p=><p key={`${p.firstBar}-${p.lastBar}`}>第 {p.firstBar}–{p.lastBar} 小节：听者已选{p.branch==='lead'?'主唱':'伴唱'}分轨的 {p.notes} 个音。锁定段落仍用已接受的版本。</p>)}
+          {ownership.branchPhrases.map(p=><p key={`${p.firstBar}-${p.lastBar}`}>第 {p.firstBar}–{p.lastBar} 小节：听者已选{reviewBranchNames[p.branch]}的 {p.notes} 个音。锁定段落仍用已接受的版本。</p>)}
           <p>原谱保留全部识别音。{ownership.listenerRejectedCount > 0 && `听者已否决 ${ownership.listenerRejectedCount} 个音的主唱归属；这些音不进入新 Solo。`}
             {ownership.reviewOnlyCount > 0 && `另有 ${ownership.reviewOnlyCount} 个识别音尚待核对，默认不分配；不是认定原唱休止。`}</p>
           {ownership.reviewOnlyCount > 0 && <label><input type="checkbox" disabled={locked} checked={options.leadOwnershipPolicy==='include-unverified'}

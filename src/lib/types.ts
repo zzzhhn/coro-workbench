@@ -230,8 +230,14 @@ export type SeparatorConflictReview =
 export interface BranchWrittenNote {
   id: string; midi: number; start: number; duration: number; sourceStartMs: number; sourceEndMs: number;
 }
+export type VocalReviewSide = 'lead'|'backing'|'x'|'y';
+export interface AnonymousDuetReview {
+  version:'anonymous-duet-review-1'; uploadSha256:string; originalAudioSha256:string; sourceVocalSha256:string; receiptSha256:string; modelSha256:string;
+  notation:string; bpm:number; offsetSeconds:number; durationSeconds:number; key:string; timeSignature:[number,number];
+  x:{sha256:string;audioUrl?:string;notes:BranchWrittenNote[]}; y:{sha256:string;audioUrl?:string;notes:BranchWrittenNote[]};
+}
 export interface ConfirmedBranchPhrase {
-  firstBar:number; lastBar:number; branch:'lead'|'backing'; uploadSha256:string;
+  firstBar:number; lastBar:number; branch:VocalReviewSide; uploadSha256:string;
   /** Exact snapshots of the written source and the proposed phrase, not a whole-stem preference. */
   sourceSnapshot:string; branchSnapshot:string;
 }
@@ -296,6 +302,8 @@ export interface SourceInfo {
     leadOwnership?: LeadOwnership;
     separatorConflictReview?: SeparatorConflictReview;
     branchScoreReview?: BranchScoreReview;
+    /** Offline full-vocal duet hypotheses; never implicitly replace the labelled KARA2 pair. */
+    anonymousDuetReview?: AnonymousDuetReview;
     confirmedBranchPhrases?: {version:'listener-branch-phrases-1'; phrases:ConfirmedBranchPhrase[]};
     /** Only for reversing an explicit local spelling edit. Not acoustic evidence or a new singer assignment. */
     graceSpellings?: {version:'reviewed-grace-spelling-1'; pairs:Array<{partId:string; prefix:NoteEvent; host:NoteEvent; donor?:NoteEvent}>};
@@ -430,7 +438,7 @@ export interface ArrangementReport {
   ranges: Array<{ partId: string; low: number; high: number; violations: number }>;
   /** Source beats and note IDs considered during generation, before restoring accepted bars. */
   leadOwnership?: LeadOwnership & { policy: 'omit-unverified' | 'include-unverified';
-    branchPhrases?: {firstBar:number;lastBar:number;branch:'lead'|'backing';notes:number}[] };
+    branchPhrases?: {firstBar:number;lastBar:number;branch:VocalReviewSide;notes:number}[] };
   breathing?: Array<{
     partId: string;
     longestPhraseSeconds: number;
