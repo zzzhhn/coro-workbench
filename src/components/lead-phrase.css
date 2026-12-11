@@ -27,3 +27,7 @@
 .branch-scores button[aria-pressed=true] { color:var(--panel); background:var(--ink); }
 .branch-choice-confirm,.branch-choice-list { margin:12px 0; padding:10px 12px; border-inline-start:2px solid var(--accent); background:var(--soft); }
 .branch-choice-confirm p { margin:6px 0 10px; color:var(--muted); }
+.notation-pair-review { margin-block:14px; }
+.pair-observation { border-left:2px solid var(--line-strong); padding:0 10px 8px; margin:10px 0; }
+.pair-observation p { margin:5px 0; }
+.pair-observation button[aria-pressed='true'] { color:var(--panel); background:var(--ink); }

@@ -6,14 +6,15 @@ import { assetDigest, resolveLocalAsset } from '../lib/projectBundle';
 import { getLocalAudio, registerLocalAssetUrl } from '../lib/storage';
 import type { ScoreProject, VocalReviewSide } from '../lib/types';
 import { leadOwnershipForPart } from '../lib/leadOwnership';
-import { beatsPerBar } from '../lib/music';
+import { beatsPerBar, pitchName } from '../lib/music';
+import { pairAudition, selectNotationPairs, type ReviewedPair } from '../lib/notationPairReview';
 import { branchScoreProject, checkedBranchScores, checkedDuetReview, reviewBranchNames, vocalLineProject } from '../lib/branchScoreReview';
 import BranchScorePair, { type ReviewListenMode } from './BranchScorePair';
 import './lead-phrase.css';
 
 const labels = { original: '原唱', lead: '分离主唱', backing: '分离伴唱', score: '当前 Solo' };
 type Mode = keyof typeof labels;
-type ListenMode = Mode | ReviewListenMode;
+type ListenMode = Mode | ReviewListenMode | 'pair-raw' | 'pair-merged';
 type ListeningSpan = Pick<ReturnType<typeof selectLeadPhraseCards>[number], 'id' | 'startBeat' | 'endBeat' | 'startSeconds' | 'endSeconds'>;
 type Session = { id: string; mode: ListenMode; beat: number; started: boolean };
 
@@ -51,6 +52,7 @@ export default function LeadPhraseDialog({ source, onClose, initialRange, initia
   const [bars,setBars] = useState<[string,string]>(()=>[String(initialRange?.[0]??1),String(initialRange?.[1]??1)]);
   const [feedback,setFeedback] = useState('');
   const selection = selectedListeningRange(source,Number(bars[0]),Number(bars[1]));
+  const pairRows = useMemo(() => selectNotationPairs(source, Number(bars[0]), Number(bars[1])), [source, bars]);
   const pending=pendingChoice?.source===source && pendingChoice.first===Number(bars[0]) && pendingChoice.last===Number(bars[1]) ? pendingChoice : undefined;
   const localDuetUrl=(v?:string)=>v && /^local:bundle-[a-z0-9-]+$/i.test(v)?v:undefined;
   const urls = { original: originalPhraseAudioUrl(source), lead: isolatedLeadAudioUrl(source), backing: isolatedBackingAudioUrl(source),
@@ -77,13 +79,13 @@ export default function LeadPhraseDialog({ source, onClose, initialRange, initia
       for (const u of owned.current) URL.revokeObjectURL(u); owned.current.clear(); branchRecordings.current.clear(); };
   }, []);
 
-  async function hear(phrase: ListeningSpan, mode: ListenMode) {
+  async function hear(phrase: ListeningSpan, mode: ListenMode, pair?: ReviewedPair) {
     const player = engine.current; if (!player) return;
     const previous = session.current;
     if (previous?.id === phrase.id && previous.mode === mode) { stop(); return; }
     const bounds = recordingBeatRange(source,phrase);
     const start = Math.max(phrase.startBeat,bounds.startBeat), end = Math.min(phrase.endBeat,bounds.endBeat);
-    const beat = previous?.id === phrase.id && previous.beat >= start && previous.beat < end ? previous.beat : start;
+    const beat = !pair && previous?.id === phrase.id && previous.beat >= start && previous.beat < end ? previous.beat : start;
     stop(); setError('');
     const s: Session = { id:phrase.id,mode,beat,started:false }; session.current=s; setActive({...s});
     try {
@@ -106,8 +108,10 @@ export default function LeadPhraseDialog({ source, onClose, initialRange, initia
       const branch=mode.endsWith('-score')?mode.slice(0,-6) as VocalReviewSide:undefined;
       const branchScore=branch && branchProjects[branch];
       if (branch && !branchScore) throw Error('分轨识别谱缺失。');
-      const score = branchScore ?? (mode==='score' && part ? { ...source, parts:[{ ...part, notes:ownership?.eligibleNotes ?? part.notes, muted:false,solo:false,program:52,instrument:'choir_aahs',volume:.92,pan:0 }] } : source);
-      await player.play(score,{mode:branch || mode==='score'?'score':'source',sourceUrl:url,startBeat:beat,stopAt:end,
+      const pairMode=mode==='pair-raw'||mode==='pair-merged';
+      if (pairMode && !pair) throw Error('合并的原始事件无法核对。');
+      const score = pairMode ? pairAudition(source,pair!,mode==='pair-raw'?'raw':'merged') : branchScore ?? (mode==='score' && part ? { ...source, parts:[{ ...part, notes:ownership?.eligibleNotes ?? part.notes, muted:false,solo:false,program:52,instrument:'choir_aahs',volume:.92,pan:0 }] } : source);
+      await player.play(score,{mode:pairMode || branch || mode==='score'?'score':'source',sourceUrl:url,startBeat:beat,stopAt:end,
         loop:false,loopStart:start,loopEnd:end,countIn:false,metronome:false});
     } catch {
       if (session.current===s) { stop(); if(mode in urls) setFailed(old=>({...old,[mode]:true}));
@@ -158,6 +162,21 @@ export default function LeadPhraseDialog({ source, onClose, initialRange, initia
           <button type="button" className="text-button" onClick={()=>setPendingChoice(undefined)}>先不采用</button></div></div>}</div>}
     </section>}
     {choiceMessage && <p role="status">{choiceMessage}</p>}
+    {pairRows.length>0 && <section className="notation-pair-review" aria-label="总人声记谱合并对照">
+      <h3>这句在转谱时合并过两个音</h3>
+      <p>这里看的是总人声，不是甲、乙分轨。先听原录音，再比较两种唱法。两段合成都用录音里的起止和同一音色，不用谱面量化后的拍位。</p>
+      {pairRows.map(row=>{
+        const span={id:row.clipId,startBeat:row.startBeatOnRecording,endBeat:row.endBeatOnRecording,startSeconds:row.startSeconds,endSeconds:row.endSeconds};
+        return <div key={row.clipId} className="pair-observation">
+          <strong>第 {1+Math.floor(row.startBeat/bar)} 小节 · {(row.raw[0].startMs/1000).toFixed(2)}–{(row.raw[1].endMs/1000).toFixed(2)} 秒</strong>
+          <p>GAME 原读 {pitchName(row.raw[0].midi)} → {pitchName(row.raw[1].midi)}；合并后写作 {pitchName(row.midi)}。
+            {ownership?.omittedNoteIds.has(row.noteId) ? '这个原识别音已暂不分给 Solo。' : '这次合并不代表歌手已核准。'}试听不恢复音符或更改主线。</p>
+          <div className="lead-phrase-buttons" role="group" aria-label="原录音与合并写法试听">
+            {([['original','听这一处原录音'],['pair-raw','听模型原读的两音'],['pair-merged','听合并的一音']] as const).map(([mode,text])=>
+              <button key={mode} type="button" className="secondary-button" disabled={mode==='original'&&(!urls.original||failed.original)}
+                aria-pressed={active?.id===row.clipId&&active.mode===mode} onClick={()=>void hear(span,mode,row)}>{text}</button>)}
+          </div></div>;
+      })}</section>}
     {!kara && source.source.analysis?.branchScoreReview && <p>两条 KARA2 分轨谱未能核对，或谱面已不是识别时的调号和时钟。没有使用旧谱替代。</p>}
     {!duet && source.source.analysis?.anonymousDuetReview && <p>研究甲乙的录音身份或记谱时钟未能核对，不能用它们替换 Solo。</p>}
     {crosscheck?.status==='checked' && <section aria-label="两种分离器交叉核对">

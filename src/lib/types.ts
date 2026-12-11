@@ -263,6 +263,11 @@ export interface LeadOnsetPreviewData {
   gestures: LeadOnsetGesture[];
 }
 
+export interface VocalNotationPair {
+  noteId: string; midi: number; startBeat: number; durationBeats: number;
+  raw: Array<{ id: string; midi: number; startMs: number; endMs: number }>;
+}
+
 export interface SourceInfo {
   /** Library tag. Older audio and OMR drafts start pending until the musician clears it. */
   reviewPending?: boolean;
@@ -299,6 +304,8 @@ export interface SourceInfo {
     }>;
     leadPhraseReview?: LeadPhraseReview;
     leadOnsetPreview?: LeadOnsetPreviewData;
+    notationPairReview?: { version:'vocal-pair-review-1'; partId:'game-vocals'; uploadSha256:string;
+      sourceVocalSha256:string; pairs:VocalNotationPair[] };
     leadOwnership?: LeadOwnership;
     separatorConflictReview?: SeparatorConflictReview;
     branchScoreReview?: BranchScoreReview;

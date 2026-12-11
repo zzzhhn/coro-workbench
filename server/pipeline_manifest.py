@@ -167,6 +167,7 @@ def build_manifest(directory: Path, request: dict, project: dict | None, runtime
             'separatorUnassignedNotes': len({n for i in (analysis.get('leadOwnership') or {}).get('intervals', [])
                                             if i.get('reason') == 'separator-disagreement' for n in i['noteIds']}),
             'leadOnsetPreviewCount': len((analysis.get('leadOnsetPreview') or {}).get('gestures') or []),
+            'auditableVocalPairs': len((analysis.get('notationPairReview') or {}).get('pairs') or []),
             'backingHarmony': {k: ((project or {}).get('source', {}).get('analysis', {}).get('backingHarmony') or {}).get(k)
                                for k in ('version', 'status', 'rawEvents', 'scoreNotes')},
         },
