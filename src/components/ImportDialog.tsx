@@ -52,6 +52,7 @@ const stageLabels: Record<string, string> = {
   transcribing: '逐轨转谱',
   'voice-verification': '核对主唱音高',
   'separator-crosscheck': '交叉核对声部分配',
+  'solo-identity-routing': '核对新 Solo 中未分配的发音',
   harmony: '从伴奏辨识和弦',
   'vocal-notes': '重建主唱词音节奏',
   multi: '联合识别伴奏声部',
@@ -634,7 +635,7 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
           </label>}
           {mode==='multi' && requestDecoder==='game' && ready('separatorCrosscheck') && <label className="check-option">
             <input type="checkbox" checked={vocalCrosscheck} disabled={busy} onChange={e=>setVocalCrosscheck(e.target.checked)}/>
-            <span>本机非商业研究：交叉核对主唱/伴唱分轨<br/><small>额外跑一套已安装的模型，耗时可能增加数分钟；只提示两者分歧，不换音符。</small></span>
+            <span>本机非商业研究：交叉核对主唱/伴唱分轨<br/><small>额外跑一套模型，可能增加数分钟。若两者把同一声音分到相反声部，完整落在分歧段内的发音默认不进新 Solo；原谱保留，可单听核对。</small></span>
           </label>}
           {requestDecoder === 'game' && (
             <details className="field-label">

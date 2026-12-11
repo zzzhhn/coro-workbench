@@ -211,7 +211,7 @@ export type LeadOwnershipInterval = {
   endBeat: number;
   noteIds: string[];
 } & (
-  | { reason: 'backing-dominant' | 'competing-voices' | 'reanalysis-changed' }
+  | { reason: 'backing-dominant' | 'competing-voices' | 'reanalysis-changed' | 'separator-disagreement' }
   | { reason: 'listener-rejected'; firstBar: number; lastBar: number; via?: 'identical-upload' }
 );
 
@@ -225,7 +225,7 @@ export interface LeadOwnership {
 export type SeparatorConflictReview =
   | {version:'separator-conflict-1'; status:'unavailable'|'failed'}
   | {version:'separator-conflict-1'; status:'checked'; durationSeconds:number; windows:number;
-     covered:[number,number][]; intervals:[number,number][]};
+     covered:[number,number][]; intervals:[number,number][]; sourceVocalSha256?:string; uploadSha256?:string};
 
 export interface BranchWrittenNote {
   id: string; midi: number; start: number; duration: number; sourceStartMs: number; sourceEndMs: number;

@@ -465,6 +465,7 @@ export default function ArrangeDialog({
           {ownership.branchPhrases.map(p=><p key={`${p.firstBar}-${p.lastBar}`}>第 {p.firstBar}–{p.lastBar} 小节：听者已选{reviewBranchNames[p.branch]}的 {p.notes} 个音。锁定段落仍用已接受的版本。</p>)}
           <p>原谱保留全部识别音。{ownership.listenerRejectedCount > 0 && `听者已否决 ${ownership.listenerRejectedCount} 个音的主唱归属；这些音不进入新 Solo。`}
             {ownership.reviewOnlyCount > 0 && `另有 ${ownership.reviewOnlyCount} 个识别音尚待核对，默认不分配；不是认定原唱休止。`}</p>
+          {ownership.intervals.some(i => i.reason === 'separator-disagreement') && <p>有些发音的主伴归属在两套分离器里正好相反。可在「主旋律疑句」分别听录音与唱谱，再选择要跟的线。</p>}
           {ownership.reviewOnlyCount > 0 && <label><input type="checkbox" disabled={locked} checked={options.leadOwnershipPolicy==='include-unverified'}
             onChange={e=>{stopPreview.current?.(); setOptions({...options,leadOwnershipPolicy:e.target.checked?'include-unverified':undefined});}}/>仅本次也试唱待核对的音（不含听者已否决的音）</label>}
           {!previewAvailable && <p role="status">{noEligibleLeadMessage}</p>}

@@ -20,7 +20,7 @@ export function validLeadOwnership(value: unknown): value is LeadOwnership {
   return evidence.intervals.every(interval => {
     if (!interval || !Number.isFinite(interval.startBeat) || !Number.isFinite(interval.endBeat) ||
         interval.startBeat < 0 || interval.endBeat <= interval.startBeat ||
-        (interval.reason !== 'backing-dominant' && interval.reason !== 'competing-voices' && interval.reason !== 'reanalysis-changed' &&
+        (interval.reason !== 'backing-dominant' && interval.reason !== 'competing-voices' && interval.reason !== 'reanalysis-changed' && interval.reason !== 'separator-disagreement' &&
           interval.reason !== 'listener-rejected') ||
         !Array.isArray(interval.noteIds) || !interval.noteIds.length) return false;
     if (interval.reason === 'listener-rejected' && (!Number.isSafeInteger(interval.firstBar) ||
@@ -152,6 +152,7 @@ export function leadOwnershipWarning(report: NonNullable<ArrangementReport['lead
       : `${reviewOnlyCount} 个主唱归属待确认的识别音符已留作未分配。`);
   }
   if (hasLocks) warnings.push('锁定段落沿用已接受的编配。');
+  if (report.intervals.some(i => i.reason === 'separator-disagreement')) warnings.push('两套分离器对部分发音的主伴归属相反，不能据此指定歌手。');
   if (report.branchPhrases?.length) warnings.push(`采用了 ${report.branchPhrases.length} 段听者确认的分轨唱谱；不是自动判定主唱。`);
   warnings.push('请对照原录音试听。');
   return warnings.join('');

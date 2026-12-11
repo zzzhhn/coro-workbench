@@ -53,6 +53,19 @@ const leadNotes = (project: ReturnType<typeof fixture>) =>
 const rhythm = (project: ReturnType<typeof fixture>) => leadNotes(project).map(n => [n.start, n.duration]);
 
 describe('automatic lead ownership', () => {
+  it('withholds checked separator conflicts by default without making a listener decision', () => {
+    const source = fixture(), evidence = source.source.analysis!.leadOwnership!;
+    evidence.intervals = [{ reason: 'separator-disagreement', startBeat: 4, endBeat: 5, noteIds: ['uncertain-2'] },
+      { reason: 'listener-rejected', firstBar: 2, lastBar: 2, startBeat: 6, endBeat: 7, noteIds: ['uncertain-3'] }];
+    expect(validateProject(source)).toEqual([]);
+    const strict = arrangeForVoices(source, { ...options, leadPartId: 'game-vocals' });
+    const trial = arrangeForVoices(source, { ...options, leadPartId: 'game-vocals', leadOwnershipPolicy: 'include-unverified' });
+    expect(rhythm(strict)).not.toContainEqual([4, 1]);
+    expect(rhythm(trial)).toContainEqual([4, 1]);
+    expect(rhythm(trial)).not.toContainEqual([6, 1]);
+    expect(strict.arrangement!.report.warnings.join('')).toContain('分离器');
+    expect(source.parts[0].notes).toHaveLength(6);
+  });
   it.each([undefined, 'v2', 'lyrical', 'groove', 'jazz-ballad', 'source-chant', 'open-chant'] as const)(
     'protects audio melody in the %s arrangement path', (engine) => {
       const source = fixture();

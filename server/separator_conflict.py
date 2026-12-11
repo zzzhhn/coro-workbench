@@ -147,6 +147,8 @@ def attach(directory, project, request, status):
                 "status": "checked",
                 "durationSeconds": result["durationSeconds"],
                 "windows": result["windows"],
+                "sourceVocalSha256": hashes["vocals"],
+                **({"uploadSha256": request["uploadSha256"]} if request.get("uploadSha256") else {}),
                 "covered": result["covered"],
                 "intervals": result["intervals"],
             }
