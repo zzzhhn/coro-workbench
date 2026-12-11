@@ -30,6 +30,7 @@ import { compactSourceInterludes, type InterludeContext } from './arrangeSourceI
 import { applyFormCuts, remapFormSections } from './arrangementForm';
 import { harmonyNoteDuration, minimumHarmonySeconds, planHarmonySlots } from './harmonyRhythm';
 import { upperMelody } from './arrangementAdvisor';
+import { relinkCopiedMelody } from './noteConnections';
 import { audioLeadOwnership, leadOwnershipForPart, leadOwnershipWarning, noEligibleLeadMessage, omitLeadInterval } from './leadOwnership';
 
 const EPSILON = 0.00001;
@@ -632,14 +633,17 @@ function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, inte
     Math.abs(median(melodyPitches) + shift - (leadRange[0] + leadRange[1]) / 2) * 0.02;
   const octave = octaveShifts.sort((a, b) => scoreOctave(a) - scoreOctave(b))[0];
   let folded = 0;
+  const sourceIdByCopy = new Map<string, string>();
   parts[0].notes = melody.notes.map((note) => {
     const intended = note.midi! + octave;
     const midi = clampRegister(intended, leadRange);
     if (midi !== intended) folded++;
     const { staff: _staff, voice: _voice, dynamicScope: _scope, ...musicalNote } = note;
+    const id = newId('lead');
+    sourceIdByCopy.set(id, note.id);
     return {
       ...musicalNote,
-      id: newId('lead'),
+      id,
       midi,
       velocity: Math.max(0.35, Math.min(0.95, note.velocity)),
       origin: 'arranged',
@@ -807,6 +811,7 @@ function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, inte
     parts.push(percussion);
     changes.push('人声打击以 B / pf / ts 标记；试听使用鼓组音色作节奏参考，不是生成真人 beatbox。');
   }
+  relinkCopiedMelody(melodySource.notes, parts[0].notes, sourceIdByCopy);
   parts.forEach((part) => fillRests(part, totalBeats));
   project.parts = parts;
   project.id = newId('arrangement');

@@ -11,6 +11,7 @@ import { beatsPerBar, newId, transposeChordSymbol, transposeKey, validateProject
 import { validWrittenSections } from './arrangementEngines';
 import { inferChords, inspectArrangement, recommendLeadPart } from './arrange';
 import { planVocalBreaths } from './vocalBreathing';
+import { relinkCopiedMelody } from './noteConnections';
 import { phrasePlan } from './arrangementBrief';
 import { phraseTexture } from './phraseTexture';
 import { planBackgroundContinuity } from './backgroundContinuity';
@@ -311,6 +312,7 @@ export function arrangeV2(source: ScoreProject, options: ArrangementOptions, sup
     program: 52, color: '#b35c42', notes: leadNotes.map((note) => ({ ...note, id: newId('solo') })), muted: false, solo: false, volume: 0.9, pan: 0,
     range: [Math.min(...leadNotes.map((note) => note.midi!)), Math.max(...leadNotes.map((note) => note.midi!))],
   };
+  relinkCopiedMelody(lead.notes, solo.notes, new Map(solo.notes.map((n, i) => [n.id, leadNotes[i].id])));
   const finish = (key: 'S' | 'A' | 'T' | 'B'): ScorePart => {
     const voice = VOICES[key];
     const sorted = drafts[key].sort((a, b) => a.start - b.start).map((note, index, list) => ({ ...note, duration: Math.min(note.duration, (list[index + 1]?.start ?? total) - note.start) })).filter((note) => note.duration > EPS);
