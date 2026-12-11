@@ -133,9 +133,10 @@ def attach(directory, project, request, status):
             raise ValueError('The two lines do not share the same notation or source evidence')
         lead = _line(notes, details['timing'], '', total, seconds)
         field = {'version': VERSION, 'status': 'ready', 'uploadSha256': upload, 'bpm': bpm, 'offsetSeconds': offset,
-                 'timeSignature': meter, 'key': project['key'], 'durationSeconds': seconds, 'lead': lead, 'backing': back}
+                 'timeSignature': meter, 'key': project['key'], 'durationSeconds': seconds, 'lead': lead, 'backing': back,
+                 'stemSha256': hashes}
         status.check_cancelled()
-        atomic_json(folder/'result.json', {**field, 'stemSha256': hashes, 'modelHashes': weights, 'steps': 8,
+        atomic_json(folder/'result.json', {**field, 'modelHashes': weights, 'steps': 8,
                     'notationVersion': details['version'], 'claimsSingerIdentity': False, 'lyricsUsed': False})
     except Cancelled:
         raise

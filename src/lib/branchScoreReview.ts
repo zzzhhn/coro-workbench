@@ -1,4 +1,5 @@
 import { beatsPerBar } from './music';
+import { branchRecordingIdentity } from './branchRecordingIdentity';
 import type { AnonymousDuetReview, BranchScoreReview, BranchWrittenNote, ScoreProject, VocalReviewSide } from './types';
 
 export type ReviewBranch = 'lead' | 'backing';
@@ -39,6 +40,7 @@ function matchesClock(source:ScoreProject,data:ReviewClock) {
 export function checkedBranchScores(source:ScoreProject): Ready | undefined {
   const data=source.source.analysis?.branchScoreReview;
   if (data?.version!=='vocal-branch-scores-1' || data.status!=='ready' || !matchesClock(source,data)) return;
+  try { branchRecordingIdentity(source); } catch { return; }
   const max=source.measures*beatsPerBar(source);
   if (validLine(data.lead,max,data.durationSeconds) && validLine(data.backing,max,data.durationSeconds)) return data;
 }

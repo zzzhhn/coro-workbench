@@ -74,6 +74,7 @@ def test_symbolic_branch_review_never_assigns_a_solo(tmp_path,monkeypatch,case):
     assert project==original and out['parts']==original['parts']
     if case in ('valid','unvoiced'):
         assert data['status']=='ready' and data['uploadSha256']==args['uploadSha256']
+        assert data['stemSha256'] == stem_hashes(job_stems(tmp_path))
         assert [n['midi'] for n in data['backing']]==[59]
         assert [n['midi'] for n in data['lead']]==([] if case=='unvoiced' else [65])
         assert data['backing'][0]['sourceStartMs']==200 and data['backing'][0]['start']==.5

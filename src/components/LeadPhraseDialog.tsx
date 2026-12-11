@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import Modal from './Modal';
 import { PlaybackEngine } from '../lib/audio';
 import { isolatedLeadAudioUrl, isolatedBackingAudioUrl, leadPhraseReasonLabels, originalPhraseAudioUrl, recordingBeatRange, selectedListeningRange, selectLeadPhraseCards, separatorConflictClips, separatorConflictOf } from '../lib/leadPhraseReview';
-import { assetDigest, resolveLocalAsset } from '../lib/projectBundle';
-import { getLocalAudio, registerLocalAssetUrl } from '../lib/storage';
+import { resolveLocalAsset, verifiedBranchRecording } from '../lib/projectBundle';
+import { branchRecordingIdentity } from '../lib/branchRecordingIdentity';
 import type { ScoreProject, VocalReviewSide } from '../lib/types';
 import { leadOwnershipForPart } from '../lib/leadOwnership';
 import { beatsPerBar, pitchName } from '../lib/music';
@@ -32,6 +32,7 @@ export default function LeadPhraseDialog({ source, onClose, initialRange, initia
   const [pendingChoice,setPendingChoice]=useState<{source:ScoreProject;first:number;last:number;branch:VocalReviewSide}>();
   const [choiceMessage,setChoiceMessage]=useState('');
   const kara=useMemo(()=>checkedBranchScores(source),[source]);
+  const recordingIds=useMemo(()=>{try { return branchRecordingIdentity(source); } catch { return null; }},[source]);
   const duet=useMemo(()=>checkedDuetReview(source),[source]);
   const [group,setGroup]=useState<'duet'|'kara'>(()=>duet?'duet':'kara');
   const usingDuet=!!duet && (group==='duet' || !kara);
@@ -55,7 +56,7 @@ export default function LeadPhraseDialog({ source, onClose, initialRange, initia
   const pairRows = useMemo(() => selectNotationPairs(source, Number(bars[0]), Number(bars[1])), [source, bars]);
   const pending=pendingChoice?.source===source && pendingChoice.first===Number(bars[0]) && pendingChoice.last===Number(bars[1]) ? pendingChoice : undefined;
   const localDuetUrl=(v?:string)=>v && /^local:bundle-[a-z0-9-]+$/i.test(v)?v:undefined;
-  const urls = { original: originalPhraseAudioUrl(source), lead: isolatedLeadAudioUrl(source), backing: isolatedBackingAudioUrl(source),
+  const urls = { original: originalPhraseAudioUrl(source), lead: recordingIds===null?undefined:isolatedLeadAudioUrl(source), backing: recordingIds===null?undefined:isolatedBackingAudioUrl(source),
     x:localDuetUrl(duet?.x.audioUrl),y:localDuetUrl(duet?.y.audioUrl) };
   const engine = useRef<PlaybackEngine | undefined>(undefined);
   const session = useRef<Session | undefined>(undefined);
@@ -92,17 +93,18 @@ export default function LeadPhraseDialog({ source, onClose, initialRange, initia
       let url: string | undefined;
       if (mode==='lead' || mode==='backing' || mode==='original' || mode==='x' || mode==='y') {
         const value = urls[mode]; if (!value) throw Error('音源缺失，不能进行录音对照。');
-        const cached=branchRecordings.current.get(value);
-        if (!cached && (mode==='x' || mode==='y')) {
-          // JSON reopens may refer to an existing local cache. Verify it just as a bundle would.
-          const key=value.slice(6), blob=await getLocalAudio(key);
-          if (!blob || !duet || await assetDigest(new Uint8Array(await blob.arrayBuffer()))!==duet[mode].sha256)
-            throw Error('研究分轨录音与识别时的文件不匹配。');
+        const expected=mode==='x'||mode==='y'?duet?.[mode].sha256:
+          mode==='lead'||mode==='backing'?recordingIds?.[mode]:duet?.originalAudioSha256;
+        const cacheKey=`${mode}|${expected??'legacy'}|${value}`;
+        const cached=branchRecordings.current.get(cacheKey);
+        if (!cached && expected) {
+          const blob=await verifiedBranchRecording(value,expected);
           if (session.current!==s) return;
-          url=URL.createObjectURL(blob);registerLocalAssetUrl(url,key);
+          url=URL.createObjectURL(blob);
         } else url = cached ?? (value.startsWith('local:') ? await resolveLocalAsset(value) : value);
-        if (session.current!==s) { if (!cached && value.startsWith('local:') && url.startsWith('blob:')) URL.revokeObjectURL(url); return; }
-        if (value.startsWith('local:') && url.startsWith('blob:')) { owned.current.add(url);branchRecordings.current.set(value,url); }
+        const created=!cached && (expected || value.startsWith('local:')) && url.startsWith('blob:');
+        if (session.current!==s) { if (created) URL.revokeObjectURL(url); return; }
+        if (created) { owned.current.add(url);branchRecordings.current.set(cacheKey,url); }
       }
       if (mode==='score' && !part) throw Error('工程缺少主旋律声部。');
       const branch=mode.endsWith('-score')?mode.slice(0,-6) as VocalReviewSide:undefined;
@@ -113,9 +115,9 @@ export default function LeadPhraseDialog({ source, onClose, initialRange, initia
       const score = pairMode ? pairAudition(source,pair!,mode==='pair-raw'?'raw':'merged') : branchScore ?? (mode==='score' && part ? { ...source, parts:[{ ...part, notes:ownership?.eligibleNotes ?? part.notes, muted:false,solo:false,program:52,instrument:'choir_aahs',volume:.92,pan:0 }] } : source);
       await player.play(score,{mode:pairMode || branch || mode==='score'?'score':'source',sourceUrl:url,startBeat:beat,stopAt:end,
         loop:false,loopStart:start,loopEnd:end,countIn:false,metronome:false});
-    } catch {
+    } catch (cause) {
       if (session.current===s) { stop(); if(mode in urls) setFailed(old=>({...old,[mode]:true}));
-        setError('这个音源未能播放。请检查本机素材或音频输出；没有改播其他音轨。'); }
+        setError(cause instanceof Error && cause.message.includes('指纹') ? '录音指纹不符：这一路不是识谱时的文件。没有改播其他音轨。' : '这个音源未能播放。请检查本机素材或音频输出；没有改播其他音轨。'); }
     }
   }
   function listeningButtons(p?: ListeningSpan) {
@@ -145,6 +147,7 @@ export default function LeadPhraseDialog({ source, onClose, initialRange, initia
         {([['duet','MedleyVox · 研究甲乙'],['kara','KARA2 · 主伴分支']] as const).filter(([k])=>k==='duet'||kara).map(([k,label])=><button type="button" className="secondary-button" key={k} aria-pressed={(usingDuet?'duet':'kara')===k}
           onClick={()=>{stop();setPendingChoice(undefined);setChoiceMessage('');setError('');setGroup(k);}}>{label}</button>)}</div>
         {usingDuet && <p>甲、乙是同一总人声的两路研究输出，没有主次之分。与 KARA2 的主伴分支不是同一对录音。</p>}</>}
+        {!usingDuet && kara && <small>{recordingIds ? 'KARA2 录音在播放前逐路核对来源；这不证明哪一路是主唱。' : '旧版工程未记录 KARA2 两路的录音指纹：可以试听，但无法逐路核对是否与识谱输入相同。'}</small>}
         <p>选择 1–4 小节，看这两条线实际被写成了什么。</p><div className="lead-phrase-buttons">
         {['看谱起始小节','看谱结束小节'].map((label,i)=><label key={label}>{label}<input aria-label={label} type="number" min="1" max={source.measures} value={bars[i]}
           onChange={e=>{stop();setPendingChoice(undefined);setChoiceMessage('');setBars(i?[bars[0],e.target.value]:[e.target.value,bars[1]]);setFeedback('');}}/></label>)}</div>

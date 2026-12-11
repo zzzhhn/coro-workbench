@@ -244,7 +244,8 @@ export interface ConfirmedBranchPhrase {
 export type BranchScoreReview =
   | {version:'vocal-branch-scores-1'; status:'failed'}
   | {version:'vocal-branch-scores-1'; status:'ready'; uploadSha256:string; bpm:number; offsetSeconds:number;
-     durationSeconds:number; key:string; timeSignature:[number,number]; lead:BranchWrittenNote[]; backing:BranchWrittenNote[]};
+     durationSeconds:number; key:string; timeSignature:[number,number]; lead:BranchWrittenNote[]; backing:BranchWrittenNote[];
+     stemSha256?:{vocals:string;lead:string;backing:string}};
 
 export interface LeadOnsetGesture {
   noteId: string;

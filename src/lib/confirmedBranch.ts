@@ -68,8 +68,9 @@ function inspect(source:ScoreProject,first:number,last:number,side:VocalReviewSi
   const events=notes.map(n=>[n.id,n.midi,n.start,n.duration,n.sourceStartMs,n.sourceEndMs]);
   const pick:ConfirmedBranchPhrase={firstBar:first,lastBar:last,branch:side,uploadSha256:data.uploadSha256,
     sourceSnapshot:JSON.stringify(original.map(n=>[n.id,n.midi,n.start,n.duration,n.origin,n.velocity])),
-    // Keep existing KARA2 snapshots readable; never apply a duet pick to a different run or branch.
-    branchSnapshot:JSON.stringify(duet && isDuetSide(side)?[duet.modelSha256,duet.receiptSha256,duet.sourceVocalSha256,duet[side].sha256,duet.notation,side,events]:events)};
+    // Legacy KARA2 records have no stem IDs. Never reinterpret such a receipt as a new bound choice.
+    branchSnapshot:JSON.stringify(duet && isDuetSide(side)?[duet.modelSha256,duet.receiptSha256,duet.sourceVocalSha256,duet[side].sha256,duet.notation,side,events]:
+      kara?.stemSha256 && !isDuetSide(side)?['kara2-stem-1',kara.stemSha256.vocals,side,kara.stemSha256[side],events]:events)};
   if (pick.sourceSnapshot.length>200_000 || pick.branchSnapshot.length>200_000) throw Error('选区过密，请缩小到单句。');
   return {pick,oldIds,notes};
 }

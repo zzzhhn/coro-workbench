@@ -2,6 +2,7 @@ import { strFromU8, strToU8, unzip, zip } from 'fflate';
 import type { ScoreProject } from './types';
 import { getLocalAudio, parseProject, registerLocalAssetUrl, saveLocalAudio } from './storage';
 import type { WorkspaceState } from './storage';
+import { checkBundledBranchAudio } from './branchRecordingIdentity';
 
 const MAX_ARCHIVE = 300 * 1024 * 1024;
 const MAX_UNCOMPRESSED = 500 * 1024 * 1024;
@@ -36,6 +37,14 @@ async function readAsset(url: string): Promise<Blob> {
   const response = await fetch(url);
   if (!response.ok) throw new Error('无法读取工程素材。请保持本地服务运行。');
   return response.blob();
+}
+
+/** Play the same bytes that were checked, rather than issuing a second request against a mutable URL. */
+export async function verifiedBranchRecording(url: string, expected: string): Promise<Blob> {
+  const blob = await readAsset(url);
+  if (await assetDigest(new Uint8Array(await blob.arrayBuffer())) !== expected)
+    throw Error('分轨录音指纹不符：当前文件不是识谱所用的那一路。');
+  return blob;
 }
 
 export function originalFileUrl(audio: NonNullable<ScoreProject['originalAudio']>): string {
@@ -160,6 +169,7 @@ export async function createProjectBundle(
       if (manifest.assets.find(a=>'bundle:'+a.path===ref)?.sha256!==track.sha256) throw Error('研究分轨录音已变化，未导出错配的录音。');
       track.audioUrl=ref;
     }
+    checkBundledBranchAudio(project, ref => manifest.assets.find(a=>'bundle:'+a.path===ref)?.sha256);
   }
   files['manifest.json'] = strToU8(JSON.stringify(manifest));
   onProgress('正在压缩便携工程…');
@@ -217,6 +227,7 @@ export async function importProjectBundle(
     if (asset.sha256) fingerprints.set(`bundle:${asset.path}`,asset.sha256);
   }
   const checked = (project: ScoreProject): ScoreProject => {
+    checkBundledBranchAudio(project, ref => fingerprints.get(ref));
     const next = structuredClone(project);
     if (next.originalAudio) {
       const url = references.get(next.originalAudio.url);
