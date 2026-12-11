@@ -181,11 +181,12 @@ export async function createProjectBundle(
 }
 
 export async function importProjectBundle(
-  file: File,
+  input: File | Uint8Array,
   options?: { document: WorkspaceState['active']; assetNamespace: string },
 ): Promise<WorkspaceState> {
-  if (file.size > MAX_ARCHIVE) throw new Error('便携工程文件不能超过 300 MB。');
-  const entries = await unpackProjectArchive(new Uint8Array(await file.arrayBuffer()));
+  const fromBytes = input instanceof Uint8Array;
+  if ((fromBytes ? input.byteLength : input.size) > MAX_ARCHIVE) throw new Error('便携工程文件不能超过 300 MB。');
+  const entries = await unpackProjectArchive(fromBytes ? input : new Uint8Array(await input.arrayBuffer()));
   if (!entries['manifest.json'] || entries['manifest.json'].byteLength > 30_000_000)
     throw new Error('没有找到有效的 Coro 工程清单。');
   const manifest = JSON.parse(strFromU8(entries['manifest.json'])) as BundleManifest;

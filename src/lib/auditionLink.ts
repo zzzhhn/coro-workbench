@@ -65,7 +65,8 @@ export async function loadAudition(request: AuditionRequest, signal: AbortSignal
   if ((await assetDigest(bytes)) !== request.sha256)
     throw new Error('文件的 SHA‑256 与试听链接不一致，已停止打开。');
   signal.throwIfAborted();
-  const workspace = await importProjectBundle(new File([bytes], request.filename), {
+  // These are already the checked archive bytes. WebKit can fail a second, redundant File read on large packs.
+  const workspace = await importProjectBundle(bytes, {
     document: request.document,
     assetNamespace: request.sha256,
   });
