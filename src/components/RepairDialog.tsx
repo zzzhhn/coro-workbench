@@ -1,3 +1,4 @@
+import { FieldSelect } from './rehearsal/GlideSelect';
 import { useMemo, useState } from 'react';
 import { Check, WarningCircle } from '@phosphor-icons/react';
 import Modal from './Modal';
@@ -79,7 +80,7 @@ export default function RepairDialog({
       </p>
       <label className="field-label">
         操作
-        <select
+        <FieldSelect
           value={operation}
           aria-label="整理操作"
           onChange={(event) => {
@@ -93,12 +94,12 @@ export default function RepairDialog({
           <option value="quantize">选区节奏量化</option>
           <option value="lyrics">批量填写歌词 / 拟音</option>
           <option value="beat">半速 / 倍速节拍重解释</option>
-        </select>
+        </FieldSelect>
       </label>
       {operation !== 'beat' && operation !== 'transpose-score' && (
         <label className="field-label">
           声部
-          <select
+          <FieldSelect
             aria-label="整理声部"
             value={selectedPart}
             onChange={(event) => setSelectedPart(event.target.value)}
@@ -109,7 +110,7 @@ export default function RepairDialog({
                 {part.name}
               </option>
             ))}
-          </select>
+          </FieldSelect>
         </label>
       )}
       {['transpose', 'quantize', 'lyrics'].includes(operation) && (
@@ -141,7 +142,7 @@ export default function RepairDialog({
       {(operation === 'transpose' || operation === 'transpose-score') && (
         <label className="field-label">
           移动半音
-          <select
+          <FieldSelect
             aria-label="移调半音"
             value={semitones}
             onChange={(event) => setSemitones(Number(event.target.value))}
@@ -152,13 +153,13 @@ export default function RepairDialog({
                 {value} 半音{Math.abs(value) === 12 ? '（八度）' : ''}
               </option>
             ))}
-          </select>
+          </FieldSelect>
         </label>
       )}
       {operation === 'quantize' && (
         <label className="field-label">
           对齐网格
-          <select
+          <FieldSelect
             aria-label="量化网格"
             value={grid}
             onChange={(event) => setGrid(Number(event.target.value))}
@@ -168,14 +169,14 @@ export default function RepairDialog({
             <option value={0.25}>十六分音符</option>
             <option value={1 / 3}>八分三连音</option>
             <option value={1 / 6}>十六分三连音</option>
-          </select>
+          </FieldSelect>
         </label>
       )}
       {operation === 'staff' && (
         <div className="repair-fields">
           <label className="field-label">
             谱表布局
-            <select
+            <FieldSelect
               aria-label="谱表布局"
               value={layout}
               onChange={(event) => setLayout(event.target.value as StaffLayout)}
@@ -184,7 +185,7 @@ export default function RepairDialog({
               <option value="grand">高低音双谱表</option>
               <option value="treble">单高音谱表</option>
               <option value="bass">单低音谱表</option>
-            </select>
+            </FieldSelect>
           </label>
           {layout === 'grand' && (
             <label className="field-label">
@@ -217,7 +218,7 @@ export default function RepairDialog({
       {operation === 'beat' && (
         <label className="field-label">
           保持实际秒数不变
-          <select
+          <FieldSelect
             aria-label="节拍重解释"
             value={factor}
             onChange={(event) => setFactor(Number(event.target.value) as 0.5 | 2)}
@@ -228,7 +229,7 @@ export default function RepairDialog({
             <option value={2}>
               倍速记谱：{project.tempo} → {project.tempo * 2} BPM
             </option>
-          </select>
+          </FieldSelect>
           <small>重解释节拍单位，不是慢放。音符、和弦和原音频映射一起缩放。</small>
         </label>
       )}

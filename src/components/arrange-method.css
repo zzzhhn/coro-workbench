@@ -56,7 +56,9 @@
 .choir-counts label { display: grid; gap: 5px; font-size: 13px; align-content: end; font-weight: 600; }
 .choir-counts input { width: 100%; font-variant-numeric: tabular-nums; min-width: 0; }
 .choir-counts input:read-only { color: var(--muted); background: var(--soft); }
-.choir-advice { padding: 12px 14px; background: var(--soft); border-left: 2px solid var(--accent); font-size: 13px; line-height: 1.6; }
+.choir-advice { padding: 15px 16px; background: var(--soft); border-radius: 9px; font-size: 13px; line-height: 1.6; }
+.choir-advice > strong { font-size: 15px; }
+.choir-advice > strong::before { content: ''; display: inline-block; width: 7px; height: 7px; margin: 0 8px 2px 0; border-radius: 50%; background: var(--accent); }
 .choir-advice p { margin: 3px 0; color: var(--muted); }
 .choir-advice .text-button { color: var(--accent); font-size: 12px; padding: 0; }
 .choir-form, .choir-confirm label, .choir-feedback label, .choir-ranges label, .choir-adjust-scope label {

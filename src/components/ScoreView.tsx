@@ -23,6 +23,7 @@ export interface ScoreFocus {
   partId?: string;
   noteId?: string;
   review?: boolean;
+  highlight?: boolean;
 }
 
 interface Props {
@@ -559,6 +560,7 @@ export default function ScoreView({
     revealInScore(scroll, area, bounds);
   }, [selection, renderVersion]);
 
+  const jump = useRef<{ focus: ScoreFocus; until: number } | undefined>(undefined);
   useEffect(() => {
     if (!focus) return;
     const system = playbackNotation.current?.systems.find(item => item.firstBar <= focus.measure && focus.measure <= item.lastBar);
@@ -584,10 +586,16 @@ export default function ScoreView({
     marker.setAttribute('width', String(Math.max(1, end - x + 2)));
     marker.setAttribute('height', String(bottom - y));
     marker.setAttribute('aria-hidden', 'true');
-    marker.classList.add('score-review-region');
+    // Keep the original deadline if engraving or resizing replaces this SVG.
+    if (focus.highlight && jump.current?.focus !== focus) {
+      jump.current = { focus, until: performance.now() + 850 };
+    }
+    const remaining = jump.current?.focus === focus ? Math.max(0, jump.current.until - performance.now()) : 0;
+    marker.classList.add(focus.review ? 'score-review-region' : 'score-jump-region');
     marker.dataset.measure = String(focus.measure);
     if (focus.partId) marker.dataset.partId = focus.partId;
-    if (!focus.review) marker.style.visibility = 'hidden';
+    if (!focus.review && !remaining) marker.style.visibility = 'hidden';
+    let removal: number | undefined;
     svg.prepend(marker);
     const bar = beatsPerBar(project);
     const start = (focus.measure - 1) * bar;
@@ -606,9 +614,13 @@ export default function ScoreView({
       // An explicit bar jump also works with playback paused or Follow switched off.
       const systemTop = focus.measure === 1 ? 0 : scroll.scrollTop + svg.getBoundingClientRect().top - area.top - 20;
       revealInScore(scroll, area, bounds, systemTop);
-      marker.remove();
+      if (remaining) {
+        marker.style.animationDelay = (remaining - 850) + 'ms';
+        removal = window.setTimeout(() => marker.remove(), remaining);
+      } else marker.remove();
     }
     return () => {
+      window.clearTimeout(removal);
       marker.remove();
     };
   }, [focus, renderVersion, abcResult]);

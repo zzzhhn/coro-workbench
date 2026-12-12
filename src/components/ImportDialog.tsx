@@ -1,3 +1,5 @@
+import { SettingSwitch } from './rehearsal/SquishSwitch';
+import { FieldSelect } from './rehearsal/GlideSelect';
 import { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
@@ -533,7 +535,7 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
           <div className="import-settings">
             <label>
               分析长度
-              <select
+              <FieldSelect
                 value={maxSeconds}
                 onChange={(event) => setMaxSeconds(Number(event.target.value))}
                 disabled={busy}
@@ -543,7 +545,7 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
                 <option value={180}>前 3 分钟</option>
                 <option value={300}>前 5 分钟</option>
                 {mode === 'multi' && <option value={600}>完整歌曲 · 最长 10 分钟</option>}
-              </select>
+              </FieldSelect>
             </label>
             <label>
               速度提示 <span>可选</span>
@@ -561,7 +563,7 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
           <p className="subtle-note">首轮按恒定速度和 4/4 拍生成草稿。可在谱面调整，原音频也会保留。</p>
           <label className="field-label">
             转写版本
-            <select
+            <FieldSelect
               aria-label="转写整理版本"
               value={quality}
               onChange={(event) => setQuality(event.target.value as 'auto' | 'raw')}
@@ -573,13 +575,13 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
                   : '生成节拍 / 主旋律 / 钢琴整理提案（保留原始结果）'}
               </option>
               <option value="raw">旧引擎原始转写（不使用 GAME）</option>
-            </select>
+            </FieldSelect>
           </label>
           {separateAuto && (
             <>
               <label className="field-label">
                 主唱分段
-                <select
+                <FieldSelect
                   aria-label="主唱分段策略"
                   value={decoder}
                   onChange={(event) => setChosenDecoder(event.target.value as VocalDecoder)}
@@ -599,7 +601,7 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
                   <option value="standard">基础分段：较少音符，保留作对照</option>
                   <option value="legato">细节提案：时长约束分段，保留更多旋律变化</option>
                   <option value="acoustic">声学起止对照：保留更多音高变化，可能产生碎音</option>
-                </select>
+                </FieldSelect>
                 <small>
                   {decoder === 'game'
                     ? '固定 Medium 8 步，从总人声提一条旋律候选，不区分成员。轮唱时可以换人接句，叠唱时可能跟到和声。'
@@ -616,7 +618,7 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
               </label>
               <label className="field-label">
                 独立音高校验
-                <select
+                <FieldSelect
                   aria-label="主唱独立校验范围"
                   value={verification}
                   onChange={(event) => setVerification(event.target.value as 'full' | 'sampled')}
@@ -624,7 +626,7 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
                 >
                   <option value="full">完整核对所选分析段 · 较慢，标记模型分歧</option>
                   <option value="sampled">仅抽样核对 · 较快，未抽样部分未验证</option>
-                </select>
+                </FieldSelect>
                 <small>用另一模型核对分离后的主唱音高，不改写音符；模型一致不等于谱面准确。</small>
               </label>
             </>
@@ -723,7 +725,7 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
             <div className="import-settings">
               <label style={{ gridColumn: '1 / -1' }}>
                 识谱引擎
-                <select
+                <FieldSelect
                   aria-label="识谱引擎"
                   value={omrEngine}
                   onChange={(event) => setOmrEngine(event.target.value as OmrEngine)}
@@ -744,15 +746,14 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
                       ? 'Audiveris · 矢量乐队谱，按印刷谱表名和鼓件归轨'
                       : 'Audiveris · 未安装（scripts/setup-omr.sh）'}
                   </option>
-                </select>
+                </FieldSelect>
               </label>
             </div>
             {activeOmrEngine === 'homr' && (
               <label className="check-option">
-                <input
-                  type="checkbox"
+                <SettingSwitch
                   checked={textLayer}
-                  onChange={(event) => setTextLayer(event.target.checked)}
+                  onChange={checked => setTextLayer(checked)}
                   disabled={busy}
                 />
                 读取歌词、和弦与声部名（homr，默认开启；照片和扫描仍可能读错字或错位，请对照原图校对）
@@ -760,10 +761,9 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
             )}
             {activeOmrEngine === 'audiveris' && (
               <label className="check-option">
-                <input
-                  type="checkbox"
+                <SettingSwitch
                   checked={readText}
-                  onChange={(event) => setReadText(event.target.checked)}
+                  onChange={checked => setReadText(checked)}
                   disabled={busy}
                 />
                 尝试文字 / 歌词 OCR（实验，仅 Audiveris）

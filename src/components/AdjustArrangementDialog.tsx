@@ -1,3 +1,4 @@
+import { FieldSelect } from './rehearsal/GlideSelect';
 import { useState } from 'react';
 import type { ArrangementFeedback, MeasureLock, ScoreProject } from '../lib/types';
 import { feedbackLabels } from '../lib/arrangementFeedback';
@@ -48,14 +49,14 @@ export default function AdjustArrangementDialog({
             />
             小节
           </label>
-          <select aria-label="调整声部" value={partId} onChange={(e) => setPart(e.target.value)}>
+          <FieldSelect aria-label="调整声部" value={partId} onChange={(e) => setPart(e.target.value)}>
             <option value="">伴唱合声</option>
             {targets.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
               </option>
             ))}
-          </select>
+          </FieldSelect>
         </div>
         <fieldset className="choir-feedback">
           <legend>哪里需要改？</legend>

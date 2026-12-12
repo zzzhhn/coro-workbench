@@ -354,7 +354,7 @@
     10px 'DM Mono',
     monospace;
   color: var(--muted);
-  background: #ffffffc4;
+  background: var(--panel);
 }
 .channel-controls > button:hover {
   border-color: var(--channel-color);
@@ -377,8 +377,9 @@
   background: transparent;
 }
 .channel-controls > button.view-on {
-  color: var(--ink);
-  background: #dce2e8;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: currentColor;
 }
 .channel-controls input[type='range'] {
   width: 100%;
@@ -503,17 +504,17 @@
 .document-tabs > button[aria-selected='true'] {
   color: var(--ink);
 }
-.document-tabs > button[aria-selected='true']:after {
-  content: '';
+.document-indicator {
+  pointer-events: none;
   height: 2px;
   position: absolute;
   bottom: 0;
   left: 0;
   right: 0;
-  background: var(--action);
+  background: var(--accent);
 }
 .document-flow {
-  color: #b6bbc3;
+  color: var(--line-strong);
 }
 .tab-count {
   color: var(--muted);
@@ -1596,15 +1597,22 @@
   color: var(--quiet);
 }
 .check-intro {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 7px;
+  align-items: center;
+  padding-bottom: 8px;
   text-align: left;
   color: var(--muted);
 }
+.check-intro > svg { width: 18px; height: 18px; }
+.check-intro p { grid-column: 1 / -1; line-height: 1.55; }
 .check-intro h3 {
   font:
     600 16px 'DM Sans',
     'PingFang SC',
     sans-serif;
-  margin: 9px 0;
+  margin: 0;
   color: var(--ink);
 }
 .check-intro p,
@@ -1613,11 +1621,15 @@
   font-size: 11px;
 }
 .check-metrics {
-  background: #f5f6f8;
+  background: var(--soft);
+  margin-bottom: 12px;
 }
+.check-metrics > div { flex-direction: row; gap: 6px; padding: 7px 3px; justify-content: center; }
+.check-metrics > div:first-child { border-color: var(--line); }
+.check-metrics > div span { margin: 0; }
 .check-metrics strong {
   font:
-    400 27px 'DM Sans',
+    500 19px 'DM Sans',
     sans-serif;
   color: var(--ink);
 }
@@ -2167,12 +2179,12 @@
 }
 .modal {
   background: var(--panel);
-  border-color: #d7dce2;
-  border-radius: 10px;
+  border-color: var(--line);
+  border-radius: 15px;
   padding: 26px;
 }
 .modal::backdrop {
-  background: #1c243859;
+  background: #0b24245c;
   backdrop-filter: blur(3px);
 }
 .modal-head h2 {
@@ -2199,13 +2211,13 @@
   line-height: 1.9;
 }
 .dropzone {
-  border-color: #c7cdd5;
-  background: #f7f8fa;
+  border-color: var(--line-strong);
+  background: var(--soft);
 }
 .dropzone:hover:not(:disabled),
 .dropzone.dragging {
-  background: #eef1f5;
-  border-color: #8a96a6;
+  background: var(--selection-bg);
+  border-color: var(--action);
 }
 .dropzone > strong {
   font-size: 13px;

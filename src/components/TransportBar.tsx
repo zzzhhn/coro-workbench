@@ -1,3 +1,4 @@
+import { SettingSwitch } from './rehearsal/SquishSwitch';
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   CircleNotch,
@@ -87,8 +88,8 @@ const PositionDisplay = memo(function PositionDisplay({
   return (
     <div className="position-display">
       <strong>
-        <b className="position-digit" key={bar}>{String(bar).padStart(2, '0')}</b>
-        <span>:<b className="position-digit" key={beat}>{String(beat).padStart(2, '0')}</b></span>
+        <b className="position-digit">{String(bar).padStart(2, '0')}</b>
+        <span>:<b className="position-digit">{String(beat).padStart(2, '0')}</b></span>
       </strong>
       <small>{elapsed} / {duration}</small>
     </div>
@@ -240,22 +241,20 @@ export default function TransportBar({
         elapsed={timeLabel(currentSeconds)}
         duration={timeLabel(mode === 'source' ? (project.originalAudio?.duration ?? scoreSeconds) : scoreSeconds)}
       />
-      {onCompare && <button className={`transport-compare${mode === 'source' ? ' active' : ''}`}
-        aria-label="原声对照" aria-haspopup="dialog" onClick={onCompare}
-        title={mode === 'source' ? `正在试听${stemName ?? '原录音'}` : '对照当前小节的原录音与谱面'}>
-        <Headphones size={16} /><span>{mode === 'source' ? stemName ?? '原录音' : '原声对照'}</span>
-      </button>}
       <div className="transport-tempo">
         <ScrubField key={project.id} className="tempo-scrub" label="速度" ariaLabel="播放速度 BPM" suffix="BPM"
           size="sm" value={project.tempo} min={30} max={240} sensitivity={4} step={1} fineMultiplier={0.1}
-          chipColor="#393a33" accent="#e7a087" onCommit={onTempo} />
-        {backgroundTimbre && onBackgroundTimbre ? <BackgroundTimbreSelect
-          value={backgroundTimbre} onChange={onBackgroundTimbre} disabled={busy || mode !== 'score'} /> : <div className="beat-dots" aria-hidden="true">
-          {Array.from({ length: Math.ceil(barLength / grid.step) }, (_, i) => (
-            <i key={i} className={state.playing && i === beatIndex ? 'current' : ''} />
-          ))}
-        </div>}
+          chipColor="#264442" accent="#ffab88" onCommit={onTempo} />
       </div>
+      {(onCompare || (backgroundTimbre && onBackgroundTimbre)) && <div className="transport-sources">
+        {onCompare && <button className={`transport-compare${mode === 'source' ? ' active' : ''}`}
+          aria-label="原声对照" aria-haspopup="dialog" onClick={onCompare}
+          title={mode === 'source' ? `正在试听${stemName ?? '原录音'}` : '对照当前小节的原录音与谱面'}>
+          <Headphones size={16} /><span>{mode === 'source' ? stemName ?? '原录音' : '原声对照'}</span>
+        </button>}
+        {backgroundTimbre && onBackgroundTimbre && <BackgroundTimbreSelect
+          value={backgroundTimbre} onChange={onBackgroundTimbre} disabled={busy || mode !== 'score'} />}
+      </div>}
       <ScoreNavigator project={project} bar={currentBar} onSeek={onSeekBar} />
       <button
         className="playback-settings-trigger"
@@ -315,7 +314,7 @@ export default function TransportBar({
             <span>节拍器</span>
           </button>
           <label className="count-in">
-            <input type="checkbox" checked={countIn} onChange={(event) => onCountIn(event.target.checked)} />
+            <SettingSwitch checked={countIn} onChange={checked => onCountIn(checked)} />
             预备拍
           </label>
         </div>

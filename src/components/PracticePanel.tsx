@@ -77,7 +77,7 @@ export default function PracticePanel({
           </div>
         ))}
       </div>
-      <p className="panel-footnote">点击名称看分谱，S 切换独奏。</p>
+      <p className="panel-footnote">点声部名看分谱。「单听此部」临时试听，S 会保存独奏设置。</p>
       <div className="practice-section-head">
         <h3>
           <Repeat size={16} />

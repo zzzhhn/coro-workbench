@@ -1,3 +1,5 @@
+import { SettingSwitch } from './rehearsal/SquishSwitch';
+import { FieldSelect } from './rehearsal/GlideSelect';
 import { arrangementMethods, type ArrangementEngine } from '../lib/arrangementEngines';
 import { reviewBranchNames } from '../lib/branchScoreReview';
 import { writtenChoirAnswer, writtenChoirOptions } from '../lib/writtenChoir';
@@ -399,20 +401,24 @@ export default function ArrangeDialog({
           <p>{project.parts.map(part => part.shortName || part.name).join(' · ')}</p>
           {!written && <p role="alert">原谱声部已变化，请核对各声部的音乐角色。</p>}
           {written && (answer || !!options.variant) && <label className="choir-form">
-            <input type="checkbox" checked={!!options.variant}
-              onChange={e=>setOptions({...written,variant:e.target.checked ? 1 : undefined})}/>
+            <SettingSwitch checked={!!options.variant}
+              onChange={checked =>setOptions({...written,variant:checked ? 1 : undefined})}/>
             错开重复句的换音
           </label>}
           <p>{options.variant ? answer?.reason ?? '接唱句已变化，请取消勾选以保留原谱。' : '保留原谱的音高、节奏和分部。'}</p>
         </section> : <>
         <div className="choir-song">
           <div><strong>{project.title}</strong><small>{project.measures} 小节 · {project.timeSignature.join('/')} · {Math.round(project.tempo)} BPM</small></div>
-          <select aria-label="合唱编制" disabled={locked} value={options.preset}
+          <FieldSelect aria-label="合唱编制" disabled={locked} value={options.preset}
             onChange={e=>updatePreset(e.target.value as ArrangementOptions['preset'])}>
             {presets.map(p=><option key={p.id} value={p.id}>{p.label}</option>)}
-          </select>
+          </FieldSelect>
         </div>
         {soloChoir && <ChoirSetup profile={profile} onChange={changeProfile} disabled={locked}/>}
+        {soloChoir && <ChoirRanges profile={profile} disabled={locked} onChange={changeProfile} onListen={midi => {
+          stopPreview.current?.();
+          return (previewEngine.current ??= new PlaybackEngine()).referencePitch(midi);
+        }}/>}
         {soloChoir && analysis && recommendation && <section className="choir-advice" aria-live="polite">
           <div><strong>{followRecommendation ? '推荐' : previous ? '当前设置' : '自选'} · {arrangementMethods[engine]}</strong>
             {!followRecommendation && <button className="text-button" onClick={()=>useSuggested(recommendation)}>采用推荐方式</button>}</div>
@@ -432,7 +438,7 @@ export default function ArrangeDialog({
           <div className="arrange-lead-controls">
             <label className="field-label">
               主旋律来自
-              <select
+              <FieldSelect
                 value={lead?.id ?? ''}
                 disabled={locked}
                 aria-describedby={locked ? lockHelpId : undefined}
@@ -447,7 +453,7 @@ export default function ArrangeDialog({
                 {leadChoices.length > likelyLeads.length && <optgroup label="其他声部">
                   {leadChoices.filter(p=>!likelyLeads.includes(p)).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
                 </optgroup>}
-              </select>
+              </FieldSelect>
             </label>
             <button type="button" className="secondary-button" disabled={!previewAvailable} onClick={() => void togglePreview()}>
               {previewing==='solo' ? <Stop size={17} aria-hidden="true" /> : <Play size={17} aria-hidden="true" />}
@@ -483,7 +489,7 @@ export default function ArrangeDialog({
           <div className="arrange-method">
             <label className="field-label">
               编配方式
-              <select
+              <FieldSelect
                 value={engine}
                 aria-describedby={methodHelpId}
                 onChange={event => updateMethod(event.target.value as ArrangementEngine)}
@@ -493,7 +499,7 @@ export default function ArrangeDialog({
                     {label}{id === (recommendation?.engine ?? 'v2') ? '（推荐）' : ''}
                   </option>
                 ))}
-              </select>
+              </FieldSelect>
             </label>
             <div id={methodHelpId} className="arrange-method-help">
               <p className="workflow-status">{methodDescription[engine]}</p>
@@ -506,14 +512,10 @@ export default function ArrangeDialog({
             </div>
           </div>
         )}
-          {soloChoir && <ChoirRanges profile={profile} disabled={locked} onChange={changeProfile} onListen={midi => {
-            stopPreview.current?.();
-            return (previewEngine.current ??= new PlaybackEngine()).referencePitch(midi);
-          }}/>}
           <div className="arrange-fields">
             {(!soloChoir || engine === 'groove') && <label>
               编配风格
-              <select
+              <FieldSelect
                 value={options.style}
                 onChange={(event) =>
                   customizeMethod({ style: event.target.value as ArrangementOptions['style'] })
@@ -522,11 +524,11 @@ export default function ArrangeDialog({
                 <option value="pop">流行 · 律动衬底</option>
                 <option value="choral">合唱 · 连贯长音</option>
                 <option value="jazz">爵士 · 延伸和声</option>
-              </select>
+              </FieldSelect>
             </label>}
             {(!soloChoir || engine === 'groove' || engine === 'jazz-ballad' || options.vpSourceId) && <label>
               歌者难度
-              <select
+              <FieldSelect
                 value={options.difficulty}
                 onChange={(event) =>
                   customizeMethod({
@@ -537,11 +539,11 @@ export default function ArrangeDialog({
                 <option value="easy">入门 · 简化节奏</option>
                 <option value="medium">常规 · 平衡表现力</option>
                 <option value="advanced">进阶 · 更丰富的织体</option>
-              </select>
+              </FieldSelect>
             </label>}
             <label>
               整体移调
-              <select
+              <FieldSelect
                 value={options.transpose}
                 disabled={locked}
                 aria-describedby={locked ? lockHelpId : undefined}
@@ -555,7 +557,7 @@ export default function ArrangeDialog({
                       {value === 0 ? '原调' : `${value > 0 ? '+' : ''}${value} 半音`}
                     </option>
                   ))}
-              </select>
+              </FieldSelect>
             </label>
           </div>
           {soloChoir && (sourceChant || engine !== 'v2' || options.formPlan) && (
@@ -563,22 +565,21 @@ export default function ArrangeDialog({
               {options.engine === 'jazz-ballad' && (analysis?.compingPart || options.balladPhrasing==='comping' || options.balladPhrasing==='phrase-groups' || (project.timeSignature[0]===4 && project.timeSignature[1]===4)) ? (
                 <label className="field-label">
                   伴唱节奏
-                  <select value={options.balladPhrasing ?? 'classic'}
+                  <FieldSelect value={options.balladPhrasing ?? 'classic'}
                     onChange={event=>customizeMethod({balladPhrasing:event.target.value==='classic'?undefined:event.target.value as ArrangementOptions['balladPhrasing']})}>
                     <option value="phrase-groups">按乐句分组伴唱（试听）</option>
                     <option value="comping" disabled={!analysis?.compingPart}>弱拍和弦与接唱</option>
                     <option value="source-phrases">随伴奏分句</option>
                     <option value="classic">基础节奏</option>
-                  </select>
+                  </FieldSelect>
                 </label>
               ) : (options.engine === 'jazz-ballad' || options.engine === 'lyrical') && (
                 <label className="chant-source">
-                  <input
-                    type="checkbox"
+                  <SettingSwitch
                     checked={options.balladPhrasing === 'source-phrases'}
-                    onChange={(event) =>
+                    onChange={checked =>
                       customizeMethod({
-                        balladPhrasing: event.target.checked ? 'source-phrases' : undefined,
+                        balladPhrasing: checked ? 'source-phrases' : undefined,
                       })
                     }
                   />
@@ -600,7 +601,7 @@ export default function ArrangeDialog({
                   {!project.chords.length && project.source.kind !== 'audio' && (
                     <label className="chant-bass">
                       和声来源
-                      <select aria-label="律动和声来源" value={options.grooveHarmony ?? ''}
+                      <FieldSelect aria-label="律动和声来源" value={options.grooveHarmony ?? ''}
                         onChange={e => customizeMethod({
                           grooveHarmony: (e.target.value || undefined) as ArrangementOptions['grooveHarmony'],
                           ...(e.target.value === 'source-plan' ? {} : { harmonyColours: undefined }),
@@ -608,70 +609,66 @@ export default function ArrangeDialog({
                         <option value="">整小节推断</option>
                         <option value="written-blocks">键盘与低音确认小节内换和弦（实验）</option>
                         <option value="source-plan">原谱伴奏逐拍和声（实验）</option>
-                      </select>
+                      </FieldSelect>
                     </label>
                   )}
                   {options.grooveHarmony === 'source-plan' && (
                     <label className="chant-bass">
                       伴奏色彩音
-                      <select aria-label="伴奏色彩音" value={options.harmonyColours ?? ''}
+                      <FieldSelect aria-label="伴奏色彩音" value={options.harmonyColours ?? ''}
                         onChange={e => customizeMethod({ harmonyColours: (e.target.value || undefined) as ArrangementOptions['harmonyColours'] })}>
                         <option value="">不加</option>
                         <option value="printed">内声部唱出九音、六音（实验）</option>
                         <option value="open">唱出，但不加与三音成半音的九音（实验）</option>
-                      </select>
+                      </FieldSelect>
                     </label>
                   )}
                   <strong>律动与曲式</strong>
                   <label className="chant-source">
-                    <input
-                      type="checkbox"
+                    <SettingSwitch
                       checked={!!options.groovePhrasing}
-                      onChange={(event) =>
-                        customizeMethod({ groovePhrasing: event.target.checked ? 'pulse' : undefined })
+                      onChange={checked =>
+                        customizeMethod({ groovePhrasing: checked ? 'pulse' : undefined })
                       }
                     />
                     女高与低音随乐句变化
                   </label>
                   <label className="chant-source">
-                    <input
-                      type="checkbox"
+                    <SettingSwitch
                       checked={options.sopranoEnsemble === 'choir'}
-                      onChange={(event) =>
+                      onChange={checked =>
                         customizeMethod({
-                          sopranoEnsemble: event.target.checked ? 'choir' : 'plain',
+                          sopranoEnsemble: checked ? 'choir' : 'plain',
                         })
                       }
                     />
                     女高随合唱入拍
                   </label>
                   <label className="chant-source">
-                    <input
-                      type="checkbox"
+                    <SettingSwitch
                       checked={options.harmonyTexture === 'colored'}
-                      onChange={(event) =>
+                      onChange={checked =>
                         customizeMethod({
-                          harmonyTexture: event.target.checked ? 'colored' : 'static',
+                          harmonyTexture: checked ? 'colored' : 'static',
                         })
                       }
                     />
                     内声部随和弦换字
                   </label>
                   <label className="chant-source">
-                    <input
-                      type="checkbox"
+                    <SettingSwitch
                       checked={options.bassContinuity === 'chord'}
-                      onChange={(event) =>
+                      onChange={checked =>
                         customizeMethod({
-                          bassContinuity: event.target.checked ? 'chord' : 'source',
+                          bassContinuity: checked ? 'chord' : 'source',
                         })
                       }
                     />
                     低音补满和弦空档
                   </label>
                   {grooveBass && <label className="chant-source">
-                    <input type="checkbox" checked={options.bassDevelopment === 'phrase'}
-                      onChange={event => customizeMethod({ bassDevelopment: event.target.checked ? 'phrase' : undefined })} />
+                    <SettingSwitch checked={options.bassDevelopment === 'phrase'}
+                      onChange={checked => customizeMethod({ bassDevelopment: checked ? 'phrase' : undefined })} />
                     保留前奏，重复低音随乐句变化
                   </label>}
                   <label className="chant-bass">
@@ -682,7 +679,7 @@ export default function ArrangeDialog({
                   </label>
                   <label className="chant-bass">
                     低音取自
-                    <select
+                    <FieldSelect
                       aria-label="低音取自"
                       value={options.bassPartId ?? ''}
                       onChange={(event) =>
@@ -695,7 +692,7 @@ export default function ArrangeDialog({
                           {part.name}
                         </option>
                       ))}
-                    </select>
+                    </FieldSelect>
                   </label>
                   {grooveParts.some(
                     (part) => part.role === 'instrument' && part.id !== options.bassPartId,
@@ -755,7 +752,7 @@ export default function ArrangeDialog({
                   {selectedSources.length > 1 && (
                     <label className="chant-bass">
                       低音取自
-                      <select
+                      <FieldSelect
                         value={bass}
                         onChange={(event) => customizeMethod({ bassPartId: event.target.value })}
                       >
@@ -766,12 +763,12 @@ export default function ArrangeDialog({
                               {option.label}
                             </option>
                           ))}
-                      </select>
+                      </FieldSelect>
                     </label>
                   )}
                   <label className="chant-bass">
                     内部间奏
-                    <select
+                    <FieldSelect
                       value={options.sourceInterludes ?? 'preserve'}
                       onChange={event => customizeMethod({
                         sourceInterludes: event.target.value as ArrangementOptions['sourceInterludes'],
@@ -779,7 +776,7 @@ export default function ArrangeDialog({
                     >
                       <option value="compact">紧凑 · 可唱过渡</option>
                       <option value="preserve">保留原谱长度</option>
-                    </select>
+                    </FieldSelect>
                   </label>
                 </div>
               )}
@@ -810,15 +807,15 @@ export default function ArrangeDialog({
               ))}
               {options.engine === 'groove' && options.divisi?.includes('S') && (
                 <label>
-                  <input type="checkbox" checked={options.vocalSplit === 'upper'}
-                    onChange={event => customizeMethod({ vocalSplit: event.target.checked ? 'upper' : undefined })} />
+                  <SettingSwitch checked={options.vocalSplit === 'upper'}
+                    onChange={checked => customizeMethod({ vocalSplit: checked ? 'upper' : undefined })} />
                   Solo 唱上声线，S2 与合唱接叠唱
                 </label>
               )}
               {options.engine === 'groove' && options.divisi?.includes('S') && (
                 <label>
-                  <input type="checkbox" checked={!!options.sopranoRelay}
-                    onChange={event => customizeMethod({ sopranoRelay: event.target.checked || undefined })} />
+                  <SettingSwitch checked={!!options.sopranoRelay}
+                    onChange={checked => customizeMethod({ sopranoRelay: checked || undefined })} />
                   S2 接唱伴奏动机
                 </label>
               )}
@@ -832,18 +829,17 @@ export default function ArrangeDialog({
                 <p>B / pf / ts 拟声音节，与主声部分开排练</p>
               </div>
             </div>
-            <input
-              type="checkbox"
+            <SettingSwitch
               disabled={locked}
               checked={options.percussion}
-              onChange={event => setOptions({ ...options, percussion:event.target.checked })}
+              onChange={checked => setOptions({ ...options, percussion:checked })}
             />
-            <span className="toggle-visual" />
+
           </label>}
           {soloChoir && options.vpSourceId && drums.length > 1 && (
             <label className="chant-bass">
               鼓点来源
-              <select
+              <FieldSelect
                 value={options.vpSourceId}
                   onChange={(event) => customizeMethod({ vpSourceId: event.target.value })}
               >
@@ -852,7 +848,7 @@ export default function ArrangeDialog({
                     {part.name}
                   </option>
                 ))}
-              </select>
+              </FieldSelect>
             </label>
           )}
         </details>

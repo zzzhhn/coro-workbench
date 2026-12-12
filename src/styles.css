@@ -1328,18 +1328,29 @@ a {
   color: var(--muted);
   background: var(--panel);
 }
-.library-item:hover {
-  border-color: var(--line);
+.library-item .project-sleeve {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 3px;
+  box-shadow: 0 1px 3px #0b25252a;
+}
+.current-project .project-sleeve { width: 54px; height: 54px; }
+button.library-item:hover {
+  border-color: var(--line-strong);
+  background: var(--soft);
 }
 .library-item.current-project {
   background: var(--soft);
 }
 .library-item > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
   flex: 1;
 }
 .library-item strong {
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 14px;
+  font-weight: 600;
   display: block;
   color: var(--ink);
 }
@@ -1348,6 +1359,11 @@ a {
   color: var(--muted);
   display: block;
   margin-top: 5px;
+}
+@media (max-width: 520px) {
+  .library-item { padding: 10px; gap: 8px; }
+  .current-project .project-sleeve { width: 36px; height: 36px; }
+  .current-project > .secondary-button { padding-inline: 8px; }
 }
 .library-item > small {
   font-size: 12px;

@@ -8,7 +8,7 @@ import {
   MagnifyingGlass,
   NotePencil,
 } from '@phosphor-icons/react';
-import type { KeyboardEvent, Ref } from 'react';
+import type { KeyboardEvent, ReactElement, Ref } from 'react';
 import './score-entry-palette.css';
 import WarmTooltip, { WarmTooltipGroup } from './rehearsal/WarmTooltip';
 
@@ -53,6 +53,13 @@ const paperTools = [
 ] as const;
 
 const spanNames = { triplet: '三连音', 'beat-triplet': '一拍内三等分', slur: '圆滑线', tie: '延音线' };
+
+function ToolHint({ children, content, shortcut }: {
+  children: ReactElement<Record<string, unknown>>; content: string; shortcut?: string;
+}) {
+  return <WarmTooltip content={content} shortcut={shortcut} side="right" size="sm" radius={5} gap={6}
+    surfaceColor="var(--mast)" inkColor="var(--mast-text)" popBlur={0}>{children}</WarmTooltip>;
+}
 
 export function DurationGlyph({ symbol: [glyph, size, x, baseline], staffLine = false }: {
   symbol: DurationSymbol;
@@ -108,22 +115,20 @@ export default function ScoreEntryPalette({
     }
   };
   return (
+    <WarmTooltipGroup delay={380} warmWindow={650}>
     <aside className="note-palette editing-toolbar score-entry-palette" aria-label="音符工具箱">
       <h2 className="desk-palette-heading"><NotePencil size={16} aria-hidden="true" />写谱</h2>
       <div className="entry-actions" role="group" aria-label="谱面操作">
-        <WarmTooltipGroup delay={380} warmWindow={650}>
           {paperTools.map(({ id, label, hint, Icon }) => (
-            <WarmTooltip key={id} content={id === 'barline' ? '在小节边界插入空小节' : hint}
-              shortcut={id === 'barline' ? 'B' : undefined} side="right" size="sm" radius={5} gap={6}
-              surfaceColor="var(--mast)" inkColor="var(--mast-text)" popBlur={0}>
+            <ToolHint key={id} content={id === 'barline' ? '在小节边界插入空小节' : hint}
+              shortcut={id === 'barline' ? 'B' : undefined}>
               <button type="button" className="entry-key" aria-label={label}
                 aria-keyshortcuts={id === 'barline' ? 'B' : undefined}
                 aria-pressed={tool === id && (id !== 'select' || selecting)} onClick={() => onTool(id)}>
                 <Icon size={17} aria-hidden="true" />
               </button>
-            </WarmTooltip>
+            </ToolHint>
           ))}
-        </WarmTooltipGroup>
       </div>
       <div className="entry-grid entry-section" role="group" aria-label="音符输入工具">
         <div className="entry-duration-row entry-label" aria-hidden="true">
@@ -165,13 +170,14 @@ export default function ScoreEntryPalette({
         <h3 className="entry-label">连音</h3>
         <div className="entry-spans">
           {(['triplet', 'slur', 'tie'] as const).map(kind => (
-            <button type="button" key={kind} className="entry-key" aria-label={spanNames[kind]}
-              title={kind === 'tie' ? '在所选音符旁边添加延音线'
-                : `${spanNames[kind]}${kind === 'slur' ? '（S）' : ''}：点选同一谱表、同一声部的首音和末音`}
-              aria-keyshortcuts={kind === 'slur' ? 'S' : undefined}
-              aria-pressed={tool === kind} onClick={() => onTool(kind)}>
-              <SpanGlyph kind={kind} />
-            </button>
+            <ToolHint key={kind} shortcut={kind === 'slur' ? 'S' : undefined}
+              content={kind === 'tie' ? '在所选音符旁边添加延音线' : `${spanNames[kind]}，点选同一谱表、同一声部的首音和末音`}>
+              <button type="button" className="entry-key" aria-label={spanNames[kind]}
+                aria-keyshortcuts={kind === 'slur' ? 'S' : undefined}
+                aria-pressed={tool === kind} onClick={() => onTool(kind)}>
+                <SpanGlyph kind={kind} />
+              </button>
+            </ToolHint>
           ))}
           <button type="button" className="entry-key fixed-beat-tool" aria-label="一拍内三等分"
             title="保持这一个四分拍的首尾：点选首音和第三音，先试听" aria-pressed={tool === 'beat-triplet'}
@@ -182,16 +188,17 @@ export default function ScoreEntryPalette({
         <h3 className="entry-label">声部</h3>
         <div className="entry-voices">
           {([1, 2, 3, 4] as const).map((number) => (
-            <button type="button" key={number} className="entry-key"
-              aria-pressed={voice === number} aria-label={`声部 ${number}`} aria-keyshortcuts={`Alt+${number}`}
-              title={`声部 ${number}（⌥${number}），用于选中的音符或后续输入`}
-              onClick={() => onVoice(number)}>
-              {number}
-            </button>
+            <ToolHint key={number} shortcut={`⌥${number}`} content={`将选中音符或后续输入分到本谱表的声部 ${number}`}>
+              <button type="button" className="entry-key" aria-pressed={voice === number}
+                aria-label={`声部 ${number}`} aria-keyshortcuts={`Alt+${number}`} onClick={() => onVoice(number)}>
+                {number}
+              </button>
+            </ToolHint>
           ))}
         </div>
       </div>
     </aside>
+    </WarmTooltipGroup>
   );
 }
 

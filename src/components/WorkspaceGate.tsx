@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { UploadSimple } from '@phosphor-icons/react';
+import { ArrowUpRight, MusicNotes, UploadSimple } from '@phosphor-icons/react';
 import App from '../App';
 import { createBlankProject, createDemoProject } from '../lib/demo';
 import { preserveImportCollision } from '../lib/library';
@@ -74,11 +74,17 @@ function EmptyWorkspace() {
   return (
     <>
       <main className="workspace-entry" aria-labelledby="workspace-entry-title">
+        <div className="entry-album" aria-hidden="true">
+          <div className="entry-vinyl" />
+          <div className="entry-sleeve">
+            <img src="/coro-choir.webp" width="1254" height="1254" alt="" fetchPriority="high" />
+          </div>
+        </div>
         <section className="workspace-entry-content">
           <h1 id="workspace-entry-title">
-            <span className="brand-mark" aria-hidden="true">C</span>
             <span className="brand-word">coro<span className="brand-chinese">合声</span></span>
           </h1>
+          <p className="entry-subtitle">阿卡贝拉编配工作台</p>
           <div className="workspace-entry-actions">
             <button
               className="primary-button"
@@ -93,12 +99,15 @@ function EmptyWorkspace() {
             >
               <UploadSimple size={19} aria-hidden="true" />
               导入乐谱或音频
+              <kbd aria-hidden="true">{/Mac/.test(navigator.platform) ? '⌘ O' : 'Ctrl O'}</kbd>
             </button>
             <button className="secondary-button" type="button" disabled={demoBusy} onClick={() => void openDemo()}>
+              <MusicNotes size={19} aria-hidden="true" />
               {demoBusy ? '正在打开…' : '打开示例'}
+              <ArrowUpRight size={16} aria-hidden="true" />
             </button>
           </div>
-          <p>支持 MusicXML、MIDI、PDF、音频及 .coro 工程</p>
+          <p className="entry-formats">支持 MusicXML、MIDI、PDF、音频及 .coro 工程</p>
           {pendingAnalysis() && (
             <button className="text-button workspace-entry-resume" type="button" disabled={demoBusy}
               onClick={() => setImporting(true)}>

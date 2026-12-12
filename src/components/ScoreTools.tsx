@@ -1,3 +1,4 @@
+import { SettingSwitch } from './rehearsal/SquishSwitch';
 import { useId, useRef, type KeyboardEvent } from 'react';
 import { Check, CheckCircle, Code, DotsThree, FileText, Info, MusicNotes, SlidersHorizontal, Sparkle } from '@phosphor-icons/react';
 import './score-tools.css';
@@ -91,10 +92,9 @@ export default function ScoreTools({
           </button>
         )}
         <label className="score-tools-check" title="在谱面上高亮低置信或存在模型分歧的音符">
-          <input
-            type="checkbox"
+          <SettingSwitch
             checked={showConfidence}
-            onChange={(event) => onConfidenceChange(event.target.checked)}
+            onChange={checked => onConfidenceChange(checked)}
           />
           <span>高亮可疑音符</span>
         </label>

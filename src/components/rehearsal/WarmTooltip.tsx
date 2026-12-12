@@ -470,7 +470,7 @@ export const WarmTooltipGroup = forwardRef<WarmTooltipGroupHandle, WarmTooltipGr
                 ) : null}
               </motion.span>
             </motion.span>,
-            document.body
+            current.trigger.closest('dialog[open]') ?? document.body
           )
         : null}
     </GroupContext.Provider>

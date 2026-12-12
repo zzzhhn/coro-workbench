@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowRight, ClockCounterClockwise, MusicNotes, Trash } from '@phosphor-icons/react';
+import { ArrowRight, ClockCounterClockwise, Trash } from '@phosphor-icons/react';
 import Modal from './Modal';
 import LocalResults from './LocalResults';
 import {
@@ -19,6 +19,24 @@ const filters = [
   ['versions', '命名版本'],
   ['results', '转谱结果'],
 ] as const;
+
+// A persistent identifier makes a project easy to recognise even after a rename.
+function ProjectSleeve({ id }: { id: string }) {
+  let seed = 0;
+  for (const char of id) seed = (Math.imul(seed, 31) + char.charCodeAt(0)) >>> 0;
+  const inks = ['#133f40', '#cd4825', '#f0b444', '#79a79d'];
+  const [ground, motif, spot] = Array.from({ length: 3 }, (_, i) => inks[(seed + i) % inks.length]);
+  return <svg className="project-sleeve" aria-hidden="true" viewBox="0 0 48 48">
+    <rect width="48" height="48" fill={ground} />
+    <g transform={`rotate(${(seed % 8) * 45} 24 24)`}>
+      <circle cx="16" cy="32" r="21" fill={motif} />
+      <circle cx="31" cy="16" r="10" fill={spot} />
+      {[0, 1, 2, 3, 4].map(line =>
+        <circle key={line} cx="16" cy="32" r={6 + line * 3} fill="none" stroke="#fff4da" strokeWidth=".8" />
+      )}
+    </g>
+  </svg>;
+}
 
 function ReviewTag({ project, onChange }: { project: ScoreProject; onChange?: (pending: boolean) => void }) {
   const pending = project.source.reviewPending ?? ['omr', 'audio'].includes(project.source.kind);
@@ -115,7 +133,7 @@ export default function LibraryDialog({
   const content = (
     <>
       <div className="library-item current-project">
-        <MusicNotes size={24} />
+        <ProjectSleeve id={workspace.source.id} />
         <div>
           <strong>{workspace.source.title}<ReviewTag project={workspace.source} onChange={onReviewChange} /></strong>
           <span>当前工程 · {exportState}</span>
@@ -197,7 +215,7 @@ export default function LibraryDialog({
                   })
                 }
               >
-                {entry.kind === 'version' ? <ClockCounterClockwise size={20} /> : <MusicNotes size={20} />}
+                {entry.kind === 'version' ? <ClockCounterClockwise size={20} /> : <ProjectSleeve id={entry.workspace.source.id} />}
                 <div>
                   <strong>{entry.name ?? entry.workspace.source.title}<ReviewTag project={entry.workspace.source} /></strong>
                   <span>

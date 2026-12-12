@@ -23,8 +23,18 @@ export function usePanelFocus(panel: Panel | undefined, setPanel: (panel: Panel 
         setPanel(undefined);
         toggle?.focus({ preventScroll: true });
       };
+      // The inspector's close button is removed before layout-effect cleanup.
+      const restore = () => toggle?.focus({ preventScroll: true });
+      close?.addEventListener('click', restore);
       document.addEventListener('keydown', escape, true);
-      return () => document.removeEventListener('keydown', escape, true);
+      return () => {
+        close?.removeEventListener('click', restore);
+        document.removeEventListener('keydown', escape, true);
+        // Don't steal focus if a click in the score or another tool dismissed us.
+        if (drawer.contains(document.activeElement) && !shell.querySelector('dialog[open]')) {
+          toggle?.focus({ preventScroll: true });
+        }
+      };
     }
     const oldRole = drawer.getAttribute('role');
     drawer.setAttribute('role', 'dialog');

@@ -240,3 +240,26 @@
     animation: none;
   }
 }
+
+.glide-select__menu[popover] {
+  margin: 0;
+  box-sizing: border-box;
+  height: auto;
+  color: var(--gs-text);
+  --gs-ease-out: cubic-bezier(.23, 1, .32, 1);
+}
+.glide-select__option[aria-disabled=true] { opacity: .5; cursor: not-allowed; }
+select.coro-select {
+  cursor: pointer;
+  min-width: 0;
+  text-overflow: ellipsis;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+select.coro-select:disabled { cursor: default; }
+select.coro-select:is(:focus-visible, [aria-expanded=true]) {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+@media (prefers-reduced-motion: reduce) {
+  select.coro-select, .glide-select__menu[popover], .glide-select__menu .glide-select__pill { transition: none; }
+}

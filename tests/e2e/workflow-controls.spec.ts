@@ -27,7 +27,7 @@ test('workflow controls: keyboard review locates the right staff and preserves t
   await page.getByRole('button', { name: '显示编辑面板' }).click();
   const check = page.getByRole('tab', { name: /^校对/ });
   await check.click();
-  const list = page.getByRole('listbox', { name: '待校对音符' });
+  const list = page.getByRole('listbox', { name: '待校对位置' });
   await list.focus(); await list.press('End');
   await expect(page.locator('.selected-note')).toHaveCount(0);
   await expect(list.getByRole('option').last()).toHaveAttribute('aria-selected', 'true');
@@ -42,6 +42,34 @@ test('workflow controls: keyboard review locates the right staff and preserves t
   await expect(page.getByLabel('音符时值')).toBeFocused();
   await expect(page.getByLabel('音符起拍')).toHaveValue('28');
   await expect(page.getByRole('button', { name: '撤销', exact: true })).toBeDisabled();
+});
+
+test('workflow controls: the inspector pages through the same bar and note issues as Next', async ({ page }) => {
+  const source = createBlankProject();
+  source.measures = 40;
+  source.chords = Array.from({ length: 32 }, (_, i) => ({ start: i * 4, symbol: 'B66', duration: 4, pitches: [59, 63, 66] }));
+  source.parts[0].notes = [{ id: 'late', midi: 64, start: 132, duration: 1, velocity: .8, confidence: .4 }];
+  await page.addInitScript(source => localStorage.setItem('coro.session.v1', JSON.stringify({ source, active: 'source', savedAt: source.updatedAt })), source);
+  await page.goto('/');
+  await page.getByRole('button', { name: '显示编辑面板' }).click();
+  const check = page.getByRole('tab', { name: /^校对/ });
+  await check.click();
+  const list = page.getByRole('listbox', { name: '待校对位置' });
+  await expect(list.getByRole('option')).toHaveCount(30);
+  await page.getByRole('button', { name: '下一页', exact: true }).click();
+  await expect(list.getByRole('option')).toHaveCount(3);
+  await list.press('Enter');
+  await expect(page.locator('.queue-detail')).toContainText('第 31 小节');
+  await expect(page.locator('.queue-detail button')).toHaveCount(1);
+  const next = page.getByRole('button', { name: '下一处待校对' });
+  await expect(next).toContainText('31/33');
+  await next.click();
+  await expect(next).toContainText('32/33');
+  await page.getByRole('button', { name: '显示编辑面板' }).click();
+  await expect(list.getByRole('option', { selected: true })).toContainText('第 32 小节');
+  await list.press('ArrowDown'); await list.press('Enter');
+  await expect(page.locator('.queue-detail')).toContainText('第 34 小节');
+  await expect(page.getByRole('button', { name: '试听音高' })).toBeEnabled();
 });
 
 test('workflow controls: audition plays the draft semitone only on demand, commits only on apply', async ({ page }) => {
@@ -152,4 +180,72 @@ test('workflow progress: PDF completion is separate from opening; retry uses the
   await expect(page.getByRole('heading', { name:'状态测试', exact:true, level:1 })).toBeVisible();
   await expect(page.getByRole('spinbutton', { name:'播放速度 BPM' })).toHaveValue('68');
   expect({submitted, polled}).toEqual({submitted:1, polled:requests});
+});
+
+test('range preview works without custom settings and the modal menu owns Escape', async ({ page }) => {
+  await openScore(page);
+  await page.getByRole('button', { name: '生成阿卡贝拉', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  const preset = dialog.getByRole('combobox', { name: '合唱编制' });
+  await preset.click();
+  const menu = dialog.getByRole('listbox', { name: '合唱编制' });
+  await expect(menu).toBeVisible();
+  await preset.press('End');
+  await preset.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await expect(preset).toBeFocused();
+  await preset.selectOption('solo-satb');
+  await dialog.getByText('歌手音域', { exact: true }).click();
+  const custom = dialog.getByRole('checkbox', { name: '女高', exact: true });
+  await expect(custom).not.toBeChecked();
+  const tryLow = dialog.getByRole('button', { name: '试唱女高最低音' });
+  await tryLow.click();
+  const wheel = dialog.getByRole('listbox', { name: '女高最低音候选' });
+  await wheel.press('ArrowUp');
+  await expect(custom).not.toBeChecked();
+  await dialog.getByRole('button', { name: '采用 B3' }).click();
+  await expect(custom).toBeChecked();
+  await expect(tryLow).toBeFocused();
+  const low = dialog.getByRole('combobox', { name: '女高最低音' });
+  await expect(low).toHaveValue('59');
+  await low.click();
+  const list = dialog.getByRole('listbox', { name: '女高最低音' });
+  await list.getByRole('option', { name: 'C4', exact: true }).click();
+  await expect(low).toHaveValue('60');
+  await expect(low).toBeFocused();
+  await low.press('Enter');
+  await low.press('ArrowDown');
+  await low.press('Enter');
+  await expect(low).toHaveValue('61');
+  await expect(dialog.getByRole('combobox', { name: '女高最高音' })).toHaveValue('77');
+});
+
+test.describe('touch range settings', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
+  test('tapping a pitch previews it without committing or overflowing', async ({ page }) => {
+    await openScore(page);
+    await page.getByRole('button', { name: '生成阿卡贝拉', exact: true }).tap();
+    await page.getByLabel('合唱编制').selectOption('solo-satb');
+    await page.getByText('歌手音域', { exact: true }).tap();
+    const trial = page.getByRole('button', { name: '试唱女高最高音' });
+    await trial.tap();
+    const wheel = page.getByRole('listbox', { name: '女高最高音候选' });
+    await wheel.getByRole('option', { name: 'F#5', exact: true }).tap({ timeout: 3500 });
+    await expect(page.getByRole('button', { name: '采用 F#5' })).toBeVisible();
+    await page.getByRole('button', { name: '取消试唱' }).tap();
+    await expect(page.getByRole('checkbox', { name: '女高', exact: true })).not.toBeChecked();
+    await expect(page.getByRole('dialog').evaluate(d => d.scrollWidth <= d.clientWidth + 1)).resolves.toBe(true);
+  });
+});
+
+test('keyboard clear keeps its undo action while focus stays on the same button', async ({ page }) => {
+  await openScore(page);
+  const bar = await selectFirstBar(page);
+  await page.mouse.move(0, 0);
+  await bar.getByRole('button', {name: '清空', exact: true}).press('Enter');
+  const undo = bar.getByRole('button', {name: '撤销清空', exact: true});
+  await expect(undo).toBeFocused();
+  await expect.poll(() => undo.locator('i').evaluate(el => el.getAnimations()[0]?.playState)).toBe('paused');
+  await page.keyboard.press('Enter');
+  await expect(bar).toContainText('2 个音符');
 });
