@@ -1,8 +1,9 @@
-import GlideSelect from './components/rehearsal/GlideSelect';
+import { DocumentTabs } from './components/DocumentTabs';
+import GlideSelect, { FieldSelect } from './components/rehearsal/GlideSelect';
 import SwipeToast from './components/rehearsal/flow/SwipeToast';
 import { RangeClearButton } from './components/rehearsal/flow/RangeClearButton';
 import './components/rehearsal/flow/flow-controls.css';
-import SquishSwitch from './components/rehearsal/SquishSwitch';
+import { SettingSwitch } from './components/rehearsal/SquishSwitch';
 import { SymbolToolbox } from './components/SymbolToolbox';
 import { SymbolEntryDialog } from './components/SymbolEntryDialog';
 import type { SymbolTool } from './lib/symbolTools';
@@ -31,11 +32,9 @@ import {
   Info,
   Keyboard,
   List,
-  MicrophoneStage,
   Minus,
   MusicNotes,
   NotePencil,
-  PianoKeys,
   Plus,
   SlidersHorizontal,
   Sparkle,
@@ -1367,11 +1366,12 @@ export default function App({
   const queue = useMemo(() => navigableIssues(issues, activeIssueFilter)
     .filter(issue => visiblePart === 'all' || !issue.partId || issue.partId === visiblePart), [issues, activeIssueFilter, visiblePart]);
   const reviewPosition = visitedIssue ? queue.findIndex(issue => sameIssue(issue, visitedIssue)) + 1 : 0;
-  const visitIssue = (issue: ReviewIssue) => {
+  const visitIssue = (issue: ReviewIssue, fromInspector = false) => {
+    dismissNoteWheel();
     setVisitedIssue(issue);
     setRange(undefined);
     setSpan(undefined);
-    setOpenPanel(undefined);
+    if (!fromInspector) setOpenPanel(undefined);
     if (issue.measure === undefined) {
       setScoreFocus(undefined);
       stopPlayback();
@@ -1394,7 +1394,7 @@ export default function App({
     if (voice) setEntryVoice(voice as 1 | 2 | 3 | 4);
     stopPlayback(issue.beat ?? (target.measure - 1) * barLength);
     const where = [`第 ${target.measure} 小节`, targetPart?.name, note?.midi != null && pitchName(note.midi)].filter(Boolean);
-    notify(`${where.join(' · ')} · ${issue.message}`);
+    if (!fromInspector) notify(`${where.join(' · ')} · ${issue.message}`);
   };
   const goToIssue = (direction: 1 | -1) => {
     const start = readingBar === currentBar ? playingState.beat : (readingBar - 1) * barLength;
@@ -1496,11 +1496,11 @@ export default function App({
       void beginPlayback();
     }
   };
-  const revealBar = (bar: number) => {
+  const revealBar = (bar: number, highlight = false) => {
     const measure = Math.max(1, Math.min(project.measures, Math.round(bar)));
     setBarDraft(undefined);
     setBrowsedBar(measure);
-    setScoreFocus({ measure });
+    setScoreFocus({ measure, highlight });
     setVisitedIssue(undefined);
     return measure;
   };
@@ -1513,8 +1513,8 @@ export default function App({
     if (playingState.playing || pendingPlayback.current) void beginPlayback(next);
     else stopPlayback(next);
   };
-  const goToMeasure = (bar: number) => {
-    const target = revealBar(bar);
+  const goToMeasure = (bar: number, highlight = false) => {
+    const target = revealBar(bar, highlight);
     const beat = (target - 1) * barLength;
     if (
       (playingState.playing || pendingPlayback.current) &&
@@ -1523,9 +1523,9 @@ export default function App({
     ) void beginPlayback(beat);
     else stopPlayback(beat);
   };
-  const browseToMeasure = (bar: number) => {
-    if (!followPlayback && (playingState.playing || pendingPlayback.current)) revealBar(bar);
-    else goToMeasure(bar);
+  const browseToMeasure = (bar: number, highlight = false) => {
+    if (!followPlayback && (playingState.playing || pendingPlayback.current)) revealBar(bar, highlight);
+    else goToMeasure(bar, highlight);
   };
   const toggleFollowPlayback = () => {
     if (followPlayback) setBrowsedBar(currentBar);
@@ -2332,18 +2332,7 @@ export default function App({
         )}
         <div className="desk-navigation">
           <div className="document-bar">
-            <div className="document-tabs" role="tablist" aria-label="乐谱版本">
-              <button role="tab" aria-selected={active === 'source'} onClick={() => switchDocument('source')}>
-                <PianoKeys size={16} />
-                原曲总谱
-              </button>
-              {arrangement && <>
-                <ArrowRight className="document-flow" size={13} />
-                <button role="tab" aria-selected={active === 'arrangement'} onClick={() => switchDocument('arrangement')}>
-                  <MicrophoneStage size={16} />阿卡贝拉谱
-                </button>
-              </>}
-            </div>
+            <DocumentTabs active={active} hasArrangement={Boolean(arrangement)} onSwitch={switchDocument} />
             <div className="document-tools">
               {tab === 'workbench' && active === 'source' && <OnsetPreview source={source} onBeforePlay={()=>stopPlayback()} />}
               {tab === 'workbench' && active === 'source' && canReviewLead &&
@@ -2417,7 +2406,7 @@ export default function App({
                 </div>
               </div>}
               {tab === 'workbench' && active === 'arrangement' && <details className="desk-versions">
-                <summary aria-label="编配版本与试听">试听与调整</summary>
+                <summary aria-label="编配版本与试听">试听<span>与调整</span></summary>
                 {active === 'arrangement' && arrangement?.arrangement && (
                   <ArrangementVersionBar source={source} current={arrangement} previous={comparison}
                     onKeep={()=>{
@@ -2501,7 +2490,7 @@ export default function App({
             <form className="measure-jump" onSubmit={(event) => {
               event.preventDefault();
               const target = Number(barDraft ?? readingBar);
-              if (Number.isFinite(target)) browseToMeasure(target);
+              if (Number.isFinite(target)) browseToMeasure(target, true);
             }}>
               <input
                 type="number"
@@ -2516,7 +2505,7 @@ export default function App({
               />
               <button type="submit" title="跳转到输入的小节">跳转</button>
             </form>
-            <select
+            <FieldSelect
               className="measure-page-size"
               aria-label="每段显示小节"
               value={pageSize}
@@ -2528,7 +2517,7 @@ export default function App({
               <option value={4}>每段 4 小节</option>
               <option value={8}>每段 8 小节</option>
               <option value="all">全曲</option>
-            </select>
+            </FieldSelect>
             <GlideSelect className="score-scope-select" ariaLabel="谱面声部" size="sm" radius={6} menuWidth={220}
               accentColor="var(--accent)" surfaceColor="var(--panel)" highlightColor="var(--selection-bg)" textColor="var(--ink)"
               options={[{ value: 'all', label: '完整总谱', tag: 'ALL' }, ...project.parts.map(item => ({
@@ -2546,10 +2535,8 @@ export default function App({
                 }
               }} />
             {project.parts.length > 1 && (tab === 'practice' ? practicePartId : visiblePart) === 'all' && (
-              <SquishSwitch className="score-rest-toggle" label="隐藏休止声部" ariaLabel="隐藏休止声部"
-                title="仅隐藏本行全程休止的声部，不影响播放和导出" checked={hideEmptyParts} onChange={setHideEmptyParts}
-                width={34} height={20} stretch={24} trackColor="var(--line-strong)" trackOnColor="var(--action)"
-                thumbOnColor="#fff9ee" thumbColor="var(--paper)" />
+              <SettingSwitch className="score-rest-toggle" label="隐藏休止声部" ariaLabel="隐藏休止声部"
+                title="仅隐藏本行全程休止的声部，不影响播放和导出" checked={hideEmptyParts} onChange={setHideEmptyParts} />
             )}
             <button className="score-follow" type="button" aria-label="跟随播放" aria-pressed={followPlayback}
               title={followPlayback ? '关闭自动滚谱，可以自由翻谱' : '开启自动滚谱，回到当前播放位置'}
@@ -3035,16 +3022,9 @@ export default function App({
         onAudition={(midi) => {
           void engine.current?.audition(auditionPart(part, backgroundTimbre), midi).catch((error) => notify(cleanError(error), true));
         }}
-        onReviewLocate={target => {
-          const note = project.parts.find(p => p.id === target.partId)?.notes.find(n => n.id === target.noteId);
-          if (!note) return;
-          const measure = measureOfBeat(project, note.start);
-          dismissNoteWheel(); setRange(undefined); setSpan(undefined); setVisitedIssue(undefined);
-          setSelectedPartId(target.partId); setSelection(target);
-          if (visiblePart !== 'all') setVisiblePart(target.partId);
-          setBarDraft(undefined); setBrowsedBar(measure); setScoreFocus({ ...target, measure, review: true });
-          stopPlayback(note.start);
-        }}
+        reviewQueue={queue}
+        reviewPosition={reviewPosition}
+        onReviewLocate={issue => visitIssue(issue, true)}
         onReviewListen={(voice, midi) => {
           void engine.current?.audition(auditionPart(voice, backgroundTimbre), midi).catch(e => notify(cleanError(e), true));
         }}
@@ -3068,7 +3048,7 @@ export default function App({
         countIn={countIn}
         onPlay={togglePlay}
         onStop={() => { revealBar(1); stopPlayback(0); }}
-        onSeekBar={goToMeasure}
+        onSeekBar={bar => goToMeasure(bar, true)}
         onPrevious={() => seekBeat(Math.max(0, currentBar - 2) * barLength)}
         onTempo={setTempo}
         onMetronome={() => setMetronome((value) => !value)}
@@ -3225,7 +3205,7 @@ export default function App({
             <div className="field-pair">
               <label className="field-label">
                 调号
-                <select
+                <FieldSelect
                   aria-label="调号"
                   value={project.key}
                   onChange={(event) => updateProject({ ...project, key: event.target.value })}
@@ -3264,11 +3244,11 @@ export default function App({
                   ].map((key) => (
                     <option key={key}>{key}</option>
                   ))}
-                </select>
+                </FieldSelect>
               </label>
               <label className="field-label">
                 拍号
-                <select
+                <FieldSelect
                   aria-label="拍号"
                   value={project.timeSignature.join('/')}
                   onChange={(event) => {
@@ -3283,7 +3263,7 @@ export default function App({
                   {['2/4', '3/4', '4/4', '5/4', '6/8', '7/8', '9/8', '12/8'].map((meter) => (
                     <option key={meter}>{meter}</option>
                   ))}
-                </select>
+                </FieldSelect>
               </label>
             </div>
             <p className="subtle-note">
@@ -3300,7 +3280,7 @@ export default function App({
               ).map(([what, label]) => (
                 <label key={what} className="field-label">
                   {label}
-                  <select
+                  <FieldSelect
                     aria-label={`${label}重复`}
                     value={layoutOf(project).repeat[what]}
                     onChange={(event) => updateProject(setRepeatRule(project, what, event.target.value as RepeatRule))}
@@ -3308,7 +3288,7 @@ export default function App({
                     <option value="every">每一行</option>
                     <option value="page">每页第一行</option>
                     <option value="first">仅第一行</option>
-                  </select>
+                  </FieldSelect>
                 </label>
               ))}
               <p className="subtle-note">

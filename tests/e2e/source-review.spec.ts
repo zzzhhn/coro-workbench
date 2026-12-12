@@ -106,7 +106,7 @@ test('Next reveals the marked bar, and unanchored text opens on its PDF page', a
 
   await expect(page.getByRole('button', { name: '整理与批量校正' })).toBeHidden();
   await page.getByRole('button', { name: '更多乐谱工具' }).click();
-  await expect(page.getByRole('checkbox', { name: '高亮可疑音符' })).toBeChecked();
+  await expect(page.getByRole('switch', { name: '高亮可疑音符' })).toBeChecked();
   await page.getByRole('button', { name: '原谱对照', exact: true }).click();
   const panel = page.getByRole('complementary', { name: '原谱对照' });
   await panel.getByRole('button', { name: /原谱第 1 页 文字未采用 Page footer/ }).click();

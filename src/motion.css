@@ -43,7 +43,7 @@ button[aria-busy='true']:disabled {
     visibility: hidden;
     opacity: 0;
     pointer-events: none;
-    background: #1c243859;
+    background: #0b24245c;
     transition:
       opacity var(--motion-quick) var(--motion-in-out),
       visibility var(--motion-quick);
@@ -59,6 +59,20 @@ button[aria-busy='true']:disabled {
     background: transparent;
     backdrop-filter: none;
   }
+}
+
+.glide-select__menu[popover][data-side='bottom'] { --motion-distance: -4px; }
+.score-jump-region {
+  fill: var(--score-selection);
+  fill-opacity: .08;
+  stroke: var(--score-selection);
+  stroke-opacity: .6;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .score-jump-region { animation: locate-measure 850ms ease-out both; }
+  @keyframes locate-measure { 0%, 32% { opacity: 1; } to { opacity: 0; } }
 }
 
 /* Safari versions without discrete top-layer transitions still get the entrance. */
@@ -122,10 +136,9 @@ button[aria-busy='true']:disabled {
   animation-duration: var(--motion-spin);
 }
 
-.position-display .position-digit,
+.position-display .position-digit { font: inherit; }
+
 .play-button .play-icon {
-  display: inline-block;
-  font: inherit;
   animation: readout-in var(--motion-quick) var(--motion-out) both;
 }
 
@@ -156,6 +169,8 @@ button[aria-busy='true']:disabled {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  /* Also handle a preference change while an underline is moving. */
+  .document-indicator { transform: none !important; opacity: 1 !important; }
   button,
   select,
   .app-shell::after,
@@ -187,7 +202,6 @@ button[aria-busy='true']:disabled {
   .error-message,
   .toast,
   .spin,
-  .position-display .position-digit,
   .play-button .play-icon {
     animation: none;
   }

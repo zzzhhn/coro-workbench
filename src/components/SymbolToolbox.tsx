@@ -1,3 +1,4 @@
+import { FieldSelect } from './rehearsal/GlideSelect';
 import { memo, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import {
   ArrowDown,
@@ -325,7 +326,7 @@ export const SymbolToolbox = memo(function SymbolToolbox({ activeToolId, onChoos
         <span>谱面标记</span>
       </h2>
       <div className="symbol-toolbox-jump">
-        <select
+        <FieldSelect
           aria-label="跳到分类"
           value=""
           aria-controls={`${controlId}-groups`}
@@ -339,7 +340,7 @@ export const SymbolToolbox = memo(function SymbolToolbox({ activeToolId, onChoos
               {label}
             </option>
           ))}
-        </select>
+        </FieldSelect>
         <CaretDown size={12} aria-hidden="true" />
       </div>
       <div className="sr-only" aria-live="polite" aria-atomic="true">
@@ -379,6 +380,9 @@ export const SymbolToolbox = memo(function SymbolToolbox({ activeToolId, onChoos
                     ) : (
                       <CaretRight size={12} aria-hidden="true" />
                     )}
+                    {tools.length > 0 && <span className="symbol-category-mark" aria-hidden="true">
+                      <SymbolToolIcon tool={id === 'key-signatures' ? tools.find(t => t.id === 'key-d') ?? tools[0] : tools[0]} />
+                    </span>}
                     <span>{label}</span>
                   </button>
                 </h3>

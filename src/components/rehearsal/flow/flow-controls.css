@@ -1,5 +1,7 @@
 .flow-review-queue { margin-block: 16px; color: var(--ink); }
 .flow-review-queue h4 { display: flex; align-items: baseline; justify-content: space-between; margin: 0 0 6px; font-size: 13px; }
+.flow-review-queue h4 button { color: var(--accent); font-size: 12px; padding: 5px; }
+.flow-review-queue h4 button:disabled { color: var(--muted); opacity: .55; }
 .flow-review-queue small { font: 11px/1.45 'DM Sans', sans-serif; color: var(--muted); }
 .queue-viewport { overflow-y: auto; max-height: 185px; scrollbar-width: thin; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: 5px; }
 .queue-rows { position: relative; isolation: isolate; }
@@ -10,7 +12,6 @@
 .queue-detail { display: flex; gap: 5px; flex-wrap: wrap; margin-block: 6px; padding: 7px; border: 1px solid var(--line); border-radius: 4px; }
 .queue-detail p { flex-basis: 100%; margin: 0; color: var(--ink); font-size: 12px; }
 .queue-detail button { display: inline-flex; align-items: center; gap: 4px; padding: 4px; color: var(--accent); font-size: 12px; }
-.choir-ranges > div:has(> .range-try) { grid-template-columns: minmax(54px,1fr) repeat(2,minmax(55px,1fr)) auto; }
 .choir-ranges > .range-audition { grid-template-columns: minmax(75px,1fr) minmax(135px,1.3fr); align-items: stretch; padding: 8px; border: 1px solid var(--line); background: var(--soft); border-radius: 6px; }
 .range-audition > [role=alert] { grid-column: 1/-1; margin: 4px 0; }
 .range-wheel-slot { height: 136px; position: relative; border-radius: 4px; background: var(--panel); }
@@ -30,13 +31,25 @@
 .range-bar .range-clear-fuse[data-armed=true] { color: var(--accent); border-color: var(--accent); }
 .range-clear-fuse i { position: absolute; inset: auto 0 0; height: 2px; background: currentColor; transform-origin: left center; pointer-events: none; }
 .queue-viewport:focus-visible, .queue-detail button:focus-visible, .range-wheel-slot .option-wheel:focus-visible, .swipe-toast__card:focus-visible, .swipe-toast__close:focus-visible, .range-clear-fuse:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-@media (max-width: 460px) {
-  .choir-ranges > div:has(> .range-try) { column-gap: 4px; }
-  .choir-ranges .range-try { padding-inline: 2px; font-size: 11px; }
-}
 @media (prefers-reduced-motion: reduce) {
   .queue-ring { transition: none; }
   .app-shell .swipe-toast__fuse, .range-clear-fuse i { opacity: 0; }
   .workflow .status-mark[data-indeterminate] .status-mark__ring { animation: none; }
 }
 @media print { .app-shell > .toast.swipe-toast { display: none; } }
+
+.choir-ranges > div:not(.range-audition) {
+  grid-template-columns: minmax(55px, .8fr) repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.range-head, .range-locked { color: var(--muted); font-size: 12px; }
+.range-end { display: flex; max-width: 130px; align-items: center; min-width: 0; gap: 2px; }
+.range-end :is(small, select) { flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
+.choir-ranges .range-end small { max-width: 54px; color: var(--ink); font-size: 13px; }
+.workflow-arrange .range-end select { padding-inline: 3px; width: 0; }
+.range-end .range-try {
+  display: grid; place-items: center; border-radius: 5px;
+  width: 32px; height: 32px; flex: none; color: var(--muted); padding: 0;
+}
+.range-end .range-try:is(:hover,[aria-expanded=true]) { background: var(--accent-soft); color: var(--accent); }
+.choir-ranges .range-audition { scroll-margin-block: 52px 96px; }

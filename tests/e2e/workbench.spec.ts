@@ -202,7 +202,7 @@ test('playback settings disclose controls and retain active state after Escape',
   await expect(loop).toBeVisible();
   await loop.click();
   await page.getByRole('button', { name: '节拍器', exact: true }).click();
-  await page.getByLabel('预备拍', { exact: true }).check();
+  await page.getByRole('switch', { name: '预备拍', exact: true }).click();
   await page.getByLabel('循环结束小节', { exact: true }).fill('8');
   await page.getByLabel('循环结束小节', { exact: true }).press('Tab');
   await page.keyboard.press('Escape');

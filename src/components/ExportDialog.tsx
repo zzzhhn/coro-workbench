@@ -1,3 +1,4 @@
+import { FieldSelect } from './rehearsal/GlideSelect';
 import { useId, useState } from 'react';
 import {
   ArrowDown,
@@ -235,7 +236,7 @@ export default function ExportDialog({
       {!wholeProject && (
         <label className="field-label">
           导出范围
-          <select
+          <FieldSelect
             aria-label="导出声部"
             value={selectedPart?.id ?? ''}
             disabled={exportOptionsDisabled}
@@ -247,7 +248,7 @@ export default function ExportDialog({
                 {part.name}
               </option>
             ))}
-          </select>
+          </FieldSelect>
         </label>
       )}
       {format === 'bundle' && hasStems && (

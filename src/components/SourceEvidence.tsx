@@ -1,3 +1,4 @@
+import { FieldSelect } from './rehearsal/GlideSelect';
 import { useEffect, useState } from 'react';
 import { ArrowDown, ArrowSquareOut, Headphones, Info } from '@phosphor-icons/react';
 import type { ScoreProject } from '../lib/types';
@@ -334,13 +335,13 @@ export default function SourceEvidence({
             <>
               <label className="field-label">
                 对照页
-                <select value={page} onChange={(event) => setPage(Number(event.target.value))}>
+                <FieldSelect value={page} onChange={(event) => setPage(Number(event.target.value))}>
                   {pages.map((_, index) => (
                     <option key={index} value={index}>
                       原谱第 {index + 1} 页
                     </option>
                   ))}
-                </select>
+                </FieldSelect>
               </label>
               {pageUrl && (
                 <a href={pageUrl} target="_blank" rel="noreferrer" aria-label="在新标签页放大原谱">

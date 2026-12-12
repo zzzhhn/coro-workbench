@@ -1,3 +1,4 @@
+import { FieldSelect } from './rehearsal/GlideSelect';
 import { useEffect, useState } from 'react';
 import { ArrowRight, CheckCircle, CircleNotch, WarningCircle } from '@phosphor-icons/react';
 import Modal from './Modal';
@@ -120,12 +121,12 @@ export default function VocalRebuildDialog({ project, hasArrangement, onClose, o
       <p className="modal-description">{pending?.title ?? snapshot.title}</p>
       <label className="field-label">
         用于转谱的人声
-        <select aria-label="重建人声输入" value={vocalSource} onChange={(event) => setVocalSource(event.target.value as VocalInputChoice)} disabled={busy || Boolean(complete)}>
+        <FieldSelect aria-label="重建人声输入" value={vocalSource} onChange={(event) => setVocalSource(event.target.value as VocalInputChoice)} disabled={busy || Boolean(complete)}>
           <option value="current">当前已保存人声 · 快速</option>
           <option value="original-vocals">原人声（含伴唱）· 不重新分离</option>
           <option value="enhanced-lead" disabled={!enhancerReady}>增强分离后的主唱 · 较慢</option>
           <option value="enhanced-vocals" disabled={!enhancerReady}>增强人声（含伴唱）· 较慢</option>
-        </select>
+        </FieldSelect>
         <small>{enhanced ? '从原录音的同一分析段重新分离人声，耗时更长；含伴唱的选项仍可能跟到另一条人声，不保证一定更准。'
           : vocalSource === 'original-vocals' ? '适合怀疑主唱分离漏掉了歌词或音符时对照；多重人声也可能让转谱跟到伴唱。'
             : '复用当前音轨。若主唱明显缺失，可尝试原人声或增强分离，生成独立副本对照。'}</small>
@@ -133,11 +134,11 @@ export default function VocalRebuildDialog({ project, hasArrangement, onClose, o
       </label>
       <label className="field-label">
         主唱分段
-        <select aria-label="主唱重建引擎" value={decoder ?? ''} onChange={(event) => setChosenDecoder(event.target.value as VocalRebuildDecoder)} disabled={busy || Boolean(complete)}>
+        <FieldSelect aria-label="主唱重建引擎" value={decoder ?? ''} onChange={(event) => setChosenDecoder(event.target.value as VocalRebuildDecoder)} disabled={busy || Boolean(complete)}>
           {!decoder && <option value="" disabled>{health === undefined ? '正在检查本机引擎…' : '没有可用引擎'}</option>}
           <option value="phoneme" disabled={!phonemeReady}>发音边界 + FCPE{phonemeReady ? '' : ' · 未就绪'}</option>
           <option value="rosvot" disabled={!rosvotReady}>ROSVOT 词音节奏{rosvotReady ? '' : ' · 未就绪'}</option>
-        </select>
+        </FieldSelect>
         {!pending && health === null && <small>无法连接本机引擎。请在项目目录运行 npm start。</small>}
         {!pending && health && !decoderReady && <small>请安装本机发音边界或 ROSVOT 引擎，再重建主唱。</small>}
         {!pending && enhancedPitchMissing && <small>增强音轨需要重新提取 FCPE 音高。请先运行 scripts/setup-audio-quality.sh。</small>}

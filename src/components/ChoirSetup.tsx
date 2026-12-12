@@ -1,3 +1,5 @@
+import { FieldSelect } from './rehearsal/GlideSelect';
+import { SpeakerHigh } from '@phosphor-icons/react';
 import { Fragment, useRef, useState } from 'react';
 import { RangeAudition } from './rehearsal/flow/RangeAudition';
 import { sectionsSATB } from '../lib/arrangementEngines';
@@ -43,14 +45,21 @@ export function ChoirSetup({ profile, disabled, onChange }: Props) {
 }
 
 export function ChoirRanges({ profile, disabled, onChange, onListen }: Props & { onListen: (pitch: number) => Promise<void> }) {
-  const [trying, setTrying] = useState<typeof voices[number]>();
+  const [trying, setTrying] = useState<{ voice: typeof voices[number]; end: 0 | 1 }>();
   const opener = useRef<HTMLButtonElement | null>(null);
   const close = () => { setTrying(undefined); opener.current?.focus({ preventScroll: true }); };
   return (
     <details className="choir-ranges" onToggle={e => { if (!e.currentTarget.open) setTrying(undefined); }}>
       <summary>歌手音域</summary>
+      {disabled && <p className="range-locked">已有锁定段落，可试唱，解锁后可修改音域。</p>}
+      <div className="range-head" aria-hidden="true"><span>自定义</span><span>最低音</span><span>最高音</span></div>
       {voices.map((v) => {
         const range = profile.ranges?.[v];
+        const bounds = range ?? typical[v];
+        const candidate = trying?.voice === v ? trying.end : undefined;
+        const changeEnd = (end: 0 | 1, pitch: number) => {
+          if (!disabled) set(end ? [bounds[0], pitch] : [pitch, bounds[1]]);
+        };
         const set = (value?: [number, number]) => {
           setTrying(undefined);
           const ranges = { ...profile.ranges };
@@ -69,34 +78,28 @@ export function ChoirRanges({ profile, disabled, onChange, onListen }: Props & {
               />{' '}
               {labels[v]}
             </label>
-            {range ? (
-              [0, 1].map((i) => (
-                <select
-                  key={i}
-                  disabled={disabled}
-                  aria-label={labels[v] + (i ? '最高音' : '最低音')}
-                  value={range[i]}
-                  onChange={(e) =>
-                    set(i ? [range[0], Number(e.target.value)] : [Number(e.target.value), range[1]])
-                  }
-                >
-                  {Array.from({ length: 128 }, (_, j) => j)
-                    .filter((m) => (i ? m > range[0] : m < range[1]))
-                    .map((m) => (
-                      <option key={m} value={m}>
-                        {pitchName(m)}
-                      </option>
-                    ))}
-                </select>
-              ))
-            ) : (
-              <small>{v === 'Solo' ? '保持原谱' : '常规音域'}</small>
-            )}
-            {range && !disabled && <button type="button" className="text-button range-try" aria-expanded={trying === v}
-              aria-label={`试唱${labels[v]}最高音`} onClick={e => { opener.current = e.currentTarget; setTrying(trying === v ? undefined : v); }}>试唱上限</button>}
+            {([0, 1] as const).map(i => {
+              const name = labels[v] + (i ? '最高音' : '最低音');
+              return <span className="range-end" key={i}>
+                {range && !disabled ? (
+                  <FieldSelect aria-label={name} value={bounds[i]} onChange={e => changeEnd(i, Number(e.target.value))}>
+                    {Array.from({ length: i ? 127 - bounds[0] : bounds[1] }, (_, j) => j + (i ? bounds[0] + 1 : 0))
+                      .map(m => <option key={m} value={m}>{pitchName(m)}</option>)}
+                  </FieldSelect>
+                ) : <small>{!range && v === 'Solo' ? '原谱' : pitchName(bounds[i])}</small>}
+                <button type="button" className="range-try" aria-expanded={candidate === i}
+                  aria-label={`试唱${name}`} title={`试唱${name}`}
+                  onClick={e => {
+                    opener.current = e.currentTarget;
+                    setTrying(candidate === i ? undefined : { voice: v, end: i });
+                  }}><SpeakerHigh size={16}/></button>
+              </span>;
+            })}
           </div>
-          {range && !disabled && trying === v && <RangeAudition key={`${v}:${range.join(':')}`} voice={labels[v]} low={range[0]} high={range[1]}
-            onListen={onListen} onClose={close} onApply={n => { set([range[0], n]); close(); }} />}
+          {candidate !== undefined && <RangeAudition key={`${v}:${candidate}:${bounds.join(':')}`}
+            voice={labels[v]} low={bounds[0]} high={bounds[1]} end={candidate} referenceOnly={!range && v === 'Solo'}
+            onListen={onListen} onClose={close}
+            onApply={disabled ? undefined : n => { changeEnd(candidate, n); close(); }} />}
           </Fragment>
         );
       })}

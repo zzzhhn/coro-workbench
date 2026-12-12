@@ -23,7 +23,7 @@ interface Props {
 function ChannelFader({ part, onLevel, onMix }: Pick<Props, 'onLevel' | 'onMix'> & { part: ScorePart }) {
   const [draft, setDraft] = useState<number>();
   return <WakeSlider className="channel-fader" min={0} max={1} step={0.01} value={draft ?? part.volume}
-    bars={22} gap={2} height={25} restHeight={8} fillColor="var(--action)" trackColor="var(--line)"
+    bars={22} gap={2} height={25} restHeight={8} fillColor="var(--voice-ink)" trackColor="var(--line)"
     showValue formatValue={n => `${Math.round(n * 100)}%`} ariaLabel={`${part.name} 音量`}
     onChange={volume => { onLevel(part.id, volume); setDraft(volume); }}
     onCommit={volume => {

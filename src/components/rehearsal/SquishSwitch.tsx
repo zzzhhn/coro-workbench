@@ -191,7 +191,7 @@ const SquishSwitch: React.FC<SquishSwitchProps> = ({
         type="button"
         role="switch"
         aria-checked={on}
-        aria-disabled={disabled || undefined}
+        disabled={disabled}
         aria-label={ariaLabel}
         className="squish-switch"
         data-on={on ? '' : undefined}
@@ -240,3 +240,8 @@ const SquishSwitch: React.FC<SquishSwitchProps> = ({
 };
 
 export default SquishSwitch;
+
+export function SettingSwitch(props: Pick<SquishSwitchProps, 'checked' | 'disabled' | 'onChange' | 'ariaLabel' | 'title' | 'label' | 'className'>) {
+  return <SquishSwitch width={34} height={20} stretch={24} trackColor="var(--line-strong)" trackOnColor="var(--action)"
+    thumbOnColor="#fff9ee" thumbColor="var(--paper)" {...props} />;
+}

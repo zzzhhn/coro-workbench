@@ -68,20 +68,24 @@
     height: 34px;
     padding: 0;
     color: var(--ink);
-    background: var(--panel);
-    border: 1px solid var(--line);
+    background: transparent;
+    border: 1px solid transparent;
     border-radius: var(--radius);
   }
 
   .score-entry-palette .entry-key:hover {
-    border-color: var(--line-strong);
     background: var(--soft);
   }
 
-  .score-entry-palette .entry-key[aria-pressed='true'] {
+  .entry-duration-row:has(.entry-key[aria-pressed='true']) .entry-duration-value {
     color: var(--accent);
-    background: var(--accent-soft);
-    border-color: var(--accent);
+    font-weight: bold;
+  }
+
+  .score-entry-palette .entry-key[aria-pressed='true'] {
+    color: white;
+    background: var(--action);
+    border-color: transparent;
   }
 
   .score-entry-palette .entry-key:focus-visible {

@@ -69,3 +69,53 @@ test('on a phone both toolboxes share a drawer and return the score to full widt
   await expect(page.getByRole('status', { name: '鼠标放音' })).toContainText('点谱放休止符');
   expect((await paper.boundingBox())!.height).toBe(bounds.height);
 });
+
+test('a keyboard user can change editions, jump to a measure and return from either panel', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await openDemoWorkspace(page);
+  await page.getByRole('button', { name: '生成阿卡贝拉', exact: true }).click();
+  await page.getByRole('button', { name: '生成阿卡贝拉谱', exact: true }).click();
+  const timbre = page.getByLabel('背景试听音色');
+  await expect(timbre).toBeInViewport({ratio: 1});
+  const versions = page.getByRole('tablist', { name: '乐谱版本' });
+  const source = versions.getByRole('tab', { name: '原曲总谱' });
+  const arrangement = versions.getByRole('tab', { name: '阿卡贝拉谱' });
+  await arrangement.press('ArrowLeft');
+  await expect(source).toBeFocused();
+  await expect(source).toHaveAttribute('aria-selected', 'true');
+  await expect(arrangement).toHaveAttribute('tabindex', '-1');
+  await source.press('End');
+  await expect(arrangement).toBeFocused();
+  await expect(arrangement).toHaveAttribute('aria-selected', 'true');
+  const jump = page.getByRole('spinbutton', { name: '跳转小节' });
+  await jump.fill('3');
+  await jump.press('Enter');
+  const cue = page.locator('.score-jump-region');
+  await expect(cue).toHaveAttribute('data-measure', '3');
+  await expect(cue).toHaveCSS('animation-name', 'none');
+  await expect(cue).toHaveCount(0);
+  for (const panel of ['声部', '编辑']) {
+    const collapse = page.getByRole('button', { name: '收起' + panel + '面板' });
+    if (await collapse.isVisible()) await collapse.click();
+    const toggle = page.getByRole('button', { name: '显示' + panel + '面板' });
+    await toggle.press('Enter');
+    const close = page.getByRole('button', { name: '关闭' + panel + '面板' });
+    await expect(close).toBeFocused();
+    await close.press('Enter');
+    await expect(toggle).toBeFocused();
+  }
+});
+
+test('at tablet width the notation menu belongs to the open drawer', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await openDemoWorkspace(page);
+  const toggle = page.getByRole('button', { name: '谱面工具箱', exact: true });
+  await toggle.click();
+  await page.getByRole('button', { name: '谱面标记', exact: true }).click();
+  await page.getByRole('combobox', { name: '跳到分类' }).click();
+  await page.getByRole('listbox').getByRole('option', { name: '调号', exact: true }).click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  const group = page.getByRole('button', { name: '调号', exact: true });
+  await expect(group).toBeFocused();
+  await expect(group).toHaveAttribute('aria-expanded', 'true');
+});

@@ -83,6 +83,11 @@ test('tool hints follow keyboard focus without taking the focus or selecting a t
   const bar = region.getByRole('button', { name: '小节线' });
   await expect(bar).toBeFocused(); await expect(page.getByRole('tooltip')).toContainText('插入空小节');
   await bar.press('Escape'); await expect(page.getByRole('tooltip')).toHaveCount(0);
+  const slur = page.getByRole('button', { name: '圆滑线', exact: true });
+  await slur.focus(); await expect(page.getByRole('tooltip')).toContainText('同一谱表');
+  const voice = page.getByRole('button', { name: '声部 2', exact: true });
+  await voice.focus(); await expect(page.getByRole('tooltip')).toContainText('后续输入');
+  await expect(voice).toHaveAttribute('aria-pressed', 'false');
   await expect(select).toHaveAttribute('aria-pressed', 'true');
   await region.getByRole('button', { name: '抓手平移' }).click();
   await expect(region.getByRole('button', { name: '抓手平移' })).toHaveAttribute('aria-pressed', 'true');

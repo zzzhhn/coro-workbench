@@ -10,9 +10,11 @@ export interface GlideSelectOption {
   value: string;
   label: ReactNode;
   tag?: string;
+  disabled?: boolean;
 }
 
 export interface GlideSelectProps {
+  field?: React.SelectHTMLAttributes<HTMLSelectElement>;
   options?: (string | GlideSelectOption)[];
   value?: string;
   defaultValue?: string;
@@ -55,12 +57,13 @@ const typeaheadIndex = (items: GlideSelectOption[], from: number, ch: string) =>
   const n = items.length;
   for (let k = 1; k <= n; k++) {
     const i = (from + k) % n;
-    if (textOf(items[i]).toLowerCase().startsWith(c)) return i;
+    if (!items[i].disabled && textOf(items[i]).toLowerCase().startsWith(c)) return i;
   }
   return from;
 };
 
 const GlideSelect: React.FC<GlideSelectProps> = ({
+  field,
   options = DEFAULT_OPTIONS,
   value,
   defaultValue,
@@ -83,13 +86,15 @@ const GlideSelect: React.FC<GlideSelectProps> = ({
   ariaLabel = 'Select',
   className = ''
 }) => {
-  const items = options.map(norm);
+  const selectRef = useRef<HTMLSelectElement>(null);
+  const [fieldLabel, setFieldLabel] = useState('');
+  const [rows, setRows] = useState<GlideSelectOption[]>([]);
+  const items = field ? rows : options.map(norm);
   const [inner, setInner] = useState(defaultValue ?? '');
   const current = value ?? inner;
   const selected = items.findIndex(it => it.value === current);
   const [phase, setPhase] = useState<Phase>('closed');
   const [active, setActive] = useState<number | null>(null);
-  const [side, setSide] = useState<'top' | 'bottom'>(placement);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -105,25 +110,33 @@ const GlideSelect: React.FC<GlideSelectProps> = ({
   useLayoutEffect(() => {
     if (phase !== 'open') return;
     const el = menuRef.current;
-    const root = rootRef.current;
+    const root = selectRef.current ?? rootRef.current;
     if (!el || !root) return;
     const position = () => {
       const r = root.getBoundingClientRect();
       const edge = 6;
+      const dialog = root.closest('dialog');
+      const bounds = dialog?.getBoundingClientRect();
+      if (r.bottom <= (bounds?.top ?? 0) || r.top >= (bounds?.bottom ?? innerHeight)) {
+        close('instant');
+        return;
+      }
       const below = Math.max(0, innerHeight - r.bottom - MENU_GAP - edge);
       const above = Math.max(0, r.top - MENU_GAP - edge);
       const need = items.length * step + PAD * 2;
       const top = placement === 'bottom' ? (need > below && above > below) : (need <= above || above > below);
-      const width = Math.min(menuWidth, innerWidth - 2 * edge);
-      setSide(top ? 'top' : 'bottom');
+      const width = Math.min(field ? Math.max(r.width, menuWidth, Math.min(root.scrollWidth, 480)) : menuWidth, innerWidth - 2 * edge);
+      el.dataset.side = top ? 'top' : 'bottom';
+      el.style.transformOrigin = (top ? 'bottom ' : 'top ') + align;
       Object.assign(el.style, { position: 'fixed', minWidth: '0', width: `${width}px`,
         left: `${Math.max(edge, Math.min(innerWidth - edge - width, align === 'right' ? r.right - width : r.left))}px`,
         right: 'auto', top: top ? 'auto' : `${r.bottom + MENU_GAP}px`, bottom: top ? `${innerHeight - r.top + MENU_GAP}px` : 'auto',
-        maxHeight: `${top ? above : below}px`, overflowY: 'auto', overscrollBehavior: 'contain' });
+        maxHeight: `${Math.min(340, top ? above : below)}px`, overflowY: 'auto', overscrollBehavior: 'contain' });
     };
     position();
-    if (selected > 0 && el.scrollHeight > el.clientHeight) el.scrollTop = selected * step;
-    el.style.transitionDuration = instant.current ? '0ms' : '';
+    // Set the opening edge before the first style calculation in the top layer.
+    if (el.showPopover && !el.matches(':popover-open')) el.showPopover();
+    if (selected > 0 && el.scrollHeight > el.clientHeight) el.scrollTop = selected * step - (el.clientHeight - step) / 2;
     el.dataset.state = 'closed';
     void el.offsetHeight;
     el.dataset.state = 'open';
@@ -177,20 +190,28 @@ const GlideSelect: React.FC<GlideSelectProps> = ({
   };
   const pick = (i: number, viaKey: boolean) => {
     const it = items[i];
+    if (it?.disabled) return;
     if (!it) {
       close('instant');
       return;
     }
     if (it.value !== current) {
       if (value === undefined) setInner(it.value);
-      onChange?.(it.value, it);
+      const node = selectRef.current;
+      if (node) {
+        const option = node.options[i];
+        if (option?.value === it.value && !option.matches(':disabled') && !node.matches(':disabled')) {
+          node.selectedIndex = i;
+          node.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      } else onChange?.(it.value, it);
       if (!viaKey && rootRef.current) rootRef.current.dataset.swap = '';
     }
     close('instant');
-    triggerRef.current?.focus({ preventScroll: true });
+    if (!field) triggerRef.current?.focus({ preventScroll: true });
   };
 
-  const onTriggerKey = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+  const onTriggerKey = (e: React.KeyboardEvent<HTMLElement>) => {
     e.stopPropagation();
     const k = e.key;
     const n = items.length;
@@ -198,14 +219,17 @@ const GlideSelect: React.FC<GlideSelectProps> = ({
     if (phase !== 'open') {
       if (k === 'Enter' || k === ' ' || k === 'ArrowDown' || k === 'ArrowUp') {
         e.preventDefault();
-        open(true);
+        if (field) openField(); else open(true);
       }
       return;
     }
     const go = (i: number) => {
       e.preventDefault();
       instant.current = true;
-      const index = Math.min(n - 1, Math.max(0, i));
+      let index = Math.min(n - 1, Math.max(0, i));
+      const direction = k === 'Home' || k === 'ArrowDown' ? 1 : -1;
+      while (items[index]?.disabled) index += direction;
+      if (!items[index]) return;
       setActive(index);
       menuRef.current?.querySelector(`[data-index="${index}"]`)?.scrollIntoView({ block: 'nearest' });
     };
@@ -223,7 +247,7 @@ const GlideSelect: React.FC<GlideSelectProps> = ({
   useEffect(() => {
     if (phase === 'closed') return undefined;
     const onDown = (e: PointerEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node) && !menuRef.current?.contains(e.target as Node)) close('pop');
+      if (!(selectRef.current ?? rootRef.current)?.contains(e.target as Node) && !menuRef.current?.contains(e.target as Node)) close('pop');
     };
     document.addEventListener('pointerdown', onDown, true);
     return () => document.removeEventListener('pointerdown', onDown, true);
@@ -252,9 +276,20 @@ const GlideSelect: React.FC<GlideSelectProps> = ({
     setActive(rowAt(e.clientY));
   };
   const onListMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!scrub.current || scrub.current.id !== e.pointerId) return;
+    // Scrolling a list under a stationary pointer fires pointerover. Only
+    // genuine movement may take the active pitch away from the keyboard.
+    if (!scrub.current) {
+      if (e.pointerType === 'touch') return;
+      const row = (e.target as HTMLElement).closest<HTMLElement>('[data-index]');
+      if (row) {
+        const i = Number(row.dataset.index);
+        if (!items[i]?.disabled && i !== active) setActive(i);
+      }
+      return;
+    }
+    if (scrub.current.id !== e.pointerId) return;
     const i = rowAt(e.clientY);
-    if (i !== active) setActive(i);
+    if (i !== active) setActive(i !== null && items[i]?.disabled ? null : i);
   };
   const onListUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!scrub.current || scrub.current.id !== e.pointerId) return;
@@ -263,15 +298,27 @@ const GlideSelect: React.FC<GlideSelectProps> = ({
     if (i !== null) pick(i, false);
     else if (!rememberPosition) setActive(null);
   };
-  const onListOver = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.pointerType === 'touch' || scrub.current) return;
-    const row = (e.target as HTMLElement).closest<HTMLElement>('[data-index]');
-    if (!row) return;
-    const i = Number(row.dataset.index);
-    if (i !== active) setActive(i);
+  // Read the live options only on open. Native selection remains the form value
+  // and the system picker remains available to touch users.
+  const openField = () => {
+    const node = selectRef.current;
+    if (!node || node.matches(':disabled')) return;
+    const next = Array.from(node.options, option => ({
+      value: option.value, label: option.label, disabled: option.matches(':disabled'),
+      tag: option.parentElement instanceof HTMLOptGroupElement ? option.parentElement.label : undefined,
+    }));
+    if (!next.length) return;
+    const label = node.labels?.[0];
+    const caption = label && Array.from(label.childNodes).find(child => child.nodeType === Node.TEXT_NODE && child.textContent?.trim());
+    setFieldLabel(node.getAttribute('aria-label') || caption?.textContent?.trim() || ariaLabel);
+    setRows(next);
+    clearTimeout(closeTimer.current);
+    instant.current = true;
+    const index = next.findIndex(item => !item.disabled);
+    setActive(next[node.selectedIndex]?.disabled ? (index < 0 ? null : index) : node.selectedIndex);
+    setPhase('open');
   };
 
-  const origin = `${side === 'bottom' ? 'top' : 'bottom'} ${align}`;
   const styleVars = {
     '--gs-accent': accentColor,
     '--gs-surface': surfaceColor,
@@ -286,10 +333,22 @@ const GlideSelect: React.FC<GlideSelectProps> = ({
     '--gs-pop': `${popDuration}ms`,
     '--gs-pop-out': `${popOut}ms`,
     '--gs-glide': `${glideDuration}ms`,
-    '--gs-origin': origin
   } as CSSProperties;
-  return (
-    <div
+  return <>
+    {field ? <select {...field} ref={selectRef}
+      className={`coro-select ${field.className ?? ''}`}
+      aria-expanded={phase === 'open'}
+      aria-controls={phase === 'open' ? `${id}-list` : field['aria-controls']}
+      aria-activedescendant={active !== null ? `${id}-${active}` : undefined}
+      onMouseDown={event => {
+        if (event.button !== 0 || matchMedia('(pointer: coarse)').matches) return;
+        event.preventDefault();
+        event.currentTarget.focus({ preventScroll: true });
+        if (phase === 'open') close('instant'); else openField();
+      }}
+      onBlur={() => close('instant')}
+      onKeyDown={onTriggerKey}
+    /> : <div
       ref={rootRef}
       className={`glide-select${className ? ` ${className}` : ''}`}
       data-size={size}
@@ -326,15 +385,16 @@ const GlideSelect: React.FC<GlideSelectProps> = ({
           <CaretDown size={12} weight="bold" />
         </span>
       </button>
+    </div>}
       {phase !== 'closed' ? createPortal(
-        <div ref={menuRef} className="glide-select__menu part-scope-menu" style={styleVars} data-state="open" data-side={side} data-align={align}>
+        <div ref={menuRef} popover="manual" onMouseDown={e => e.preventDefault()}
+          className="glide-select__menu part-scope-menu" style={styleVars} data-state="open" data-align={align}>
           <div onMouseDown={e => e.preventDefault()}
             id={`${id}-list`}
             role="listbox"
-            aria-label={ariaLabel}
+            aria-label={field ? fieldLabel : ariaLabel}
             className="glide-select__list"
             data-live={active !== null ? '' : undefined}
-            onPointerOver={onListOver}
             onPointerLeave={() => {
               if (!scrub.current && !rememberPosition) setActive(null);
             }}
@@ -351,6 +411,8 @@ const GlideSelect: React.FC<GlideSelectProps> = ({
                 id={`${id}-${i}`}
                 role="option"
                 aria-selected={i === selected}
+                aria-disabled={it.disabled || undefined}
+                title={textOf(it)}
                 data-index={i}
                 className="glide-select__option"
                 onClick={() => pick(i, false)}
@@ -363,10 +425,15 @@ const GlideSelect: React.FC<GlideSelectProps> = ({
               </div>
             ))}
           </div>
-        </div>, document.body
+        </div>, (selectRef.current ?? rootRef.current)?.closest('dialog[open], [popover], .desk-palettes') ?? document.body
       ) : null}
-    </div>
-  );
+  </>;
 };
+
+export function FieldSelect(props: React.SelectHTMLAttributes<HTMLSelectElement>) {
+  return <GlideSelect field={props} value={String(props.value ?? '')} disabled={props.disabled}
+    ariaLabel={props['aria-label'] ?? '选项'} radius={8} menuWidth={224}
+    accentColor="var(--accent)" surfaceColor="var(--panel)" highlightColor="var(--selection-bg)" textColor="var(--ink)" />;
+}
 
 export default GlideSelect;
