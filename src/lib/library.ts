@@ -23,9 +23,9 @@ export function safeWorkspace(state: WorkspaceState): WorkspaceState {
 
 function workspaceContents(state: WorkspaceState): string {
   const safe = safeWorkspace(state);
-  const documents = [safe.source, safe.arrangement];
-  if (safe.comparison) documents.push(safe.comparison);
-  return JSON.stringify(documents);
+  const projects = [safe.source, safe.arrangement];
+  if (safe.comparison) projects.push(safe.comparison);
+  return JSON.stringify(projects);
 }
 
 export async function workspaceFingerprint(state: WorkspaceState): Promise<string> {

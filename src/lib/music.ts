@@ -1,16 +1,28 @@
-import { arrangementMethods, validWrittenSections } from './arrangementEngines';
+import { lookupSymbol, signatureAt, validStaffSymbol } from './symbolTools';
+import { frozenFormPlan } from './auditionPlan';
+import { arrangementMethods, validEnsemble, validWrittenSections } from './arrangementEngines';
 import * as ToneMidi from '@tonejs/midi';
-import { normalizeMidiNotation } from './midiNotation';
+import { normalizeMidiNotation, projectArrangementNotation } from './midiNotation';
 import { musicXmlKind, parseChord } from './chordSymbols';
 import type { Midi as MidiType } from '@tonejs/midi';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { parseMidi, writeMidi } from 'midi-file';
-import type { AbcRenderResult, ChordEvent, NoteEvent, ScorePart, ScoreProject } from './types';
+import type { AbcRenderResult, ChordEvent, Clef, GraceNote, NoteArticulation, NoteEvent, NoteOrnament, ScorePart, ScoreProject, SourceTuplet, WrittenPitch } from './types';
+import { GRACE_VALUES, MAX_GRACES, gracePitch, graceValue, validGrace } from './graceNotes';
 import { createEngravingPlan } from './engraving';
 import { layoutOf, planSystems, validateLayout } from './layout';
-import { noteGateRatio, notePlaybackLevel } from './dynamics';
-import { performanceNotes } from './performance';
+import { validateLeadPhraseReview } from './leadPhraseReview';
+import { validLeadOwnership } from './leadOwnership';
+import { validRetainedLeadEvent } from './leadEventIdentity';
+import { validBranchChoices, validBranchReport } from './confirmedBranch';
+import { validGraceSpellings } from './recognizedGrace';
+import { noteAttackAccent, noteGateRatio, notePlaybackLevel } from './dynamics';
+import { midiPerformanceNotes } from './performance';
+import { noteConnections } from './noteConnections';
+import { NATIVE_SYMBOL_DATA, NATIVE_SYMBOL_ID, readNativeStaffSymbol, staffSymbolNoteNotations, staffSymbolXmlEvents, symbolOctaveOffset } from './musicXmlSymbols';
 import type { MeasureRange } from './scoreWindow';
+import { NOTE_ARTICULATIONS, NOTE_ORNAMENTS } from './noteMarks';
+import { dotMultiplier, hasWrittenHalfTick, roundWrittenBeat, writtenDurationBases, writtenDurationValue, writtenPlainDurations } from './writtenDuration';
 
 const Midi = ToneMidi.Midi ?? (ToneMidi as unknown as { default: typeof ToneMidi }).default.Midi;
 
@@ -56,6 +68,8 @@ export const newId = (prefix = 'id'): string =>
   `${prefix}-${globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`}`;
 export const beatsPerBar = (project: Pick<ScoreProject, 'timeSignature'>): number =>
   (project.timeSignature[0] * 4) / project.timeSignature[1];
+const notationBeatUnit = ([beats, unit]: ScoreProject['timeSignature']): number =>
+  unit === 8 && beats >= 6 && beats % 3 === 0 ? 1.5 : 4 / unit;
 export const pitchName = (midi: number): string =>
   `${SHARP_NAMES[((Math.round(midi) % 12) + 12) % 12]}${Math.floor(Math.round(midi) / 12) - 1}`;
 const cleanText = (text: string): string => text.replace(/[\r\n\u0000-\u001f]/g, ' ').trim();
@@ -106,6 +120,10 @@ function parseKey(key: string): string | undefined {
 }
 
 export const normalizeKey = (key: string): string => parseKey(key) ?? 'C';
+
+/** Pitch names that read naturally in this key: flats in flat keys, sharps otherwise. */
+export const keyPitchNames = (key: string): readonly string[] =>
+  (FIFTHS[normalizeKey(key)] ?? 0) < 0 ? FLAT_NAMES : SHARP_NAMES;
 
 export function transposeKey(key: string, semitones: number): string {
   const normalized = normalizeKey(key);
@@ -247,6 +265,7 @@ export function validateProject(project: ScoreProject): string[] {
       problems.push(`${part.name}: GM 音色编号无效。`);
     if (!Number.isFinite(part.volume) || part.volume < 0 || part.volume > 1)
       problems.push(`${part.name}: 音量无效。`);
+    if (part.symbols !== undefined && (!Array.isArray(part.symbols) || part.symbols.length > 20000 || !part.symbols.every(validStaffSymbol))) problems.push('谱表记号无效。');
     if (!['treble', 'treble8', 'bass', 'alto', 'percussion'].includes(part.clef))
       problems.push(`${part.name}: 谱号无效。`);
     if (
@@ -300,6 +319,22 @@ export function validateProject(project: ScoreProject): string[] {
         problems.push(`${part.name}: 音高必须为 MIDI 0–127 或休止符。`);
         break;
       }
+      if (note.restMidi !== undefined && (!Number.isInteger(note.restMidi) || note.restMidi < 0 || note.restMidi > 127)) {
+        problems.push(`${part.name}: 休止符的原音高必须在 MIDI 0–127 之间。`);
+        break;
+      }
+      if (note.writtenPitch !== undefined && !validWrittenPitch(note.writtenPitch)) {
+        problems.push(`${part.name}: 谱写音高无效。`);
+        break;
+      }
+      if (note.graceBefore !== undefined && (!Array.isArray(note.graceBefore) || !note.graceBefore.length ||
+          note.graceBefore.length > MAX_GRACES || part.role === 'percussion' || note.graceBefore.some(g => !validGrace(g) ||
+            (g.writtenPitch !== undefined && (!validWrittenPitch(g.writtenPitch) || writtenPitchMidi(g.writtenPitch) !== g.midi)) ||
+            gracePitch(g,note.midi) < 0 || gracePitch(g,note.midi) > 127))) {
+        problems.push(`${part.name}: 倚音音高、组长或记谱时值无效。`);
+        break;
+      }
+      noteCount += note.graceBefore?.length ?? 0;
       if (
         !Number.isFinite(note.start) ||
         note.start < 0 ||
@@ -323,15 +358,37 @@ export function validateProject(project: ScoreProject): string[] {
         problems.push(`${part.name}: 音符模型分必须在 0–1 之间。`);
         break;
       }
+      if (note.retainedLeadEvent !== undefined && !validRetainedLeadEvent(note.retainedLeadEvent))
+        problems.push('识别音符的编辑来源无效。');
       if (note.origin !== undefined && !['transcribed', 'arranged', 'manual', 'demo'].includes(note.origin)) {
         problems.push(`${part.name}: 音符来源无效。`);
         break;
       }
-      if (note.articulation !== undefined && !['staccato', 'accent', 'tenuto'].includes(note.articulation)) {
+      if (note.articulation !== undefined && !Object.hasOwn(NOTE_ARTICULATIONS, note.articulation)) {
         problems.push(`${part.name}: 奏法无效。`);
         break;
       }
+      if (note.ornament !== undefined && !Object.hasOwn(NOTE_ORNAMENTS, note.ornament)) {
+        problems.push(`${part.name}: 装饰音无效。`);
+        break;
+      }
+      if (note.fermata !== undefined && typeof note.fermata !== 'boolean') problems.push(`${part.name}: 延长号无效。`);
+      if (!optionalText(note.slurTo) || !optionalText(note.tieTo)) {
+        problems.push(`${part.name}: 连线目标必须是音符编号。`);
+        break;
+      }
       if (note.arpeggio !== undefined && typeof note.arpeggio !== 'boolean') problems.push(`${part.name}: 琶音记号无效。`);
+      if (note.arpeggioDirection !== undefined && note.arpeggioDirection !== 'up' && note.arpeggioDirection !== 'down')
+        problems.push(`${part.name}: 琶音方向无效。`);
+      if (note.arpeggioNumber !== undefined && !validArpeggioNumber(note.arpeggioNumber))
+        problems.push(`${part.name}: 琶音组编号无效。`);
+      if (
+        note.arpeggioAttackDuration !== undefined &&
+        (!Number.isFinite(note.arpeggioAttackDuration) || note.arpeggioAttackDuration <= 0)
+      ) {
+        problems.push(`${part.name}: 琶音首段时值无效。`);
+        break;
+      }
       if (
         note.arpeggioOffset !== undefined &&
         (!Number.isFinite(note.arpeggioOffset) || note.arpeggioOffset < 0)
@@ -363,6 +420,10 @@ export function validateProject(project: ScoreProject): string[] {
       }
       if (!optionalText(note.sourceRef, 100)) {
         problems.push(`${part.name}: 识谱音符引用无效。`);
+        break;
+      }
+      if (note.sourceTuplet !== undefined && !validSourceTuplet(note.sourceTuplet)) {
+        problems.push(`${part.name}: 连音组时值无效。`);
         break;
       }
     }
@@ -406,6 +467,8 @@ export function validateProject(project: ScoreProject): string[] {
       ))
   )
     problems.push('乐器候选信息无效。');
+  if (project.source?.arrangementSections !== undefined && !validWrittenSections(project.source.arrangementSections))
+    problems.push('源谱中的段落标记无效。');
   if (project.source?.analysis !== undefined) {
     const analysis = project.source.analysis;
     const rhythm = analysis?.rhythm;
@@ -454,6 +517,17 @@ export function validateProject(project: ScoreProject): string[] {
   if (project.source?.analysisStartSeconds !== undefined && (!Number.isFinite(project.source.analysisStartSeconds) || project.source.analysisStartSeconds < 0)) problems.push('分析起点无效。');
   const uncertain = project.source?.analysis?.uncertaintyIntervals;
   if (uncertain !== undefined && (!Array.isArray(uncertain) || uncertain.length > 10000 || uncertain.some(item => !item || typeof item.partId !== 'string' || typeof item.reason !== 'string' || !Number.isFinite(item.startSeconds) || !Number.isFinite(item.endSeconds) || item.startSeconds < 0 || item.endSeconds <= item.startSeconds || item.alternatives !== undefined && (!Array.isArray(item.alternatives) || item.alternatives.some(value => typeof value !== 'string'))))) problems.push('待核对时间区间无效。');
+  const leadPhraseReview = project.source?.analysis?.leadPhraseReview;
+  // A clipped arrangement or a later bar edit can make a historical phrase out of bounds.
+  // Suppress that review in the UI rather than making an otherwise valid score unplayable.
+  if (leadPhraseReview !== undefined) problems.push(...validateLeadPhraseReview(leadPhraseReview));
+  const leadOwnership = project.source?.analysis?.leadOwnership;
+  if (leadOwnership !== undefined && !validLeadOwnership(leadOwnership))
+    problems.push('主唱归属核对数据无效。');
+  if (project.source?.analysis?.confirmedBranchPhrases!==undefined && !validBranchChoices(project.source.analysis.confirmedBranchPhrases))
+    problems.push('听者保存的局部主线选择记录无效。');
+  if (project.source?.analysis?.graceSpellings!==undefined && !validGraceSpellings(project.source.analysis.graceSpellings))
+    problems.push('倚音校订的原始两音记录无效。');
   if (project.originalAudio !== undefined) {
     const audio = project.originalAudio;
     if (
@@ -482,37 +556,83 @@ export function validateProject(project: ScoreProject): string[] {
       !Number.isInteger(options.transpose) ||
       Math.abs(options.transpose) > 24 ||
       !optionalText(options.leadPartId) ||
-      (options.engine !== undefined && !Object.hasOwn(arrangementMethods, options.engine)) ||
+      (options.leadOwnershipPolicy !== undefined && options.leadOwnershipPolicy !== 'include-unverified') ||
+      !optionalText(options.vpSourceId) ||
+      (options.ensemble !== undefined && !validEnsemble(options.ensemble)) ||
+      (options.policy !== undefined && options.policy !== 'local-1') ||
+      (options.upperMelody !== undefined && typeof options.upperMelody !== 'boolean') ||
+      (options.trimIntroBars !== undefined && (!Number.isSafeInteger(options.trimIntroBars) || options.trimIntroBars < 1 || options.trimIntroBars > 2048)) ||
+      (options.divisi !== undefined && (!Array.isArray(options.divisi) || options.divisi.length > 4 ||
+        options.divisi.some(voice => !['S', 'A', 'T', 'B'].includes(voice)) || new Set(options.divisi).size !== options.divisi.length)) ||
+      (options.balladPhrasing !== undefined && options.balladPhrasing !== 'source-phrases' &&
+        !(options.engine === 'jazz-ballad' && (options.balladPhrasing === 'comping' || options.balladPhrasing === 'phrase-groups'))) ||
+      (options.sourceInterludes !== undefined && options.sourceInterludes !== 'preserve' && options.sourceInterludes !== 'compact') ||
       (options.variant !== undefined && (!Number.isSafeInteger(options.variant) || options.variant < 0)) ||
-      (options.groovePhrasing !== undefined && !['responsive', 'pulse'].includes(options.groovePhrasing)) ||
+      (options.engine !== undefined && !Object.hasOwn(arrangementMethods, options.engine)) ||
+      (options.groovePhrasing !== undefined && options.groovePhrasing !== 'responsive' && options.groovePhrasing !== 'pulse') ||
+      (options.bassDevelopment !== undefined && options.bassDevelopment !== 'phrase') ||
+      (options.vocalSplit !== undefined && options.vocalSplit !== 'upper') ||
+      (options.sopranoRelay !== undefined && typeof options.sopranoRelay !== 'boolean') ||
+      (options.grooveEndBar !== undefined && (!Number.isSafeInteger(options.grooveEndBar) ||
+        options.grooveEndBar < 1 || options.grooveEndBar > 2048)) ||
+      (options.grooveHarmony !== undefined && !['written-blocks', 'source-plan'].includes(options.grooveHarmony)) ||
+      (options.harmonyColours !== undefined && !['printed', 'open'].includes(options.harmonyColours)) ||
       (options.sopranoDevelopment !== undefined && options.sopranoDevelopment !== 'whole-song') ||
-      (options.sopranoEnsemble !== undefined && options.sopranoEnsemble !== 'choir') ||
-      (options.sopranoPhrase !== undefined && (!options.sopranoPhrase ||
-        !Number.isSafeInteger(options.sopranoPhrase.first) || !Number.isSafeInteger(options.sopranoPhrase.last) ||
-        options.sopranoPhrase.first < 1 || options.sopranoPhrase.last < options.sopranoPhrase.first)) ||
+      (options.sopranoEnsemble !== undefined && !['choir', 'plain'].includes(options.sopranoEnsemble)) ||
+      (options.harmonyTexture !== undefined && !['static', 'colored'].includes(options.harmonyTexture)) ||
+      (options.bassContinuity !== undefined && !['source', 'chord'].includes(options.bassContinuity)) ||
+      (options.sopranoPhrase !== undefined && (!options.sopranoPhrase || !Number.isSafeInteger(options.sopranoPhrase.first) ||
+        !Number.isSafeInteger(options.sopranoPhrase.last) || options.sopranoPhrase.first < 1 ||
+        options.sopranoPhrase.last < options.sopranoPhrase.first)) ||
       (options.accompanimentIds !== undefined &&
         (!Array.isArray(options.accompanimentIds) || options.accompanimentIds.length > 32 ||
           options.accompanimentIds.some((id) => !boundedText(id)))) ||
       !optionalText(options.bassPartId)
     )
       problems.push('编配选项无效。');
-    const plan = options?.formPlan;
-    if (plan !== undefined && (!plan || !boundedText(plan.model) || !/^[a-f0-9]{64}$/.test(plan.inputSHA256) ||
-      !validWrittenSections(plan.sections) ||
-      options?.preset !== 'solo-satb' || !['groove', 'lyrical'].includes(options.engine ?? '')))
-      problems.push('保存的全曲构思无效。');
+    if (arrangement?.preferred !== undefined && typeof arrangement.preferred !== 'boolean')
+      problems.push('编配选用标记无效。');
+    if (arrangement?.feedback !== undefined && (!Array.isArray(arrangement.feedback) ||
+        arrangement.feedback.some(f => !f || !['busy','empty','fragmented','repeated','harmony','difficult'].includes(f.kind)
+          || !optionalText(f.partId) || !Number.isSafeInteger(f.first) || !Number.isSafeInteger(f.last)
+          || f.first < 1 || f.last < f.first || f.last > 2048))) problems.push('编配调整范围无效。');
+    if (arrangement?.decision !== undefined) {
+      const d = arrangement.decision;
+      if (!d || !boundedText(d.reason) || !Number.isSafeInteger(d.considered) || d.considered < 1 || d.considered > 3
+        || !Number.isSafeInteger(d.preview?.first) || !Number.isSafeInteger(d.preview?.last)
+        || d.preview.first < 1 || d.preview.last < d.preview.first || d.preview.last > 2048) problems.push('编配建议无效。');
+    }
     if (arrangement?.revision !== undefined && (!Number.isSafeInteger(arrangement.revision) || arrangement.revision < 1))
       problems.push('编配版本无效。');
-    // Keep locked ranges as generation-time metadata while allowing edits to the resulting score.
+    if (options?.formPlan !== undefined) {
+      // A saved plan describes the source at generation time. The user may edit the result.
+      try { frozenFormPlan(options); }
+      catch { problems.push('保存的全曲构思无效。'); }
+    }
     const locks = arrangement?.locks;
-    if (locks !== undefined && (!Array.isArray(locks) || locks.length > 2048 ||
-      locks.some((lock, index) => !lock || !Number.isSafeInteger(lock.first) || !Number.isSafeInteger(lock.last) ||
-        lock.first < 1 || lock.first > lock.last || (index > 0 && lock.first <= locks[index - 1].last))))
-      problems.push('保存的锁定小节无效。');
+    const measureMap = arrangement?.measureMap;
+    if (measureMap !== undefined) {
+      let lastMeasure = 0;
+      if (!Array.isArray(measureMap) || measureMap.length > project.measures ||
+        Array.from(measureMap).some(measure => {
+          if (measure === null) return false;
+          if (!Number.isInteger(measure) || measure <= lastMeasure || measure > 2048) return true;
+          lastMeasure = measure;
+          return false;
+        })) problems.push('编配的原谱小节映射无效。');
+    }
+    if (locks !== undefined && (!Array.isArray(locks) || locks.length > project.measures ||
+      locks.some((lock, index) => !lock || !Number.isInteger(lock.first) || !Number.isInteger(lock.last) ||
+        lock.first < 1 || lock.first > lock.last || lock.last > project.measures ||
+        (index > 0 && lock.first <= locks[index - 1].last))))
+      problems.push('锁定小节须按顺序填写，范围不能重叠或超出全曲。');
     if (
       !report ||
       !stringList(report.warnings) ||
       !stringList(report.changes) ||
+      (report.leadOwnership !== undefined && (!validLeadOwnership(report.leadOwnership) ||
+        !['omit-unverified', 'include-unverified'].includes(report.leadOwnership.policy) ||
+        (report.leadOwnership.branchPhrases!==undefined && !validBranchReport(report.leadOwnership.branchPhrases)))) ||
       !Array.isArray(report.ranges) ||
       report.ranges.length > 32 ||
       report.ranges.some(
@@ -551,7 +671,9 @@ interface Segment {
   tiedFrom: boolean;
   tiedTo: boolean;
   notatedDuration?: number;
-  tupletPrefix?: string;
+  tripletSize?: number;
+  tripletEnd?: boolean;
+  sourceTuplet?: SourceTuplet;
 }
 
 function firstGroupAtOrAfter(lane: readonly NoteGroup[], beat: number): number {
@@ -593,6 +715,16 @@ function measureSegments(lane: NoteGroup[], start: number, duration: number): Se
   return result;
 }
 
+function isMeasureRest(segment: Segment, start: number, duration: number): boolean {
+  return !segment.notes.some((note) => note.midi !== null)
+    && Math.abs(segment.start - start) < EPSILON
+    && Math.abs(segment.duration - duration) < EPSILON;
+}
+
+function nextBeat(start: number, barStart: number, beatUnit: number): number {
+  return barStart + (Math.floor((start - barStart + EPSILON) / beatUnit) + 1) * beatUnit;
+}
+
 function gcd(a: number, b: number): number {
   return b ? gcd(b, a % b) : a;
 }
@@ -604,19 +736,19 @@ function abcDuration(beats: number): string {
   return bottom === 1 ? (top === 1 ? '' : String(top)) : `${top === 1 ? '' : top}/${bottom}`;
 }
 
-function spellPitch(midi: number, key: string): { step: string; alter: number; octave: number } {
+function spellPitch(midi: number, key: string): WrittenPitch {
   const names = (FIFTHS[normalizeKey(key)] ?? 0) < 0 ? FLAT_NAMES : SHARP_NAMES;
   const name = names[midi % 12];
   return {
-    step: name.charAt(0),
+    step: name.charAt(0) as WrittenPitch['step'],
     alter: name.includes('#') ? 1 : name.includes('b') ? -1 : 0,
     octave: Math.floor(midi / 12) - 1,
   };
 }
 
-function keyAccidentals(key: string): Record<string, number> {
+function keyAccidentals(key: string): Record<string, -1 | 1> {
   const count = FIFTHS[normalizeKey(key)] ?? 0;
-  const result: Record<string, number> = {};
+  const result: Record<string, -1 | 1> = {};
   (count >= 0 ? ['F', 'C', 'G', 'D', 'A', 'E', 'B'] : ['B', 'E', 'A', 'D', 'G', 'C', 'F'])
     .slice(0, Math.abs(count))
     .forEach((step) => {
@@ -625,11 +757,50 @@ function keyAccidentals(key: string): Record<string, number> {
   return result;
 }
 
-function abcPitch(midi: number, key: string, accidentals: Map<string, number>, startsNote = true): string {
-  const { step, alter, octave } = spellPitch(midi, key);
+export const keyPitchAlter = (key: string, step: string): -1 | 0 | 1 => keyAccidentals(key)[step] ?? 0;
+
+export function writtenPitchMidi({ step, octave, alter }: WrittenPitch): number {
+  return (octave + 1) * 12 + SHARP_NAMES.indexOf(step) + alter;
+}
+
+function validWrittenPitch(value: WrittenPitch): boolean {
+  if (!value || typeof value.step !== 'string' || !/^[A-G]$/.test(value.step) || !Number.isInteger(value.octave)
+    || !Number.isInteger(value.alter) || Math.abs(value.alter) > 2
+    || (value.explicit !== undefined && typeof value.explicit !== 'boolean')) return false;
+  const midi = writtenPitchMidi(value);
+  return midi >= 0 && midi <= 127;
+}
+
+export function notePitchSpelling(note: Pick<NoteEvent, 'midi' | 'writtenPitch'>, key: string): WrittenPitch | undefined {
+  if (note.midi === null) return undefined;
+  return note.writtenPitch && writtenPitchMidi(note.writtenPitch) === note.midi
+    ? note.writtenPitch : spellPitch(note.midi, key);
+}
+
+/** Pitch of the adjacent written letter in the key, even on a chromatic main note. */
+export function ornamentNeighbour(note: Pick<NoteEvent, 'midi' | 'writtenPitch'>, key: string, direction: 1 | -1): number | undefined {
+  const spelling = notePitchSpelling(note, key);
+  if (!spelling) return undefined;
+  const { step, octave } = spelling;
+  const letters = 'CDEFGAB';
+  const index = letters.indexOf(step) + direction;
+  const neighbour = letters[(index + letters.length) % letters.length];
+  const nextOctave = octave + Math.floor(index / letters.length);
+  const pitch = (nextOctave + 1) * 12 + SHARP_NAMES.indexOf(neighbour) + keyPitchAlter(key, neighbour);
+  return pitch >= 0 && pitch <= 127 && pitch !== note.midi ? pitch : undefined;
+}
+
+const ABC_ACCIDENTALS = { [-2]: '__', [-1]: '_', 0: '=', 1: '^', 2: '^^' };
+const XML_ACCIDENTALS = { [-2]: 'flat-flat', [-1]: 'flat', 0: 'natural', 1: 'sharp', 2: 'double-sharp' };
+
+function abcPitch(
+  note: Pick<NoteEvent, 'midi'|'writtenPitch'>, key: string, accidentals: Map<string, number>, startsNote: boolean, octaveOffset: number,
+): string {
+  const { step, alter, octave: writtenOctave, explicit } = notePitchSpelling(note, key)!;
+  const octave = writtenOctave + octaveOffset;
   const position = `${step}${octave}`;
-  const implied = accidentals.get(position) ?? keyAccidentals(key)[step] ?? 0;
-  const accidental = implied === alter ? '' : alter === 1 ? '^' : alter === -1 ? '_' : '=';
+  const implied = accidentals.get(position) ?? keyPitchAlter(key, step);
+  const accidental = implied === alter && !(startsNote && explicit) ? '' : ABC_ACCIDENTALS[alter];
   // A tied continuation's accidental belongs to that held note; it does not
   // establish the accidental for later attacks in the new measure.
   if (startsNote) accidentals.set(position, alter);
@@ -640,7 +811,16 @@ function abcPitch(midi: number, key: string, accidentals: Map<string, number>, s
   return accidental + letter;
 }
 
-function drumPitch(midi: number): string {
+function printedDrumLayout(part: ScorePart): boolean {
+  return part.role === 'percussion' && part.notes.some(note => note.sourceRef?.startsWith('pdf-drum-'));
+}
+
+function drumNotehead(midi: number): 'x' | 'diamond' | 'normal' {
+  if (midi === 53 || midi === 54) return 'diamond';
+  return [42, 44, 46, 49, 51, 52, 55, 57, 59].includes(midi) ? 'x' : 'normal';
+}
+
+function drumPitch(midi: number, printedLayout = false): string {
   const common: Record<number, string> = {
     35: '_F',
     36: 'F',
@@ -660,6 +840,12 @@ function drumPitch(midi: number): string {
     50: 'f',
     51: 'a',
   };
+  if (printedLayout) {
+    common[46] = 'e';
+    common[47] = '^d';
+    common[48] = '^e';
+    common[54] = 'd';
+  }
   if (common[midi]) return common[midi];
   if (midi >= 52 && midi <= 81) {
     const reserved = new Set(Object.values(common));
@@ -700,6 +886,8 @@ export interface AbcLayoutOptions {
   staffSep?: number;
   systemSep?: number;
   measureRange?: MeasureRange;
+  /** Keep the layout of the displayed score when engraving a subset of its systems. */
+  systemContext?: { starts: number[]; measureRange?: MeasureRange };
   /** Printed numbering only, for a score containing a leading alignment bar. */
   measureNumberOffset?: number;
 }
@@ -724,6 +912,13 @@ export function toAbc(
   layout: AbcLayoutOptions = {},
 ): AbcRenderResult {
   assertValid(project);
+  const rawProject = project;
+  project = projectArrangementNotation(project);
+  const measuredParts = new Map<string, Map<string, NoteEvent>>();
+  project.parts.forEach((part, i) => {
+    const original = rawProject.parts[i];
+    if (part !== original) measuredParts.set(part.id, new Map(original.notes.map(note => [note.id, note])));
+  });
   const { start: firstMeasure, end: lastMeasure } = layout.measureRange ?? {
     start: 1,
     end: project.measures,
@@ -738,11 +933,14 @@ export function toAbc(
   const parts = project.parts.filter((part) => !partIds || partIds.includes(part.id));
   if (!parts.length) throw new Error('请至少选择一个声部。');
   const barLength = beatsPerBar(project);
-  const plan = createEngravingPlan(project, partIds, layout.measureRange
-    ? { start: (firstMeasure - 1) * barLength, end: lastMeasure * barLength }
+  const layoutRange = layout.systemContext ? layout.systemContext.measureRange : layout.measureRange;
+  const plan = createEngravingPlan(project, partIds, layoutRange
+    ? { start: (layoutRange.start - 1) * barLength, end: layoutRange.end * barLength }
     : undefined);
   const noteMap: AbcRenderResult['noteMap'] = {};
+  const writtenRests: NonNullable<AbcRenderResult['writtenRests']> = {};
   const noteSegments: NonNullable<AbcRenderResult['noteSegments']> = {};
+  let hasGraceHeads = false;
   const displayedHarmony = harmonyChanges(project);
   const chordCounts = new Map<number, number>();
   for (const chord of displayedHarmony) {
@@ -759,6 +957,32 @@ export function toAbc(
     ...staff,
     lanes: staff.voices.map((voice) => ({ ...voice, lane: voice.groups })),
   }));
+  const connections: NonNullable<AbcRenderResult['connections']> = [];
+  const ties = new Map<string, string>();
+  const slurStarts = new Map<string, number>();
+  const slurEnds = new Map<string, number>();
+  for (const { part, lanes } of voices) {
+    for (const { lane } of lanes) {
+      const notes = lane.flatMap(group => group.notes);
+      const ids = new Set(notes.map(note => note.id));
+      for (const kind of ['tieTo', 'slurTo'] as const) {
+        // ABC connections must live in the same rendered voice. Resolving on
+        // the full part first also detects ambiguous incoming ties.
+        for (const { from, to } of noteConnections(part.notes, kind)) {
+          if (!ids.has(from.id) || !ids.has(to.id)) continue;
+          if (from.start < (firstMeasure - 1) * barLength - EPSILON || to.start >= lastMeasure * barLength - EPSILON) continue;
+          connections.push({ partId: part.id, fromId: from.id, toId: to.id, kind: kind === 'tieTo' ? 'tie' : 'slur' });
+          const key = `${part.id}\0${from.id}`;
+          if (kind === 'tieTo') ties.set(key, to.id);
+          else {
+            slurStarts.set(key, (slurStarts.get(key) ?? 0) + 1);
+            const endKey = `${part.id}\0${to.id}`;
+            slurEnds.set(endKey, (slurEnds.get(endKey) ?? 0) + 1);
+          }
+        }
+      }
+    }
+  }
   const harmonyVoiceId = displayedHarmony.length ? 'CoroHarmony' : undefined;
   // Ped./* marks ride in an invisible annotation voice on each pedalled part's
   // lowest staff. It carries no notes, so playback and note mapping are unchanged.
@@ -786,7 +1010,7 @@ export function toAbc(
     .join(' ');
   // abcjs truncates decimal Q values; round the printed mark while playback
   // and exports continue to use the measured project tempo.
-  let abc = `X:1\nT:${cleanText(project.title)}\n${project.composer ? `C:${cleanText(project.composer)}\n` : ''}M:${project.timeSignature.join('/')}\nL:1/8\nQ:1/4=${Math.round(project.tempo)}\n%%barnumbers 1\n%%score [ ${scoreExpression} ]\n%%staffsep ${staffSep}\n%%sysstaffsep ${systemSep}\n%%vocalspace 12\n%%stretchlast 1\n`;
+  let abc = `X:1\nT:${cleanText(project.title)}\n${project.composer ? `C:${cleanText(project.composer)}\n` : ''}M:${project.meterDisplay === 'common' ? 'C' : project.meterDisplay === 'cut' ? 'C|' : project.meterDisplay === 'hidden' ? 'none' : project.timeSignature.join('/')}\nL:1/8\nQ:1/4=${Math.round(project.tempo)}\n%%barnumbers 1\n%%score [ ${scoreExpression} ]\n%%staffsep ${staffSep}\n%%sysstaffsep ${systemSep}\n%%vocalspace 12\n%%stretchlast 1\n`;
   const drumNotes = [
     ...new Set(
       parts
@@ -794,9 +1018,12 @@ export function toAbc(
         .flatMap((part) => part.notes.filter((note) => note.midi !== null).map((note) => note.midi!)),
     ),
   ];
+  const printedKit = parts.some(printedDrumLayout);
   drumNotes.forEach((midi) => {
-    if (midi >= 35 && midi <= 81)
-      abc += `%%percmap ${drumPitch(midi)} ${midi}${[42, 44, 46, 49, 51, 52, 55, 57, 59].includes(midi) ? ' x' : ' normal'}\n`;
+    if (midi >= 35 && midi <= 81) {
+      const head = drumNotehead(midi);
+      abc += `%%percmap ${drumPitch(midi, printedKit)} ${midi} ${head === 'diamond' ? 'harmonic' : head}\n`;
+    }
   });
   voices.forEach(({ clef, name, shortName, lanes }) =>
     lanes.forEach((voice, index) => {
@@ -810,13 +1037,13 @@ export function toAbc(
   for (const [staff, id] of pedalVoiceIds) abc += `V:${id} clef=${staff.clef === 'treble8' ? 'treble-8 transpose=-12' : staff.clef}\n`;
   abc += `K:${normalizeKey(project.key)}\n`;
   if (firstMeasure > 1 || layout.measureNumberOffset) abc += `%%setbarnb ${printedFirstMeasure}\n`;
-  const [meterBeats, meterUnit] = project.timeSignature;
-  const beamUnit = meterUnit === 8 && meterBeats >= 6 && meterBeats % 3 === 0 ? 1.5 : 4 / meterUnit;
+  const beamUnit = notationBeatUnit(project.timeSignature);
   const hasPercussion = parts.some((part) => part.role === 'percussion' || part.clef === 'percussion');
   const systemMeasures: number[] = [];
   // Forced system/page starts come from the project layout; between them, automatic
   // systems of barsPerSystem bars (one bar for extremely dense bars).
-  const systemPlan = planSystems(layoutOf(project), firstMeasure, lastMeasure, (bar) => {
+  const scoreLayout = layoutOf(project);
+  const systemPlan = planSystems(scoreLayout, firstMeasure, lastMeasure, (bar) => {
     const firstBar = bar - 1;
     for (const staff of voices) {
       for (const { lane } of staff.lanes) {
@@ -830,6 +1057,11 @@ export function toAbc(
     }
     return barsPerSystem;
   });
+  if (layout.systemContext) {
+    const starts = layout.systemContext.starts;
+    systemPlan.starts = starts;
+    systemPlan.pageStarts = starts.flatMap((bar, index) => index === 0 || scoreLayout.pageBreaks.includes(bar) ? [index] : []);
+  }
   for (const [systemIndex, systemStart] of systemPlan.starts.entries()) {
     const firstBar = systemStart - 1;
     const firstSystem = firstBar === firstMeasure - 1;
@@ -837,7 +1069,7 @@ export function toAbc(
     const systemEnd = Math.min((systemPlan.starts[systemIndex + 1] ?? lastMeasure + 1) - 1, lastMeasure);
     systemMeasures.push(firstBar + 1);
     voices.forEach(({ part, clef, lanes }, staffIndex) => {
-      lanes.forEach(({ lane, id }, laneIndex) => {
+      lanes.forEach(({ lane, id, sourceVoice }, laneIndex) => {
         if (firstSystem || hasPercussion) abc += `V:${id}\n`;
         if (firstSystem) abc += `%%MIDI program ${part.role === 'percussion' ? 128 : part.program}\n`;
         // ABC's active key leaks into following voices unless each staff is restored.
@@ -848,50 +1080,81 @@ export function toAbc(
         let hasLyrics = false;
         for (let bar = firstBar; bar < systemEnd; bar++) {
           const start = bar * barLength;
+          const staffNumber = voices[staffIndex].number;
+          const clefMark = signatureAt(part, staffNumber, start, 'clefs');
+          const keyMark = signatureAt(part, staffNumber, start, 'key-signatures');
+          const writtenKey = keyMark ? lookupSymbol(keyMark.tool)!.notation : project.key;
+          const writtenClef = clefMark ? lookupSymbol(clefMark.tool)!.notation as Clef | 'tab' : clef;
+          if ((clefMark || keyMark) && (bar === firstBar || clefMark?.beat === start || keyMark?.beat === start)) {
+            const abcClef = writtenClef === 'percussion' ? 'perc' : writtenClef === 'treble8' ? 'treble-8' : writtenClef === 'tab' ? 'perc' : writtenClef;
+            abc += `[K:${writtenClef === 'percussion' || writtenClef === 'tab' ? 'none' : normalizeKey(writtenKey)} clef=${abcClef}] `;
+          }
           const accidentals = new Map<string, number>();
           let previousBeamGroup = -1;
-          for (const segment of groupAbcTuplets(measureSegments(lane, start, barLength)
-            .flatMap(splitAbcSegment))) {
+          const otherVoiceSounds = lanes.some((other, index) => index !== laneIndex && other.lane.some(group =>
+            group.start < start + barLength - EPSILON && group.start + group.duration > start + EPSILON));
+          const isInvisibleSpacer = (segment: Segment) => !segment.notes.length && (
+            laneIndex > 0 || (isMeasureRest(segment, start, barLength) && otherVoiceSounds)
+            // A rest on a grand staff is implied while the other lane on the staff sounds.
+            || ((part.staves?.length ?? 0) > 1
+              && lanes.some((other, index) => index !== laneIndex && other.lane.some(group =>
+                group.start < segment.start + segment.duration - EPSILON
+                && group.start + group.duration > segment.start + EPSILON))));
+          const segments = spellMeasure(lane, { barStart: start, barLength, beatUnit: beamUnit });
+          for (const segment of groupNotationTuplets(segments, isInvisibleSpacer)
+            .flatMap((segment) => splitAbcSingletonTuplet(segment, isInvisibleSpacer(segment)))) {
             const beamGroup = Math.floor((segment.start - start + EPSILON) / beamUnit);
+            const tuplet = segment.sourceTuplet;
             // Syncopated runs may never end exactly on a beat. Still separate
             // their beams when the next attack belongs to a new metrical beat.
-            if (beamGroup > previousBeamGroup && !abc.endsWith(' ')) abc += ' ';
+            // An explicit tuplet supplies its own beginning and end.
+            if ((tuplet ? tuplet.index === 0 : beamGroup > previousBeamGroup) && !abc.endsWith(' ')) abc += ' ';
             previousBeamGroup = beamGroup;
             let prefix = '';
+            for (const note of segment.notes)
+              if (Math.abs(note.start - segment.start) < EPSILON)
+                prefix += '('.repeat(slurStarts.get(`${part.id}\0${note.id}`) ?? 0);
             const first = segment.notes[0];
             const firstAttack = first && Math.abs(first.start - segment.start) < EPSILON;
-            if (firstAttack) {
-              if (first.dynamic) prefix += `!${first.dynamic}!`;
-              if (first.articulation === 'staccato') prefix += '.';
-              if (first.articulation === 'accent') prefix += '!accent!';
-              if (first.articulation === 'tenuto') prefix += '!tenuto!';
-              if (first.arpeggio) prefix += '!arpeggio!';
+            const graceHost = segment.notes.find(n => n.graceBefore?.length && Math.abs(n.start-segment.start)<EPSILON);
+            if (graceHost) {
+              hasGraceHeads = true;
+              // abcjs reads a slash after an explicit grace duration as part of that duration.
+              // Separate the heads lexically; prepareEngravingTune supplies their actual values.
+              prefix += '{' + graceHost.graceBefore!.map(g => (g.slash ? '/' : '') +
+                abcPitch({midi:gracePitch(g,graceHost.midi),writtenPitch:g.writtenPitch},writtenKey,accidentals,true,writtenClef==='treble8'?1:0)).join(' ') + '}';
             }
+            if (segment.notes.some(note => note.fermata && Math.abs(note.start - segment.start) < EPSILON)) prefix += '!fermata!';
+            if (firstAttack && first.dynamic) prefix += `!${first.dynamic}!`;
+            const pitches = segment.notes.filter((note) => note.midi !== null);
+            type SegmentMarks = NonNullable<AbcRenderResult['noteSegments']>[number]['marks'];
+            let marks: SegmentMarks;
+            for (const note of pitches) {
+              if (Math.abs(note.start - segment.start) >= EPSILON) continue;
+              const { articulation } = note;
+              const ornament = part.role === 'percussion' ? undefined : note.ornament;
+              if (!articulation && !ornament) continue;
+              if (articulation) prefix += NOTE_ARTICULATIONS[articulation].abc;
+              if (ornament) prefix += NOTE_ORNAMENTS[ornament].abc;
+              (marks ??= []).push({ noteId: note.id, articulation, ornament });
+            }
+            const rolled = pitches.find((note) => note.arpeggio && Math.abs(note.start - segment.start) < EPSILON);
+            if (rolled) prefix += '!arpeggio!';
             // abcjs has no notehead for invisible spacer rests. A tuplet on
             // that spacer crashes TripletElem; its exact fraction needs no
             // visible tuplet bracket and already preserves the voice's clock.
-            const otherVoiceSounds = lanes.some((other, index) => index !== laneIndex && other.lane.some(group =>
-              group.start < start + barLength - EPSILON && group.start + group.duration > start + EPSILON));
-            const emptyVoiceBar = Math.abs(segment.start - start) < EPSILON
-              && Math.abs(segment.duration - barLength) < EPSILON;
-            // On a keyboard grand staff, a rest in the upper lane while the
-            // other lane on the same staff is sounding is implied; drawing it
-            // stacks rest glyphs above the staff. Same duration, same audio.
-            const grandStaffRestCovered = !first && (part.staves?.length ?? 0) > 1
-              && lanes.some((other, index) => index !== laneIndex && other.lane.some(group =>
-                group.start < segment.start + segment.duration - EPSILON
-                && group.start + group.duration > segment.start + EPSILON));
-            const invisibleSpacer = !first && (laneIndex > 0 || (emptyVoiceBar && otherVoiceSounds) || grandStaffRestCovered);
-            if (!invisibleSpacer) prefix += segment.tupletPrefix ?? '';
+            const invisibleSpacer = isInvisibleSpacer(segment);
+            if (tuplet?.index === 0) prefix += `(${tuplet.actual}:${tuplet.normal}:${tuplet.count}`;
+            else if (!invisibleSpacer && segment.tripletSize) prefix += `(3:2:${segment.tripletSize}`;
             const duration = abcDuration(invisibleSpacer ? segment.duration : segment.notatedDuration ?? segment.duration);
-            const pitches = segment.notes.filter((note) => note.midi !== null);
             const pitchedTokens = pitches.map((note) =>
               part.role === 'percussion'
-                ? drumPitch(note.midi!)
-                : abcPitch(note.midi! + (clef === 'treble8' ? 12 : 0), project.key, accidentals, Math.abs(note.start - segment.start) < EPSILON),
+                ? drumPitch(note.midi!, printedKit)
+                : abcPitch(note, writtenKey, accidentals, Math.abs(note.start - segment.start) < EPSILON, writtenClef === 'treble8' ? 1 : 0),
             );
             const continuing = pitches.map(
-              (note) => note.start + note.duration > segment.start + segment.duration + EPSILON,
+              (note) => note.start + note.duration > segment.start + segment.duration + EPSILON
+                || ties.has(`${part.id}\0${note.id}`),
             );
             const allContinue = continuing.length > 0 && continuing.every(Boolean);
             const partial = !allContinue && continuing.some(Boolean);
@@ -903,7 +1166,9 @@ export function toAbc(
               : pitches.length === 1
                 ? `${pitchedTokens[0]}${duration}`
                 : `[${glyphTokens.join('')}]${duration}`;
-            const token = prefix + core + (allContinue ? '-' : '');
+            const slurEnd = segment.notes.reduce((count, note) => count + (Math.abs(note.start - segment.start) < EPSILON
+              ? slurEnds.get(`${part.id}\0${note.id}`) ?? 0 : 0), 0);
+            const token = prefix + core + (allContinue ? '-' : '') + ')'.repeat(slurEnd);
             // A headless spacer cannot anchor a beam either. Rest boundaries
             // separate beam groups without changing any note's measured time.
             if (!pitches.length && !abc.endsWith(' ')) abc += ' ';
@@ -912,17 +1177,39 @@ export function toAbc(
             while (mappedBegin > 0 && /[ \t]/.test(abc[mappedBegin - 1])) mappedBegin--;
             abc += token;
             if (first) {
+              const measured = measuredParts.get(part.id)?.get(first.id);
+              // For a projected rhythm, retain the measured slice for seeking
+              // and highlighting while the glyph coordinates use the written clock.
+              const timingScale = measured && measured !== first ? measured.duration / first.duration : undefined;
               const segmentInfo = {
                 partId: part.id,
                 noteIds: (pitches.length ? pitches : segment.notes).map((note) => note.id),
                 midiPitches: pitches.map((note) => note.midi!),
+                ...(graceHost ? {graceHostIndex:pitches.indexOf(graceHost),graceHeads:graceHost.graceBefore!.map(g=>({type:g.type??'eighth',duration:graceValue(g)/4,dots:g.dots??0,slurToHost:!!g.slurToHost}))} : {}),
                 start: segment.start,
                 duration: segment.duration,
+                ...(marks ? { marks } : {}),
+                ...(rolled?.arpeggioDirection ? { arpeggioDirection: rolled.arpeggioDirection } : {}),
+                ...(measured && timingScale !== undefined ? { measured: {
+                  start: measured.start + (segment.start - first.start) * timingScale,
+                  duration: segment.duration * timingScale,
+                } } : {}),
               };
               for (let char = mappedBegin; char < abc.length; char++) {
                 noteMap[char] = { partId: part.id, noteId: first.id };
                 noteSegments[char] = segmentInfo;
               }
+            } else if (!invisibleSpacer) {
+              const insertion = firstGroupAtOrAfter(lane, segment.start);
+              const adjacent = (lane[insertion] ?? lane[insertion - 1])?.notes[0];
+              const staff = adjacent?.staff ?? (part.staves?.some(item => item.number === staffNumber) ? staffNumber : undefined);
+              const voice = sourceVoice ?? adjacent?.voice;
+              const target = {
+                partId: part.id,
+                noteId: `written-rest:${id}:${segment.start}`,
+                writtenRest: { start: segment.start, duration: segment.duration, clef: writtenClef, staff, voice },
+              };
+              for (let char = mappedBegin; char < abc.length; char++) writtenRests[char] = target;
             }
             if (pitches.length > 1) {
               let position = begin + prefix.length + 1;
@@ -933,7 +1220,9 @@ export function toAbc(
               });
             }
             const end = segment.start + segment.duration;
-            if (!pitches.length || Math.abs((end - start) / beamUnit - Math.round((end - start) / beamUnit)) < EPSILON) abc += ' ';
+            if (!pitches.length || (tuplet
+              ? tuplet.index === tuplet.count - 1
+              : Math.abs((end - start) / beamUnit - Math.round((end - start) / beamUnit)) < EPSILON)) abc += ' ';
             if (pitches.length) {
               const lyric = firstAttack ? first?.lyric : undefined;
               hasLyrics ||= Boolean(lyric);
@@ -966,7 +1255,7 @@ export function toAbc(
           for (let i = 0; i < times.length - 1; i++) {
             const labels = here.filter((mark) => Math.abs(mark.at - times[i]) < EPSILON);
             abc += labels.map((mark) => `"_${mark.label}"`).join('');
-            for (const spacer of splitAbcSegment({ start: times[i], duration: times[i + 1] - times[i], notes: [], tiedFrom: false, tiedTo: false }))
+            for (const spacer of splitNotationSegment({ start: times[i], duration: times[i + 1] - times[i], notes: [], tiedFrom: false, tiedTo: false }))
               abc += `x${abcDuration(spacer.duration)} `;
           }
           abc += bar === project.measures - 1 ? '|] ' : '| ';
@@ -984,7 +1273,7 @@ export function toAbc(
           for (let i = 0; i < times.length - 1; i++) {
             const labels = changes.filter((chord) => Math.abs(chord.start - times[i]) < EPSILON);
             abc += labels.map((chord) => `"${abcText(chord.symbol)}"`).join('');
-            for (const spacer of splitAbcSegment({ start: times[i], duration: times[i + 1] - times[i], notes: [], tiedFrom: false, tiedTo: false }))
+            for (const spacer of splitNotationSegment({ start: times[i], duration: times[i + 1] - times[i], notes: [], tiedFrom: false, tiedTo: false }))
               abc += `x${abcDuration(spacer.duration)} `;
           }
           abc += bar === project.measures - 1 ? '|] ' : '| ';
@@ -998,8 +1287,11 @@ export function toAbc(
     pageStarts: systemPlan.pageStarts,
     ...(project.layout ? { repeat: layoutOf(project).repeat } : {}),
     noteMap,
+    writtenRests,
+    connections,
     harmonyVoiceId,
     noteSegments,
+    ...(hasGraceHeads ? {hasGraceHeads:true} : {}),
     systemMeasures,
     staffLayout: plan.staves.map(staff => ({ partId: staff.part.id, auxiliary: staff.auxiliary })),
     staffMap: voices.map((staff) => ({
@@ -1012,108 +1304,295 @@ export function toAbc(
   };
 }
 
-function notationDuration(duration: number): {
+interface NotationDuration {
   type: string;
   dots: number;
   actual?: number;
   normal?: number;
-} {
-  const bases: Array<[number, string]> = [
-    [8, 'breve'],
-    [4, 'whole'],
-    [2, 'half'],
-    [1, 'quarter'],
-    [0.5, 'eighth'],
-    [0.25, '16th'],
-    [0.125, '32nd'],
-    [0.0625, '64th'],
-  ];
-  for (const [beats, type] of bases) {
-    for (let dots = 0; dots <= 2; dots++)
-      if (Math.abs(duration - beats * (2 - 1 / 2 ** dots)) < 0.001) return { type, dots };
-    if (Math.abs(duration - (beats * 2) / 3) < 0.001) return { type, dots: 0, actual: 3, normal: 2 };
+}
+
+const sourceTupletBeats = new Map<string, number>(writtenDurationBases.map(([beats, type]) => [type, beats]));
+sourceTupletBeats.set('128th', 1 / 32);
+
+function validSourceTuplet(tuplet: SourceTuplet): boolean {
+  return Boolean(tuplet) && typeof tuplet.group === 'string' && tuplet.group.length > 0 && tuplet.group.length <= 100
+    // abcjs supports one digit for each parameter of (p:q:r.
+    && Number.isInteger(tuplet.actual) && tuplet.actual >= 2 && tuplet.actual <= 9
+    && Number.isInteger(tuplet.normal) && tuplet.normal >= 1 && tuplet.normal <= 9
+    && tuplet.actual !== tuplet.normal
+    && Number.isInteger(tuplet.count) && tuplet.count >= 2 && tuplet.count <= 9
+    && Number.isInteger(tuplet.index) && tuplet.index >= 0 && tuplet.index < tuplet.count
+    && Number.isInteger(tuplet.dots) && tuplet.dots >= 0 && tuplet.dots <= 3
+    && sourceTupletBeats.has(tuplet.type)
+    && (tuplet.bracket === undefined || typeof tuplet.bracket === 'boolean');
+}
+
+function sourceWrittenDuration({ type, dots }: Pick<SourceTuplet, 'type' | 'dots'>): number {
+  return sourceTupletBeats.get(type)! * dotMultiplier(dots);
+}
+
+function sourcePlayedDuration(tuplet: Pick<SourceTuplet, 'type' | 'dots' | 'actual' | 'normal'>): number {
+  return sourceWrittenDuration(tuplet) * tuplet.normal / tuplet.actual;
+}
+
+function musicXmlDivisions(parts: ScorePart[]): number {
+  let divisions = DIVISIONS;
+  for (const part of parts) {
+    for (const { sourceTuplet, start, duration } of part.notes) {
+      if ((divisions / DIVISIONS) % 2 !== 0 && (hasWrittenHalfTick(start) || hasWrittenHalfTick(duration)))
+        divisions *= 2;
+      if (!sourceTuplet || Math.abs(duration - sourcePlayedDuration(sourceTuplet)) > EPSILON) continue;
+      const { type, dots, actual, normal } = sourceTuplet;
+      const base = sourceTupletBeats.get(type)!;
+      const denominator = Math.max(1, 1 / base) * 2 ** dots;
+      const ticks = sourceWrittenDuration(sourceTuplet) * denominator * normal;
+      const required = denominator * actual / gcd(ticks, denominator * actual);
+      divisions *= required / gcd(divisions, required);
+    }
   }
-  const [writtenBeats, type] = bases.reduce((best, item) =>
+  return divisions;
+}
+const SPELLING_DIVISIONS = 2 * DIVISIONS;
+const spellingTicks = (duration: number) => Math.max(1, Math.round(roundWrittenBeat(duration) * SPELLING_DIVISIONS));
+const plainDurations = writtenPlainDurations.map(({ duration, type, dots }) => ({
+  ticks: duration * SPELLING_DIVISIONS, type, dots,
+})).sort((a, b) => b.ticks - a.ticks);
+const notationDurations: Array<NotationDuration & { ticks: number }> = [
+  ...plainDurations,
+  ...writtenDurationBases.map(([beats, type]) => ({
+    ticks: Math.round((beats * 2 / 3) * SPELLING_DIVISIONS), type, dots: 0, actual: 3, normal: 2,
+  })),
+].sort((a, b) => b.ticks - a.ticks);
+const durationByTicks = new Map(notationDurations.map((value) => [value.ticks, value]));
+
+function notationDuration(duration: number): NotationDuration {
+  const exact = writtenDurationValue(duration);
+  if (exact) return exact;
+  const actualTicks = spellingTicks(duration);
+  const value = durationByTicks.get(actualTicks);
+  if (value) return value;
+  const [writtenBeats, type] = writtenDurationBases.reduce((best, item) =>
     Math.abs(item[0] - duration) < Math.abs(best[0] - duration) ? item : best,
   );
-  const writtenTicks = Math.round(writtenBeats * DIVISIONS);
-  const actualTicks = Math.max(1, Math.round(duration * DIVISIONS));
+  const writtenTicks = writtenBeats * SPELLING_DIVISIONS;
   const divisor = gcd(writtenTicks, actualTicks);
   return { type, dots: 0, actual: writtenTicks / divisor, normal: actualTicks / divisor };
 }
 
+interface DurationSpelling { ticks: number; glyphs: number; tuplets: number; shortest: number }
+
+function durationSpellingCache(halfTicks: boolean) {
+  const values = notationDurations.filter(value => halfTicks || value.ticks % 2 === 0 && value.dots < 3);
+  const plain = values.filter(value => value.actual === undefined);
+  const unit = values.reduce((minimum, value) => gcd(minimum, value.ticks), SPELLING_DIVISIONS);
+  const spellings: Array<DurationSpelling | undefined> = [{ ticks: 0, glyphs: 0, tuplets: 0, shortest: Infinity }];
+  return { values, plain, unit, spellings };
+}
+
+// Ordinary gaps keep their existing vocabulary. A half tick unlocks the precise
+// binary spellings needed on either side of a triple-dotted 64th.
+const regularSpellings = durationSpellingCache(false);
+const preciseSpellings = durationSpellingCache(true);
+
 function decomposeDuration(duration: number): number[] {
-  const simple = [8, 6, 4, 3, 2, 1.5, 1, 0.75, 0.5, 0.375, 0.25, 0.1875, 0.125, 0.0625];
-  if (
-    simple.some((value) => Math.abs(value - duration) < EPSILON) ||
-    [8, 4, 2, 1, 0.5, 0.25, 0.125].some((value) => Math.abs((value * 2) / 3 - duration) < 0.001)
-  )
-    return [duration];
+  const ticks = spellingTicks(duration);
+  if (durationByTicks.has(ticks)) return [duration];
+  const { values, plain, unit, spellings } = ticks % 2 === 0 ? regularSpellings : preciseSpellings;
   const result: number[] = [];
-  let remaining = roundBeat(duration);
-  while (remaining > 0.0001 && result.length < 128) {
-    const next = simple.find((value) => value <= remaining + EPSILON);
-    if (!next) {
-      result.push(remaining);
-      break;
+  if (ticks % unit === 0) {
+    for (let index = spellings.length; index <= ticks / unit; index++) {
+      let best: DurationSpelling | undefined;
+      for (const value of values) {
+        const rest = spellings[index - value.ticks / unit];
+        if (!rest) continue;
+        const tuplets = rest.tuplets + Number(value.actual !== undefined);
+        const glyphs = rest.glyphs + 1;
+        const shortest = Math.min(rest.shortest, value.ticks);
+        if (!best || tuplets < best.tuplets || (tuplets === best.tuplets && (
+          glyphs < best.glyphs || (glyphs === best.glyphs && tuplets > 0 && shortest > best.shortest)
+        ))) best = { ticks: value.ticks, glyphs, tuplets, shortest };
+      }
+      spellings.push(best);
     }
-    result.push(next);
-    remaining = roundBeat(remaining - next);
+    if (spellings[ticks / unit]) {
+      let remaining = ticks;
+      while (remaining > 0) {
+        const next = spellings[remaining / unit]!.ticks;
+        result.push(next / SPELLING_DIVISIONS);
+        remaining -= next;
+      }
+      return result;
+    }
+  }
+  // Freely timed imports can fall outside either grid. Keep their residual
+  // duration explicit rather than rounding away a fragment or an onset.
+  let remaining = ticks;
+  while (remaining > 0) {
+    const next = plain.find((value) => value.ticks <= remaining)?.ticks ?? remaining;
+    result.push(next / SPELLING_DIVISIONS);
+    remaining -= next;
   }
   return result;
 }
 
-function splitAbcSegment(segment: Segment): Segment[] {
+interface MeasureRhythm {
+  barStart: number;
+  barLength: number;
+  beatUnit: number;
+}
+
+function spellMeasure(lane: NoteGroup[], meter: MeasureRhythm): Segment[] {
+  const measured = measureSegments(lane, meter.barStart, meter.barLength);
+  const spelled: Segment[] = [];
+  for (let index = 0; index < measured.length; index++) {
+    const first = measured[index].notes.find((note) => note.sourceTuplet)?.sourceTuplet;
+    if (first?.index === 0) {
+      const group = measured.slice(index, index + first.count);
+      const written = group.map((segment) => segment.notes.find((note) => note.sourceTuplet)?.sourceTuplet);
+      // A stale hint cannot restore an edited duration, skip an inserted note,
+      // or display half of a group after a member moved to another lane/bar.
+      if (group.length === first.count && group.every((segment, i) => {
+        const hint = written[i];
+        return hint && hint.group === first.group && hint.index === i && hint.count === first.count
+          && hint.actual === first.actual && hint.normal === first.normal
+          && !segment.tiedFrom && !segment.tiedTo
+          && Math.abs(segment.duration - sourcePlayedDuration(hint)) < EPSILON
+          && (i === 0 || Math.abs(segment.start - group[i - 1].start - group[i - 1].duration) < EPSILON);
+      })) {
+        group.forEach((segment, i) => spelled.push({
+          ...segment, sourceTuplet: written[i]!, notatedDuration: sourceWrittenDuration(written[i]!),
+        }));
+        index += first.count - 1;
+        continue;
+      }
+    }
+    spelled.push(...splitNotationSegment(measured[index], meter));
+  }
+  return spelled;
+}
+
+function splitNotationSegment(segment: Segment, meter?: MeasureRhythm): Segment[] {
   let start = segment.start;
-  const durations = decomposeDuration(segment.duration);
+  let durations: number[];
+  if (meter && !segment.notes.some((note) => note.midi !== null)) {
+    const { barStart, barLength, beatUnit } = meter;
+    if (isMeasureRest(segment, barStart, barLength) || (segment.notes.length > 0 &&
+      !segment.tiedFrom && !segment.tiedTo && (writtenDurationValue(segment.duration)?.dots ?? 0) > 0)) return [segment];
+    const beat = nextBeat(start, barStart, beatUnit);
+    const end = start + segment.duration;
+    const boundaries = [start];
+    const position = (start - barStart) / beatUnit;
+    if (Math.abs(position - Math.round(position)) > EPSILON && beat < end - EPSILON) boundaries.push(beat);
+    const midpoint = barStart + barLength / 2;
+    if (Math.abs(barLength / beatUnit - 4) < EPSILON && midpoint > boundaries[boundaries.length - 1] + EPSILON
+      && midpoint < end - EPSILON) boundaries.push(midpoint);
+    boundaries.push(end);
+    durations = boundaries.slice(1).flatMap((boundary, i) => decomposeDuration(boundary - boundaries[i]));
+  } else {
+    durations = decomposeDuration(segment.duration);
+    // When a compound spelling can finish a triplet on the beat, put its
+    // triplet-sized piece before the ordinary value.
+    if (meter && durations.length === 2) {
+      const second = notationDuration(durations[1]);
+      const beat = nextBeat(start, meter.barStart, meter.beatUnit);
+      if (second.actual === 3 && second.normal === 2 && Math.abs(start + durations[1] - beat) < EPSILON)
+        durations.reverse();
+    }
+  }
   return durations.map((duration, index) => {
     const value = notationDuration(duration);
-    let tupletPrefix: string | undefined;
-    let notatedDuration: number | undefined;
-    if (value.actual && value.normal && value.actual <= 9 && value.normal <= 9) {
-      tupletPrefix = `(${value.actual}:${value.normal}:1`;
-      notatedDuration = (duration * value.actual) / value.normal;
-    }
+    const triplet = value.actual === 3 && value.normal === 2;
     const piece = {
       ...segment,
       start,
       duration,
       tiedFrom: segment.tiedFrom || index > 0,
       tiedTo: segment.tiedTo || index < durations.length - 1,
-      tupletPrefix,
-      notatedDuration,
+      tripletSize: triplet ? 1 : undefined,
+      notatedDuration: triplet ? duration * 1.5 : undefined,
     };
     start += duration;
     return piece;
   });
 }
 
-function groupAbcTuplets(segments: Segment[]): Segment[] {
-  for (let index = 0; index + 2 < segments.length; index++) {
-    const group = segments.slice(index, index + 3);
-    if (group.every((segment) => segment.tupletPrefix === '(3:2:1'
-        && segment.notes.some((note) => note.midi !== null)
-        && Math.abs(segment.duration - group[0].duration) < EPSILON)
-      && group.slice(1).every((segment, i) =>
-        Math.abs(segment.start - group[i].start - group[i].duration) < EPSILON)) {
-      group[0].tupletPrefix = '(3:2:3';
-      group[1].tupletPrefix = group[2].tupletPrefix = undefined;
-      index += 2;
-    }
+function groupNotationTuplets(segments: Segment[], isInvisibleSpacer: (segment: Segment) => boolean): Segment[] {
+  for (let index = 0; index + 1 < segments.length; index++) {
+    if (segments[index].tripletSize !== 1) continue;
+    const consecutive = segments.slice(index, index + 3);
+    const canGroup = (group: Segment[]) => group.every((segment, i) =>
+      segment.tripletSize === 1 && !isInvisibleSpacer(segment)
+      && (i === 0 || Math.abs(segment.start - group[i - 1].start - group[i - 1].duration) < EPSILON))
+      && group.some((segment) => segment.notes.some((note) => note.midi !== null));
+    const [first, second, third] = consecutive;
+    const threeEqual = third && consecutive.every((segment) => Math.abs(segment.duration - first.duration) < EPSILON);
+    const longAndShort = Math.abs(Math.max(first.duration, second.duration) - 2 * Math.min(first.duration, second.duration)) < EPSILON;
+    let count = 0;
+    if (threeEqual && canGroup(consecutive)) count = 3;
+    else if (longAndShort && canGroup(consecutive.slice(0, 2))) count = 2;
+    if (!count) continue;
+    first.tripletSize = count;
+    for (const segment of consecutive.slice(1, count)) segment.tripletSize = undefined;
+    consecutive[count - 1].tripletEnd = true;
+    index += count - 1;
   }
   return segments;
 }
 
-function xmlHarmony(chord: ChordEvent, offset: number): string {
+function splitAbcSingletonTuplet(segment: Segment, invisible: boolean): Segment[] {
+  if (invisible || segment.tripletSize !== 1 || segment.notatedDuration === undefined) return [segment];
+
+  // abcjs's sequencer leaves a singleton's multiplier active for subsequent
+  // notes. Spell an isolated triplet using two equal connected subdivisions.
+  const duration = segment.duration / 2;
+  const notatedDuration = segment.notatedDuration / 2;
+  return [
+    { ...segment, duration, notatedDuration, tiedTo: true, tripletSize: 2 },
+    { ...segment, start: segment.start + duration, duration, notatedDuration, tiedFrom: true, tripletSize: undefined },
+  ];
+}
+
+function xmlHarmony(chord: ChordEvent, offset: number, divisions: number): string {
   if (chord.symbol === 'N.C.')
-    return `<harmony><root><root-step text="">C</root-step></root><kind text="N.C.">none</kind><offset>${Math.round(offset * DIVISIONS)}</offset></harmony>`;
+    return `<harmony><root><root-step text="">C</root-step></root><kind text="N.C.">none</kind><offset>${Math.round(offset * divisions)}</offset></harmony>`;
   const match = chord.symbol.match(/^([A-G])([#b]?)(.*)$/);
   if (!match) return '';
   const suffix = match[3].split('/')[0];
   // The printed suffix stays in kind@text; the kind value is what other programs play.
   const kind = musicXmlKind(suffix);
   const bass = chord.symbol.match(/\/([A-G])([#b]?)$/);
-  return `<harmony><root><root-step>${match[1]}</root-step>${match[2] ? `<root-alter>${match[2] === '#' ? 1 : -1}</root-alter>` : ''}</root><kind text="${xmlText(suffix)}">${kind}</kind>${bass ? `<bass><bass-step>${bass[1]}</bass-step>${bass[2] ? `<bass-alter>${bass[2] === '#' ? 1 : -1}</bass-alter>` : ''}</bass>` : ''}<offset>${Math.round(offset * DIVISIONS)}</offset></harmony>`;
+  const addedNinth = ['add9', 'add2', 'm(add9)'].includes(suffix)
+    ? '<degree><degree-value>9</degree-value><degree-alter>0</degree-alter><degree-type>add</degree-type></degree>' : '';
+  return `<harmony><root><root-step>${match[1]}</root-step>${match[2] ? `<root-alter>${match[2] === '#' ? 1 : -1}</root-alter>` : ''}</root><kind text="${xmlText(suffix)}">${kind}</kind>${bass ? `<bass><bass-step>${bass[1]}</bass-step>${bass[2] ? `<bass-alter>${bass[2] === '#' ? 1 : -1}</bass-alter>` : ''}</bass>` : ''}${addedNinth}<offset>${Math.round(offset * divisions)}</offset></harmony>`;
+}
+
+interface XmlConnections {
+  tieStarts: Map<string, string>;
+  tieEnds: Map<string, string>;
+  slurStarts: Map<string, number[]>;
+  slurEnds: Map<string, number[]>;
+  symbols: Map<string, string>;
+}
+
+function xmlConnections(part: ScorePart): XmlConnections {
+  const result: XmlConnections = { tieStarts: new Map(), tieEnds: new Map(), slurStarts: new Map(), slurEnds: new Map(), symbols: staffSymbolNoteNotations(part) };
+  noteConnections(part.notes, 'tieTo').forEach(({ from, to }, index) => {
+    const id = `coro-explicit-tie-${part.id}-${index + 1}`;
+    result.tieStarts.set(from.id, id);
+    result.tieEnds.set(to.id, id);
+  });
+  // Reuse the standard MusicXML number levels once a slur ends.
+  const active: Array<{ end: number; number: number }> = [];
+  for (const { from, to } of noteConnections(part.notes, 'slurTo').sort((a, b) => a.from.start - b.from.start)) {
+    for (let index = active.length - 1; index >= 0; index--)
+      if (active[index].end < from.start - EPSILON) active.splice(index, 1);
+    const number = Array.from({ length: 16 }, (_, index) => index + 1).find(n => !active.some(item => item.number === n));
+    if (!number) throw new Error('同一声部同时重叠的圆滑线不能超过 16 条。');
+    active.push({ end: to.start, number });
+    result.slurStarts.set(from.id, [...(result.slurStarts.get(from.id) ?? []), number]);
+    result.slurEnds.set(to.id, [...(result.slurEnds.get(to.id) ?? []), number]);
+  }
+  return result;
 }
 
 function xmlNote(
@@ -1121,47 +1600,105 @@ function xmlNote(
   note: NoteEvent | undefined,
   part: ScorePart,
   key: string,
+  divisions: number,
   voice: string | number,
   chord: boolean,
-  firstPiece: boolean,
   staff?: number,
   hiddenRest = false,
+  measureRest = false,
+  printedKit = false,
+  connections?: XmlConnections,
+  graceSlurEnds: number[] = [],
 ): string {
   const pitched = note?.midi !== null && note?.midi !== undefined;
-  const duration = Math.max(1, Math.round(segment.duration * DIVISIONS));
-  const value = notationDuration(segment.duration);
-  let pitch = '<rest/>';
+  const duration = Math.max(1, Math.round(segment.duration * divisions));
+  const tuplet = segment.sourceTuplet;
+  const value = tuplet ?? notationDuration(segment.duration);
+  let pitch = measureRest ? '<rest measure="yes"/>' : '<rest/>';
+  const octave = note && symbolOctaveOffset(part, note);
+  let accidental = '';
   if (pitched) {
-    const spelling = spellPitch(note!.midi!, key);
+    // MusicXML pitches are performed values; octave-shift states how to print
+    // them. The note ID retains an exact written MIDI for a native round trip.
+    const unshifted = notePitchSpelling(note!, key)!;
+    const performed = note!.midi! + (octave ?? 0);
+    const spelling = performed >= 0 && performed <= 127
+      ? { ...unshifted, octave: unshifted.octave + (octave ?? 0) / 12 }
+      : spellPitch(Math.min(127, Math.max(0, performed)), key);
+    const drum = note!.midi!;
+    const drumDisplay = printedKit && drum === 46 ? 'E' : drum === 54 ? 'D'
+      : [35, 36].includes(drum) ? 'F' : [37, 38, 40].includes(drum) ? 'C' : 'G';
     pitch =
       part.role === 'percussion'
-        ? `<unpitched><display-step>${[35, 36].includes(note!.midi!) ? 'F' : [37, 38, 40].includes(note!.midi!) ? 'C' : 'G'}</display-step><display-octave>${[35, 36].includes(note!.midi!) ? 4 : 5}</display-octave></unpitched>`
+        ? `<unpitched><display-step>${drumDisplay}</display-step><display-octave>${[35, 36].includes(drum) ? 4 : 5}</display-octave></unpitched>`
         : `<pitch><step>${spelling.step}</step>${spelling.alter ? `<alter>${spelling.alter}</alter>` : ''}<octave>${spelling.octave}</octave></pitch>`;
+    if (part.role !== 'percussion' && spelling.explicit && note!.start >= segment.start - EPSILON)
+      accidental = `<accidental>${XML_ACCIDENTALS[spelling.alter]}</accidental>`;
   }
   const tiedFrom = Boolean(note && note.start < segment.start - EPSILON);
   const tiedTo = Boolean(note && note.start + note.duration > segment.start + segment.duration + EPSILON);
-  const tie = pitched ? `${tiedFrom ? '<tie type="stop"/>' : ''}${tiedTo ? '<tie type="start"/>' : ''}` : '';
+  const explicitFrom = note && !tiedFrom ? connections?.tieEnds.get(note.id) : undefined;
+  const explicitTo = note && !tiedTo ? connections?.tieStarts.get(note.id) : undefined;
+  const tie = pitched ? `${tiedFrom || explicitFrom ? '<tie type="stop"/>' : ''}${tiedTo || explicitTo ? '<tie type="start"/>' : ''}` : '';
   const tiedNotation = pitched
-    ? `${tiedFrom ? '<tied type="stop"/>' : ''}${tiedTo ? '<tied type="start"/>' : ''}`
+    ? `${tiedFrom || explicitFrom ? `<tied type="stop"${explicitFrom ? ` id="${explicitFrom}-stop"` : ''}/>` : ''}${tiedTo || explicitTo ? `<tied type="start"${explicitTo ? ` id="${explicitTo}-start"` : ''}/>` : ''}`
     : '';
+  const slurs = note && !tiedFrom
+    ? (connections?.slurEnds.get(note.id) ?? []).map(number => `<slur type="stop" number="${number}"/>`).join('')
+      + (connections?.slurStarts.get(note.id) ?? []).map(number => `<slur type="start" number="${number}"/>`).join('')
+    : '';
+  let tupletNotation = '';
+  if (!chord && tuplet) {
+    if (tuplet.index === 0) {
+      const bracket = tuplet.bracket === undefined ? '' : ` bracket="${tuplet.bracket ? 'yes' : 'no'}"`;
+      tupletNotation = `<tuplet type="start"${bracket}/>`;
+    } else if (tuplet.index === tuplet.count - 1) tupletNotation = '<tuplet type="stop"/>';
+  } else if (!chord && segment.tripletEnd) tupletNotation = '<tuplet type="stop"/>';
+  else if (!chord && (segment.tripletSize ?? 0) > 1) tupletNotation = '<tuplet type="start" bracket="yes"/>';
   const articulation =
-    note?.articulation && firstPiece && !tiedFrom
-      ? `<articulations><${note.articulation}/></articulations>`
+    pitched && note?.articulation && !tiedFrom
+      ? `<articulations><${NOTE_ARTICULATIONS[note.articulation].xml}/></articulations>`
       : '';
-  const arpeggio = note?.arpeggio && firstPiece && !tiedFrom ? '<arpeggiate/>' : '';
+  const ornament = pitched && note?.ornament && part.role !== 'percussion' && !tiedFrom
+    ? `<ornaments><${NOTE_ORNAMENTS[note.ornament].xml}/></ornaments>`
+    : '';
+  const arpeggio = pitched && note?.arpeggio && !tiedFrom
+    ? `<arpeggiate${note.arpeggioDirection ? ` direction="${note.arpeggioDirection}"` : ''}${note.arpeggioNumber ? ` number="${note.arpeggioNumber}"` : ''}/>`
+    : '';
   const lyric =
-    note?.lyric && firstPiece && !tiedFrom
+    note?.lyric && !tiedFrom
       ? `<lyric number="1"><syllabic>single</syllabic><text>${xmlText(note.lyric)}</text></lyric>`
       : '';
   const instrument =
     part.role === 'percussion' && pitched ? `<instrument id="${xmlText(part.id)}-D${note!.midi}"/>` : '';
-  return `<note${hiddenRest ? ' print-object="no"' : ''}${note ? ` dynamics="${Math.round((note.velocity * 10000) / 90)}"` : ''}>${chord ? '<chord/>' : ''}${pitch}<duration>${duration}</duration>${tie}${instrument}<voice>${xmlText(voice)}</voice><type>${value.type}</type>${'<dot/>'.repeat(value.dots)}${value.actual ? `<time-modification><actual-notes>${value.actual}</actual-notes><normal-notes>${value.normal}</normal-notes></time-modification>` : ''}${part.role === 'percussion' && pitched && [42, 44, 46, 49, 51].includes(note!.midi!) ? '<notehead>x</notehead>' : ''}${staff !== undefined ? `<staff>${staff}</staff>` : ''}${tiedNotation || articulation || arpeggio ? `<notations>${tiedNotation}${articulation}${arpeggio}</notations>` : ''}${lyric}</note>`;
+  const rhythm = measureRest ? '' : `<type>${value.type}</type>${'<dot/>'.repeat(value.dots)}${accidental}${value.actual ? `<time-modification><actual-notes>${value.actual}</actual-notes><normal-notes>${value.normal}</normal-notes></time-modification>` : ''}`;
+  const fermata = note?.fermata && !tiedFrom ? '<fermata/>' : '';
+  const notations = tiedNotation + slurs + tupletNotation + articulation + ornament + fermata + arpeggio
+    + graceSlurEnds.map(number => `<slur type="stop" number="${number}"/>`).join('')
+    + (note && !tiedFrom ? connections?.symbols.get(note.id) ?? '' : '');
+  const head = part.role === 'percussion' && pitched ? drumNotehead(note!.midi!) : 'normal';
+  const octaveId = note && octave ? `coro-octave-${part.id}-${Array.from(String(voice)).map(c => c.codePointAt(0)!.toString(16)).join('-')}-${Math.round(segment.start * divisions)}-m${note.midi}` : undefined;
+  const ref = octaveId ? ` id="${octaveId}"` : printedKit && !tiedFrom && note?.sourceRef?.startsWith('pdf-drum-')
+    ? ` id="${xmlText(note.sourceRef)}"` : '';
+  return `<note${ref}${hiddenRest ? ' print-object="no"' : ''}${note ? ` dynamics="${Math.round((note.velocity * 10000) / 90)}"` : ''}>${chord ? '<chord/>' : ''}${pitch}<duration>${duration}</duration>${tie}${instrument}<voice>${xmlText(voice)}</voice>${rhythm}${head === 'normal' ? '' : `<notehead>${head}</notehead>`}${staff !== undefined ? `<staff>${staff}</staff>` : ''}${notations ? `<notations>${notations}</notations>` : ''}${lyric}</note>`;
+}
+
+function xmlGrace(g: GraceNote, note: NoteEvent, part: ScorePart, key: string, divisions: number,
+  voice: string | number, staff: number | undefined, slurNumber?: number): string {
+  const midi=gracePitch(g,note.midi), spelling=notePitchSpelling({midi,writtenPitch:g.writtenPitch},key)!;
+  const shift=symbolOctaveOffset(part,note), oct=spelling.octave+shift/12;
+  const time=(g.stealFollowing!==undefined?` steal-time-following="${g.stealFollowing}"`:'')+
+    (g.stealPrevious!==undefined?` steal-time-previous="${g.stealPrevious}"`:'')+
+    (g.makeTimeBeats!==undefined?` make-time="${g.makeTimeBeats*divisions}"`:'');
+  return `<note${shift?` id="coro-octave-grace-${xmlText(note.id)}-${xmlText(String(voice))}-${note.graceBefore!.indexOf(g)}-m${midi}"`:''}><grace${g.slash!==undefined?` slash="${g.slash?'yes':'no'}"`:''}${time}/><pitch><step>${spelling.step}</step>${spelling.alter?`<alter>${spelling.alter}</alter>`:''}<octave>${oct}</octave></pitch><voice>${xmlText(voice)}</voice>${g.type?`<type>${g.type}</type>`:''}${'<dot/>'.repeat(g.dots??0)}${spelling.explicit?`<accidental>${XML_ACCIDENTALS[spelling.alter]}</accidental>`:''}${staff!==undefined?`<staff>${staff}</staff>`:''}${slurNumber!==undefined?`<notations><slur type="start" number="${slurNumber}"/></notations>`:''}</note>`;
 }
 
 export function toMusicXml(project: ScoreProject, partIds?: string[]): string {
   assertValid(project);
+  project = projectArrangementNotation(project);
   const selected = project.parts.filter((part) => !partIds || partIds.includes(part.id));
   if (!selected.length) throw new Error('请至少选择一个声部。');
+  const divisions = musicXmlDivisions(selected);
   const plan = createEngravingPlan(project, partIds);
   // XML IDs are generated separately: imported/user IDs may contain spaces or punctuation.
   const parts = selected.map((part, index) => ({ ...part, id: `P${index + 1}` }));
@@ -1190,11 +1727,15 @@ export function toMusicXml(project: ScoreProject, partIds?: string[]): string {
     })
     .join('');
   const barLength = beatsPerBar(project);
+  const beatUnit = notationBeatUnit(project.timeSignature);
   const fifths = FIFTHS[normalizeKey(project.key)] ?? 0;
   const displayedHarmony = harmonyChanges(project);
   const body = parts
     .map((part, partIndex) => {
       const staves = plan.staves.filter((staff) => staff.part.id === selected[partIndex].id);
+      const connections = xmlConnections(part);
+      const symbolEvents = staffSymbolXmlEvents(part, divisions, barLength, project.measures * barLength);
+      const printedKit = printedDrumLayout(part);
       let laneNumber = 0;
       const lanes = staves.flatMap((staff) => {
         // Parallel lanes split from one source voice need distinct XML voices;
@@ -1226,7 +1767,7 @@ export function toMusicXml(project: ScoreProject, partIds?: string[]): string {
             : `<key><fifths>${fifths}</fifths><mode>${project.key.endsWith('m') ? 'minor' : 'major'}</mode></key>`;
         let content =
           bar === 0
-            ? `<attributes><divisions>${DIVISIONS}</divisions>${key}<time><beats>${project.timeSignature[0]}</beats><beat-type>${project.timeSignature[1]}</beat-type></time>${staves.length > 1 ? `<staves>${Math.max(...staves.map((staff) => staff.number))}</staves>` : ''}${clefs}</attributes>`
+            ? `<attributes><divisions>${divisions}</divisions>${key}<time${project.meterDisplay === 'common' ? ' symbol="common"' : project.meterDisplay === 'cut' ? ' symbol="cut"' : project.meterDisplay === 'hidden' ? ' print-object="no"' : ''}><beats>${project.timeSignature[0]}</beats><beat-type>${project.timeSignature[1]}</beat-type></time>${staves.length > 1 ? `<staves>${Math.max(...staves.map((staff) => staff.number))}</staves>` : ''}${clefs}</attributes>`
             : '';
         if (bar === 0 && partIndex === 0)
           content += `<direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${project.tempo}</per-minute></metronome></direction-type><sound tempo="${project.tempo}"/></direction>`;
@@ -1240,51 +1781,59 @@ export function toMusicXml(project: ScoreProject, partIds?: string[]): string {
         if (partIndex === 0)
           content += displayedHarmony
             .filter((chord) => chord.start >= start - EPSILON && chord.start < start + barLength - EPSILON)
-            .map((chord) => xmlHarmony(chord, chord.start - start))
+            .filter(chord => !part.symbols?.some(mark => mark.tool.startsWith('fretboard-') && Math.abs(mark.beat - chord.start) < EPSILON))
+            .map((chord) => xmlHarmony(chord, chord.start - start, divisions))
             .join('');
+        content += symbolEvents.get(bar) ?? '';
         // Sustain pedal as MusicXML <pedal> directions on the lowest staff, each
         // positioned with <offset> from the bar start (no notes are added).
         if (part.pedals?.length) {
           const lowStaff = Math.max(...staves.map((staff) => staff.number));
           for (const mark of pedalMarks(part.pedals).filter((m) => m.at >= start - EPSILON && m.at < start + barLength - EPSILON)) {
-            const offsetTicks = Math.round((mark.at - start) * DIVISIONS);
+            const offsetTicks = Math.round((mark.at - start) * divisions);
             const type = mark.label === 'Ped.' ? '<pedal type="start" line="no"/>' : mark.label === '*' ? '<pedal type="stop" line="no"/>' : '<pedal type="change" line="no"/>';
             content += `<direction placement="below"><direction-type>${type}</direction-type>${offsetTicks ? `<offset>${offsetTicks}</offset>` : ''}${staves.length > 1 ? `<staff>${lowStaff}</staff>` : ''}</direction>`;
           }
         }
         lanes.forEach((lane, voiceIndex) => {
           if (voiceIndex)
-            content += `<backup><duration>${Math.round(barLength * DIVISIONS)}</duration></backup>`;
+            content += `<backup><duration>${Math.round(barLength * divisions)}</duration></backup>`;
           const voice = lane.voice;
-          for (const segment of measureSegments(lane.groups, start, barLength)) {
+          const segments = spellMeasure(lane.groups, { barStart: start, barLength, beatUnit });
+          for (const segment of groupNotationTuplets(segments, (segment) => !segment.notes.length && lane.secondary)) {
             const first = segment.notes[0];
             if (first?.dynamic && Math.abs(first.start - segment.start) < EPSILON)
               content += `<direction placement="below"><direction-type><dynamics><${first.dynamic}/></dynamics></direction-type>${first.dynamicScope === 'voice' ? `<voice>${xmlText(voice)}</voice>` : ''}${staves.length > 1 || part.staves ? `<staff>${lane.staff}</staff>` : ''}</direction>`;
-            const pieces = decomposeDuration(segment.duration);
-            let pieceStart = segment.start;
-            pieces.forEach((duration, index) => {
-              const piece = {
-                ...segment,
-                start: pieceStart,
-                duration,
-                tiedFrom: segment.tiedFrom || index > 0,
-                tiedTo: segment.tiedTo || index < pieces.length - 1,
-              };
-              const notes = segment.notes.length ? segment.notes : [undefined];
-              notes.forEach((note, noteIndex) => {
-                content += xmlNote(
-                  piece,
-                  note,
-                  part,
-                  project.key,
-                  voice,
-                  noteIndex > 0,
-                  index === 0,
-                  staves.length > 1 || part.staves ? lane.staff : undefined,
-                  !note && lane.secondary,
-                );
-              });
-              pieceStart += duration;
+            const graceEnds: number[] = [];
+            const graceHost = segment.notes.find(n=>n.graceBefore?.length && Math.abs(n.start-segment.start)<EPSILON);
+            // MusicXML anchors grace to the first member of its chord. Export that member
+            // first even when the layout has sorted a different pitch to the top.
+            const notes = graceHost ? [graceHost,...segment.notes.filter(n=>n!==graceHost)] : segment.notes.length ? segment.notes : [undefined];
+            if (graceHost) {
+              const staff = staves.length>1 || part.staves ? lane.staff : undefined;
+              const busy = new Set([...(connections.slurStarts.get(graceHost.id)??[]),...(connections.slurEnds.get(graceHost.id)??[])]);
+              for (const g of graceHost.graceBefore!) {
+                const num = g.slurToHost ? Array.from({length:16},(_,i)=>16-i).find(n=>!busy.has(n)) : undefined;
+                if (num!==undefined) {busy.add(num);graceEnds.push(num);}
+                content+=xmlGrace(g,graceHost,part,project.key,divisions,voice,staff,num);
+              }
+            }
+            notes.forEach((note, noteIndex) => {
+              content += xmlNote(
+                segment,
+                note,
+                part,
+                project.key,
+                divisions,
+                voice,
+                noteIndex > 0,
+                staves.length > 1 || part.staves ? lane.staff : undefined,
+                !note && lane.secondary,
+                isMeasureRest(segment, start, barLength),
+                printedKit,
+                connections,
+                noteIndex===0 ? graceEnds : [],
+              );
             });
           }
         });
@@ -1321,6 +1870,184 @@ const childNumber = (node: XmlNode | undefined, name: string, fallback: number):
   const raw = childText(node, name);
   return raw !== '' && Number.isFinite(Number(raw)) ? Number(raw) : fallback;
 };
+
+type PendingGrace = { beat: number; notes: Array<{ grace: GraceNote; slurs: string[] }> };
+
+/** Only a duration-exact implicit continuation is proof that a short regular measure is not missing rests. */
+function implicitFragmentLength(measure: XmlNode | undefined, divisions: number): number | undefined {
+  if (!measure || attrs(measure)['@_implicit'] !== 'yes') return;
+  // A forward repeat introduces its own pickup; the prior bar is not its first half.
+  if (allNamed(kids(measure),'barline').some(b=>attrs(named(kids(b),'repeat'))['@_direction']==='forward')) return;
+  let cursor=0, extent=0, previous=0;
+  for (const node of kids(measure)) {
+    const tag=nodeTag(node);
+    if (tag==='attributes') {
+      if (named(kids(node),'time')) return;
+      divisions=childNumber(node,'divisions',divisions);
+      if (!Number.isFinite(divisions) || divisions<=0 || divisions>10_000_000) return;
+    } else if (tag==='note' && !named(kids(node),'grace')) {
+      const chord=!!named(kids(node),'chord'), onset=chord ? previous : cursor;
+      const duration=childNumber(node,'duration',0)/divisions;
+      if (duration<=0) return;
+      extent=Math.max(extent,onset+duration);
+      if (!chord) {previous=cursor;cursor+=duration;}
+    } else if (tag==='forward' || tag==='backup') {
+      const duration=childNumber(node,'duration',0)/divisions;
+      if (duration<=0) return;
+      cursor+=(tag==='forward'?1:-1)*duration;
+      if (cursor< -EPSILON) return;
+      extent=Math.max(extent,cursor);
+    }
+  }
+  return extent;
+}
+
+function readXmlGrace(node: XmlNode, mark: XmlNode, transpose: number, divisions: number, warnings: Set<string>): PendingGrace['notes'][number] | undefined {
+  const children=kids(node), pitch=named(children,'pitch');
+  if (!pitch || named(children,'chord')) return;
+  const step=childText(pitch,'step') as WrittenPitch['step'], octave=Number(childText(pitch,'octave')), alter=Number(childText(pitch,'alter')||0);
+  if (!/^[A-G]$/.test(step) || !childText(pitch,'octave') || !Number.isInteger(octave) || !Number.isInteger(alter) || Math.abs(alter)>2) return;
+  let midi=(octave+1)*12+SHARP_NAMES.indexOf(step)+alter+transpose;
+  const encoded=String(attrs(node)['@_id']??'').match(/^coro-octave-grace-.+-m(\d+)$/);
+  if (encoded && Number(encoded[1])<=127) midi=Number(encoded[1]);
+  if (!Number.isInteger(midi) || midi<0 || midi>127) return;
+  const grace: GraceNote={midi}, writtenAlter=alter as WrittenPitch['alter'];
+  if (!transpose) {
+    const accidental=childText(node,'accidental');
+    const explicit=accidental===XML_ACCIDENTALS[writtenAlter] || (alter===2 && accidental==='sharp-sharp') || (alter===-2 && accidental==='double-flat');
+    const spelling={step,alter:writtenAlter,octave:octave+(encoded?(midi-((octave+1)*12+SHARP_NAMES.indexOf(step)+alter))/12:0),...(explicit?{explicit:true}:{})};
+    if (validWrittenPitch(spelling) && writtenPitchMidi(spelling)===midi) grace.writtenPitch=spelling;
+  }
+  const type=childText(node,'type');
+  if (type && !Object.hasOwn(GRACE_VALUES,type)) return;
+  if (type) grace.type=type as GraceNote['type'];
+  const dots=allNamed(children,'dot').length;
+  if (dots>3) return;
+  if (dots) grace.dots=dots;
+  const a=attrs(mark);
+  if (a['@_slash']!==undefined) {
+    if (!['yes','no'].includes(a['@_slash'])) return;
+    grace.slash=a['@_slash']==='yes';
+  }
+  for (const [attribute,field] of [['steal-time-following','stealFollowing'],['steal-time-previous','stealPrevious'],['make-time','makeTimeBeats']] as const) {
+    const raw=a[`@_${attribute}`];
+    if (raw!==undefined) {
+      if (!raw.trim()) return;
+      grace[field]=Number(raw)/(field==='makeTimeBeats'?divisions:1);
+    }
+  }
+  if (!validGrace(grace)) return;
+  if (grace.makeTimeBeats!==undefined) warnings.add('倚音指定另加时长，本机保留书写但不擅自移动全谱时钟。');
+  else if (grace.stealPrevious!==undefined) warnings.add('倚音从前一音取时：仅在本声部有唯一相接且未延长的可借音时回放，不占后音。');
+  const slurs=allNamed(children,'notations').flatMap(kids).filter(n=>nodeTag(n)==='slur' && attrs(n)['@_type']==='start')
+    .map(n=>String(attrs(n)['@_number']??'1'));
+  return {grace,slurs};
+}
+
+interface XmlTupletAttack {
+  notes: NoteEvent[];
+  onset: number;
+  duration: number;
+  divisions: number;
+  rhythm: Pick<SourceTuplet, 'actual' | 'normal' | 'type' | 'dots'>;
+  marks: XmlNode[];
+}
+
+function importXmlTuplets(voices: Map<string, XmlTupletAttack[]>, measureStart: number, barLength: number): void {
+  for (const attacks of voices.values()) {
+    let first = 0;
+    let number: string | undefined;
+    let bracket: boolean | undefined;
+    let depth = 0;
+    let nested = false;
+    for (const [index, attack] of attacks.entries()) {
+      for (const mark of attack.marks) {
+        const { '@_type': kind, '@_number': markNumber = '1', '@_bracket': markBracket } = attrs(mark);
+        if (kind === 'start') {
+          if (depth++ === 0) {
+            first = index;
+            number = markNumber;
+            bracket = markBracket === 'yes' ? true : markBracket === 'no' ? false : undefined;
+            nested = false;
+          } else nested = true;
+        } else if (kind === 'stop' && depth > 0 && --depth === 0 && !nested && markNumber === number) {
+          const count = index - first + 1;
+          if (count < 2 || count > 9) continue;
+          const members = attacks.slice(first, index + 1);
+          const group = members[0].notes[0]?.id;
+          if (!group) continue;
+          const { actual, normal } = members[0].rhythm;
+          const start = roundBeat(measureStart + members[0].onset);
+          let onset = members[0].onset;
+          const written: SourceTuplet[] = [];
+          const valid = members.every((member, index) => {
+            const hint: SourceTuplet = { ...member.rhythm, group, index, count, bracket };
+            if (!validSourceTuplet(hint) || hint.actual !== actual || hint.normal !== normal
+              || !member.notes.length
+              || member.notes.some((note) => Math.abs(note.duration - roundBeat(member.duration)) > EPSILON))
+              return false;
+            const duration = sourcePlayedDuration(hint);
+            // Some exporters round cumulative boundaries to their XML divisions.
+            const tolerance = Math.min(1 / member.divisions, 1 / 120) + EPSILON;
+            if (Math.abs(member.onset - onset) > tolerance
+              || Math.abs(member.onset + member.duration - onset - duration) > tolerance)
+              return false;
+            onset += duration;
+            written.push(hint);
+            return true;
+          });
+          if (!valid || start + onset - members[0].onset > measureStart + barLength + EPSILON) continue;
+          let cursor = start;
+          members.forEach((member, index) => {
+            const sourceTuplet = written[index];
+            const duration = sourcePlayedDuration(sourceTuplet);
+            for (const note of member.notes) {
+              note.start = cursor;
+              note.duration = duration;
+              note.sourceTuplet = sourceTuplet;
+            }
+            cursor += duration;
+          });
+        }
+      }
+    }
+  }
+}
+
+const validArpeggioNumber = (number: number): boolean => Number.isInteger(number) && number >= 1 && number <= 16;
+
+interface XmlChordAttack {
+  notes: Array<{ note: NoteEvent; duration: number }>;
+  nonArpeggiated: boolean;
+}
+
+function resolveXmlArpeggios(chords: XmlChordAttack[], expandSparseMarks: boolean) {
+  const rolls = new Map<string, NoteEvent[]>();
+  for (const { notes, nonArpeggiated } of chords) {
+    const marked = notes.filter(({ note }) => note.arpeggio);
+    if (!marked.length) continue;
+    const number = marked[0].note.arpeggioNumber;
+    const sameRoll = marked.every(({ note }) => (note.arpeggioNumber ?? 1) === (number ?? 1));
+    // OMR may put the sign on just one note of a <chord/> chain. Parallel
+    // voices are independent unless they carry a matching mark themselves.
+    const members = expandSparseMarks && !nonArpeggiated && sameRoll ? notes : marked;
+    for (const { note, duration } of members) {
+      if (!note.arpeggio) {
+        note.arpeggio = true;
+        if (number !== undefined) note.arpeggioNumber = number;
+      }
+      note.arpeggioAttackDuration = note.sourceTuplet ? note.duration : Math.min(note.duration, duration);
+      const key = `${note.start}:${note.arpeggioNumber ?? 1}`;
+      const roll = rolls.get(key);
+      if (roll) roll.push(note);
+      else rolls.set(key, [note]);
+    }
+  }
+  for (const roll of rolls.values()) {
+    const direction = roll.find((note) => note.arpeggioDirection)?.arpeggioDirection;
+    if (direction) for (const note of roll) note.arpeggioDirection = direction;
+  }
+}
 
 function keyFromFifths(fifths: number, minor: boolean): string {
   return Object.keys(FIFTHS).find((key) => FIFTHS[key] === fifths && key.endsWith('m') === minor) ?? 'C';
@@ -1366,6 +2093,32 @@ function xmlChord(node: XmlNode, start: number, divisions: number): ChordEvent |
   return { start: onset, duration: 4, symbol, pitches: parseChord(symbol)?.pitches ?? pitches };
 }
 
+// Conventional engraving abbreviations for instrument words a score prints.
+const PART_WORD_ABBREVIATIONS: Record<string, string> = {
+  flute: 'Fl.', piccolo: 'Picc.', oboe: 'Ob.', clarinet: 'Cl.', bassoon: 'Bsn.',
+  saxophone: 'Sax.', sax: 'Sax.', trumpet: 'Tpt.', trombone: 'Tbn.', horn: 'Hn.', tuba: 'Tba.',
+  violin: 'Vln.', viola: 'Vla.', cello: 'Vc.', violoncello: 'Vc.', contrabass: 'Cb.',
+  piano: 'Pno.', keyboard: 'Kbd.', organ: 'Org.', synthesizer: 'Synth.', synth: 'Synth.',
+  guitar: 'Gtr.', bass: 'Bass', electric: 'E.', acoustic: 'Ac.', drums: 'Dr.', drum: 'Dr.',
+  percussion: 'Perc.', voice: 'Vo.', vocal: 'Vo.', vocals: 'Vo.', soprano: 'S.', alto: 'A.',
+  tenor: 'T.', baritone: 'Bar.', strings: 'Str.', harp: 'Hp.',
+};
+
+/** A printed short name: "Crystal Synthesizer 1" -> "Cr. Synth. 1", "Flute" -> "Fl.". */
+export function abbreviatePartName(name: string): string {
+  const trimmed = name.normalize('NFKC').trim();
+  if (!trimmed) return '';
+  const words = trimmed.split(/\s+/);
+  const numbered = words.length > 1 && /^\d+$/.test(words[words.length - 1]) ? words.pop()! : '';
+  const head = words.map(word => {
+    const known = PART_WORD_ABBREVIATIONS[word.toLowerCase().replace(/[^a-z]/g, '')];
+    if (known) return known;
+    // Unknown words keep enough letters to stay recognisable.
+    return word.length <= 4 ? word : `${word.slice(0, 2)}.`;
+  }).join(' ');
+  return (numbered ? `${head} ${numbered}` : head).slice(0, 20);
+}
+
 export function fromMusicXml(xml: string): ScoreProject {
   if (xml.length > 20_000_000) throw new Error('MusicXML 文件超过 20 MB 的安全上限。');
   if (/<!ENTITY/i.test(xml)) throw new Error('不接受含自定义 XML 实体的文件。');
@@ -1393,6 +2146,14 @@ export function fromMusicXml(xml: string): ScoreProject {
     ),
   );
   const partDefinitions = allNamed(kids(named(children, 'part-list')), 'score-part');
+  const instrumentById = new Map(partDefinitions.flatMap(definition =>
+    allNamed(kids(definition), 'midi-instrument').map(instrument => [attrs(instrument)['@_id'], instrument] as const),
+  ));
+  const software = allNamed(kids(named(kids(named(children, 'identification')), 'encoding')), 'software').map(textOf);
+  const audiveris = software.some(name => /Audiveris/i.test(name));
+  // Coro exports the exact marked subset, including measured rolls sharing a
+  // chord with ordinary attacks. External producers may write one sparse sign.
+  const expandSparseArpeggios = !software.some(name => name.trim() === 'Coro');
   const warnings = new Set<string>();
   let tempoFound = false;
   let meterFound = false;
@@ -1405,12 +2166,20 @@ export function fromMusicXml(xml: string): ScoreProject {
     const originalId = attrs(partNode)['@_id'];
     const definition = partDefinitions.find((item) => attrs(item)['@_id'] === originalId);
     const midiInstrument = named(kids(definition), 'midi-instrument');
-    const channel = childNumber(midiInstrument, 'midi-channel', partIndex + 1);
-    const percussion = channel === 10 || Boolean(named(kids(midiInstrument), 'midi-unpitched'));
+    const channel = childNumber(midiInstrument, 'midi-channel', 0);
+    const kit = allNamed(kids(definition), 'midi-instrument').some(item => named(kids(item), 'midi-unpitched'));
+    // Audiveris also numbers pitched staves sequentially through channel 10.
+    const pitchedStaffOnDrumChannel = audiveris && channel === 10 && !kit &&
+      allNamed(kids(partNode), 'measure').some(measure =>
+        allNamed(kids(measure), 'note').some(note => named(kids(note), 'pitch')));
+    const percussion = kit || (channel === 10 && !pitchedStaffOnDrumChannel);
     const part: ScorePart = {
       id: newId('part'),
       name: childText(definition, 'part-name') || `声部 ${partIndex + 1}`,
-      shortName: childText(definition, 'part-abbreviation') || `P${partIndex + 1}`,
+      // homr writes no abbreviation, and "P1" in a printed score tells a
+      // singer nothing. Derive one from the printed instrument name instead.
+      shortName: childText(definition, 'part-abbreviation') ||
+        abbreviatePartName(childText(definition, 'part-name') || '') || `P${partIndex + 1}`,
       instrument:
         childText(named(kids(definition), 'score-instrument'), 'instrument-name') || 'acoustic_grand_piano',
       role: percussion ? 'percussion' : 'instrument',
@@ -1429,7 +2198,15 @@ export function fromMusicXml(xml: string): ScoreProject {
     let transpose = 0;
     const pendingDynamics = new Map<string, NoteEvent['dynamic']>();
     const openTies = new Map<string, NoteEvent>();
-    for (const measure of allNamed(kids(partNode), 'measure')) {
+    const explicitTies = new Set<string>();
+    const slurEndpoints = new Map<string, Array<{ note: NoteEvent; type: string }>>();
+    const openPedals = new Map<string, number>();
+    const pendingGraces = new Map<string,PendingGrace>();
+    const graceLane = (staff:string,voice:string) => `${staff}\0${voice}`;
+    const orphanGrace = () => warnings.add('有倚音缺少同声部、同拍位的落音，未接到别的音或声部。');
+    const partMeasures=allNamed(kids(partNode),'measure');
+    let fragmentTail=false;
+    for (const [measureIndex,measure] of partMeasures.entries()) {
       // Printed line / page starts of the source (first part only; all parts share them).
       if (partIndex === 0 && measureStart > EPSILON) {
         const print = named(kids(measure), 'print');
@@ -1440,12 +2217,17 @@ export function fromMusicXml(xml: string): ScoreProject {
       let cursor = 0;
       let previousOnset = 0;
       let extent = 0;
+      const hasTuplets = allNamed(kids(measure), 'note').some(note =>
+        allNamed(kids(note), 'notations').some(notations => named(kids(notations), 'tuplet')));
+      const tupletVoices = new Map<string, XmlTupletAttack[]>();
+      const chordAttacks: XmlChordAttack[] = [];
+      let chordAttack: XmlChordAttack | undefined;
       for (const node of kids(measure)) {
         const tag = nodeTag(node);
         if (tag === 'attributes') {
           divisions = childNumber(node, 'divisions', divisions);
           if (divisions <= 0 || divisions > 10_000_000) throw new Error('MusicXML divisions 无效。');
-          const time = named(kids(node), 'time');
+          const time = allNamed(kids(node), 'time').find(mark => !attrs(mark)['@_id']?.startsWith(NATIVE_SYMBOL_ID));
           if (time) {
             const beatsText = childText(time, 'beats');
             const beats = beatsText.split('+').reduce((sum, item) => sum + Number(item), 0);
@@ -1455,6 +2237,9 @@ export function fromMusicXml(xml: string): ScoreProject {
             localMeter = [beats, unit];
             if (!meterFound) {
               project.timeSignature = localMeter;
+              const display = attrs(time)['@_symbol'];
+              project.meterDisplay = attrs(time)['@_print-object'] === 'no' ? 'hidden'
+                : display === 'common' ? 'common' : display === 'cut' ? 'cut' : undefined;
               meterFound = true;
             } else if (project.timeSignature.join('/') !== localMeter.join('/'))
               warnings.add('乐谱包含变拍号；音符绝对拍点已保留，工作台按第一个拍号重新分小节。');
@@ -1466,7 +2251,7 @@ export function fromMusicXml(xml: string): ScoreProject {
               12 * childNumber(transposition, 'octave-change', 0);
             if (transpose) warnings.add('移调乐器已转换为实音；导出也使用实音总谱。');
           }
-          const key = named(kids(node), 'key');
+          const key = allNamed(kids(node), 'key').find(mark => !attrs(mark)['@_id']?.startsWith(NATIVE_SYMBOL_ID));
           if (
             key &&
             part.role !== 'percussion' &&
@@ -1482,7 +2267,7 @@ export function fromMusicXml(xml: string): ScoreProject {
             } else if (keyName !== project.key)
               warnings.add('乐谱包含调号变化；音高保留，谱面统一使用第一个调号。');
           }
-          const clefs = allNamed(kids(node), 'clef');
+          const clefs = allNamed(kids(node), 'clef').filter(mark => !attrs(mark)['@_id']?.startsWith(NATIVE_SYMBOL_ID));
           const count = Math.max(
             childNumber(node, 'staves', part.staves?.length ?? 1),
             ...clefs.map((clef) => Number(attrs(clef)['@_number']) || 1),
@@ -1523,6 +2308,14 @@ export function fromMusicXml(xml: string): ScoreProject {
           }
           if (part.clef === 'percussion') part.role = 'percussion';
         } else if (tag === 'direction' || tag === 'sound') {
+          const directionTypes = allNamed(kids(node), 'direction-type').flatMap(kids);
+          const nativeData = allNamed(directionTypes, 'other-direction').map(textOf)
+            .find(text => text.startsWith(NATIVE_SYMBOL_DATA));
+          if (nativeData || attrs(node)['@_id']?.startsWith(NATIVE_SYMBOL_ID)) {
+            const mark = nativeData && readNativeStaffSymbol(nativeData);
+            if (mark) (part.symbols ??= []).push(mark);
+            continue;
+          }
           const sound = tag === 'sound' ? node : named(kids(node), 'sound');
           const metronome = named(kids(named(kids(node), 'direction-type')), 'metronome');
           const beatUnit = childText(metronome, 'beat-unit');
@@ -1550,6 +2343,18 @@ export function fromMusicXml(xml: string): ScoreProject {
             );
           if (named(kids(named(kids(node), 'direction-type')), 'wedge'))
             warnings.add('渐强/渐弱线暂未导入，音符力度保留。');
+          const pedal = named(directionTypes, 'pedal');
+          if (pedal) {
+            const at = roundBeat(measureStart + cursor + childNumber(node, 'offset', 0) / divisions);
+            const key = `${childText(node, 'staff') || '1'}:${attrs(pedal)['@_number'] || '1'}`;
+            const action = attrs(pedal)['@_type'];
+            const opened = openPedals.get(key);
+            if (['stop', 'change', 'discontinue'].includes(action) && opened !== undefined) {
+              if (at > opened + EPSILON) (part.pedals ??= []).push({ start: opened, end: at });
+              openPedals.delete(key);
+            }
+            if (action === 'start' || action === 'change' || action === 'resume') openPedals.set(key, at);
+          }
         } else if (tag === 'backup') cursor -= childNumber(node, 'duration', 0) / divisions;
         else if (tag === 'forward') {
           cursor += childNumber(node, 'duration', 0) / divisions;
@@ -1564,35 +2369,68 @@ export function fromMusicXml(xml: string): ScoreProject {
             project.chords.push(chord);
           }
         } else if (tag === 'note') {
-          if (named(kids(node), 'grace')) {
-            warnings.add('装饰性倚音暂未导入；请在原始乐谱中核对。');
+          const graceMark=named(kids(node),'grace');
+          if (graceMark) {
+            const lane=graceLane(childText(node,'staff')||'1',childText(node,'voice')||'1');
+            const item=part.role==='percussion'?undefined:readXmlGrace(node,graceMark,transpose,divisions,warnings);
+            const beat=roundWrittenBeat(measureStart+cursor);
+            if (!item || beat<0) {warnings.add('不支持此倚音的音高、时值属性或打击乐/和弦形式；请核对原谱。');continue;}
+            const prev=pendingGraces.get(lane);
+            if (prev && Math.abs(prev.beat-beat)>EPSILON) {orphanGrace();pendingGraces.delete(lane);}
+            const group=pendingGraces.get(lane)??{beat,notes:[]};
+            if (group.notes.length>=MAX_GRACES) throw Error('同一组倚音不能超过 32 个。');
+            group.notes.push(item);pendingGraces.set(lane,group);
             continue;
           }
-          const duration = childNumber(node, 'duration', 0) / divisions;
-          if (duration <= 0) continue;
+          const xmlDuration = childNumber(node, 'duration', 0) / divisions;
+          if (xmlDuration <= 0) continue;
           const chord = Boolean(named(kids(node), 'chord'));
           const onset = chord ? previousOnset : cursor;
+          if (!chord || !chordAttack) {
+            chordAttack = { notes: [], nonArpeggiated: false };
+            chordAttacks.push(chordAttack);
+          }
+          const notations = allNamed(kids(node), 'notations').flatMap(kids);
+          if (named(notations, 'non-arpeggiate')) chordAttack.nonArpeggiated = true;
           if (onset < -EPSILON) throw new Error('MusicXML 声部回退超出小节起点。');
+          // OMR can copy an overfull staff's length into a silent staff's measure rest.
+          // Keep the raw cursor for MusicXML backups, but end that rest at its own barline.
+          const fullBarRest = attrs(named(kids(node), 'rest'))['@_measure'] === 'yes'
+            && attrs(measure)['@_implicit'] !== 'yes' && Math.abs(onset) < EPSILON;
+          const duration = fullBarRest ? Math.min(xmlDuration, localMeter[0] * 4 / localMeter[1]) : xmlDuration;
           let midi: number | null = null;
+          let writtenPitch: WrittenPitch | undefined;
           const pitch = named(kids(node), 'pitch');
           const unpitched = named(kids(node), 'unpitched');
           if (pitch) {
-            const step = childText(pitch, 'step');
+            const step = childText(pitch, 'step') as WrittenPitch['step'];
             const alter = childNumber(pitch, 'alter', 0);
             if (!Number.isInteger(alter)) warnings.add('微分音已四舍五入为十二平均律音高。');
+            const octave = childNumber(pitch, 'octave', 4);
             midi =
-              (childNumber(pitch, 'octave', 4) + 1) * 12 +
+              (octave + 1) * 12 +
               SHARP_NAMES.indexOf(step) +
               Math.round(alter) +
               transpose;
+            if (!transpose && Number.isInteger(alter) && Math.abs(alter) <= 2) {
+              const writtenAlter = alter as WrittenPitch['alter'];
+              const mark = childText(node, 'accidental');
+              const explicit = mark === XML_ACCIDENTALS[writtenAlter] ||
+                (writtenAlter === 2 && mark === 'sharp-sharp') || (writtenAlter === -2 && mark === 'double-flat');
+              writtenPitch = { step, octave, alter: writtenAlter, ...(explicit ? { explicit } : {}) };
+            }
           } else if (unpitched) {
             const instrumentId = attrs(named(kids(node), 'instrument'))['@_id'];
-            const drumDefinition =
-              allNamed(kids(definition), 'midi-instrument').find(
-                (item) => attrs(item)['@_id'] === instrumentId,
-              ) ?? midiInstrument;
+            const drumDefinition = instrumentById.get(instrumentId) ?? midiInstrument;
             midi = childNumber(drumDefinition, 'midi-unpitched', 39) - 1;
           }
+          const writtenOctaveMidi = String(attrs(node)['@_id'] ?? '').match(/^coro-octave-.+-m(\d+)$/);
+          if (pitch && writtenOctaveMidi && Number(writtenOctaveMidi[1]) <= 127) {
+            midi = Number(writtenOctaveMidi[1]);
+            if (writtenPitch) writtenPitch.octave += (midi - writtenPitchMidi(writtenPitch)) / 12;
+          }
+          if (writtenPitch && (!validWrittenPitch(writtenPitch) || writtenPitchMidi(writtenPitch) !== midi))
+            writtenPitch = undefined;
           const voice = childText(node, 'voice') || '1';
           const staff = childText(node, 'staff') || '1';
           const staffNumber = Number(staff);
@@ -1607,25 +2445,62 @@ export function fromMusicXml(xml: string): ScoreProject {
             part.staves.push({ number: staffNumber, clef: staffNumber === 1 ? part.clef : 'bass' });
           const tieTypes = [
             ...allNamed(kids(node), 'tie'),
-            ...allNamed(kids(named(kids(node), 'notations')), 'tied'),
+            ...allNamed(notations, 'tied'),
           ].map((tie) => attrs(tie)['@_type']);
           const tiedFrom = tieTypes.includes('stop');
           const tiedTo = tieTypes.includes('start');
-          const tieKey = `${voice}:${staff}:${midi}`;
+          // Only a geometrically paired printed tie can bridge a voice number
+          // change. Unrelated same-pitch notes on this staff keep their lanes.
+          const opticalTie = allNamed(notations, 'tied').map(mark => {
+            const m = /^coro-optical-(omr-\d+-\d+)-(start|stop)$/.exec(String(attrs(mark)['@_id'] ?? ''));
+            return m && m[2] === attrs(mark)['@_type'] ? m[1] : undefined;
+          }).find(Boolean);
+          const tieKey = opticalTie ? `optical:${opticalTie}:${staff}:${midi}` : `${voice}:${staff}:${midi}`;
           const existing = openTies.get(tieKey);
-          const absoluteStart = roundBeat(measureStart + onset);
+          const explicitStop = allNamed(notations, 'tied').some(mark => attrs(mark)['@_type'] === 'stop'
+            && String(attrs(mark)['@_id'] ?? '').startsWith('coro-explicit-tie-'));
+          const explicitStart = allNamed(notations, 'tied').some(mark => attrs(mark)['@_type'] === 'start'
+            && String(attrs(mark)['@_id'] ?? '').startsWith('coro-explicit-tie-'));
+          const absoluteStart = roundWrittenBeat(measureStart + onset);
+          const pendingKey=graceLane(staff,voice), pending=pendingGraces.get(pendingKey);
+          const graceStops=new Set<string>();
+          let graceBefore: GraceNote[] | undefined;
+          if (pending) {
+            pendingGraces.delete(pendingKey);
+            if (chord || Math.abs(pending.beat-absoluteStart)>EPSILON) orphanGrace();
+            else {
+              const stops=new Set(allNamed(notations,'slur').filter(s=>attrs(s)['@_type']==='stop').map(s=>String(attrs(s)['@_number']??'1')));
+              graceBefore=pending.notes.map(({grace,slurs})=>{
+                const paired=slurs.filter(n=>stops.has(n));paired.forEach(n=>graceStops.add(n));
+                return {...grace,...(midi!==null?{hostMidi:midi}:{}),...(paired.length?{slurToHost:true}:{})};
+              });
+              if (graceBefore.reduce((sum,g)=>sum+(g.stealFollowing??0),0)>=100)
+                warnings.add('倚音借用的时值没有给主音留下空间；已保留 MusicXML，本机不擅改主音的演唱时值。');
+            }
+          }
+          const ornaments = allNamed(notations, 'ornaments').flatMap(kids).map(nodeTag);
+          const ornament = !pitch || part.role === 'percussion' ? undefined : (Object.keys(NOTE_ORNAMENTS) as NoteOrnament[])
+            .find(mark => ornaments.includes(NOTE_ORNAMENTS[mark].xml));
+          // A turn or grace on the continuation belongs at that beat, not at the beginning of the sustain.
+          const boundary = tiedFrom && (explicitStop || explicitTies.has(tieKey) || !!graceBefore || !!ornament);
+          let importedNote: NoteEvent | undefined;
           if (
             midi !== null &&
             tiedFrom &&
+            !boundary &&
             existing &&
             Math.abs(existing.start + existing.duration - absoluteStart) < 0.01
           ) {
-            existing.duration = roundBeat(existing.duration + duration);
+            existing.duration = roundWrittenBeat(existing.duration + duration);
+            delete existing.sourceTuplet;
             if (!tiedTo) openTies.delete(tieKey);
           } else {
-            const articulations = kids(named(kids(named(kids(node), 'notations')), 'articulations')).map(
-              nodeTag,
-            );
+            const articulations = allNamed(notations, 'articulations').flatMap(kids).map(nodeTag);
+            const articulation = midi === null ? undefined : (Object.keys(NOTE_ARTICULATIONS) as NoteArticulation[])
+              .find(mark => articulations.includes(NOTE_ARTICULATIONS[mark].xml));
+            const roll = midi === null ? undefined : named(notations, 'arpeggiate');
+            const direction = attrs(roll)['@_direction'];
+            const number = Number(attrs(roll)['@_number']);
             const lyricNodes = allNamed(kids(node), 'lyric');
             if (lyricNodes.length > 1) warnings.add('多段歌词仅保留第一段。');
             const lyric = allNamed(kids(lyricNodes[0]), 'text').map(textOf).join('');
@@ -1638,8 +2513,10 @@ export function fromMusicXml(xml: string): ScoreProject {
             const note: NoteEvent = {
               id: newId('note'),
               midi,
+              ...(writtenPitch ? { writtenPitch } : {}),
+              ...(graceBefore ? { graceBefore } : {}),
               start: absoluteStart,
-              duration: roundBeat(duration),
+              duration: roundWrittenBeat(duration),
               velocity: Math.min(
                 1,
                 Math.max(
@@ -1655,32 +2532,86 @@ export function fromMusicXml(xml: string): ScoreProject {
               ...(sourceRef ? { sourceRef } : {}),
               ...(lyric ? { lyric } : {}),
               ...(pendingDynamic ? { dynamic: pendingDynamic, dynamicScope: dynamicKey.endsWith(':*') ? 'staff' as const : 'voice' as const } : {}),
-              ...(named(kids(named(kids(node), 'notations')), 'arpeggiate') ? { arpeggio: true } : {}),
-              ...(articulations.includes('staccato')
-                ? { articulation: 'staccato' as const }
-                : articulations.includes('accent')
-                  ? { articulation: 'accent' as const }
-                  : articulations.includes('tenuto')
-                    ? { articulation: 'tenuto' as const }
-                    : {}),
+              ...(named(notations, 'fermata') ? { fermata: true } : {}),
+              ...(roll ? { arpeggio: true } : {}),
+              ...(direction === 'up' || direction === 'down' ? { arpeggioDirection: direction } : {}),
+              ...(validArpeggioNumber(number) ? { arpeggioNumber: number } : {}),
+              ...(articulation ? { articulation } : {}),
+              ...(ornament ? { ornament } : {}),
             };
             part.notes.push(note);
+            if (boundary && existing && midi !== null && existing.midi === midi
+              && Math.abs(existing.start + existing.duration - absoluteStart) < 0.01) existing.tieTo = note.id;
+            importedNote = note;
+            if (midi !== null) chordAttack.notes.push({ note, duration });
             pendingDynamics.delete(dynamicKey);
             if (midi !== null && tiedTo) openTies.set(tieKey, note);
-            else if (tiedFrom) warnings.add('发现缺少起音的延音线；已按独立音符导入。');
+            else if (tiedFrom && (!boundary || !existing || Math.abs(existing.start + existing.duration - absoluteStart) >= 0.01))
+              warnings.add('发现缺少起音的延音线；已按独立音符导入。');
+          }
+          if (tiedTo && explicitStart) explicitTies.add(tieKey);
+          else explicitTies.delete(tieKey);
+          const slurNote = importedNote ?? (tiedFrom && !boundary ? existing : undefined);
+          if (slurNote) {
+            for (const mark of allNamed(notations, 'slur')) {
+              const type = attrs(mark)['@_type'];
+              if (type !== 'start' && type !== 'stop') continue;
+              const number = String(attrs(mark)['@_number'] ?? '1');
+              if (type==='stop' && graceStops.has(number)) continue;
+              const endpoints = slurEndpoints.get(number) ?? [];
+              endpoints.push({ note: slurNote, type });
+              slurEndpoints.set(number, endpoints);
+            }
+          }
+          if (hasTuplets) {
+            const key = `${staff}:${voice}`;
+            const attacks = tupletVoices.get(key) ?? [];
+            const marks = allNamed(notations, 'tuplet');
+            if (!chord) {
+              const modification = named(kids(node), 'time-modification');
+              attacks.push({
+                notes: importedNote ? [importedNote] : [],
+                onset, duration, divisions, marks,
+                rhythm: {
+                  actual: childNumber(modification, 'actual-notes', 0),
+                  normal: childNumber(modification, 'normal-notes', 0),
+                  type: childText(node, 'type'),
+                  dots: allNamed(kids(node), 'dot').length,
+                },
+              });
+              tupletVoices.set(key, attacks);
+            } else {
+              const attack = attacks.at(-1);
+              if (attack && Math.abs(attack.onset - onset) < EPSILON) {
+                if (importedNote && Math.abs(attack.duration - duration) < EPSILON) attack.notes.push(importedNote);
+                for (const mark of marks) {
+                  const { '@_type': kind, '@_number': number = '1' } = attrs(mark);
+                  if (!attack.marks.some(other =>
+                    attrs(other)['@_type'] === kind && (attrs(other)['@_number'] ?? '1') === number))
+                    attack.marks.push(mark);
+                }
+              }
+            }
           }
           if (!chord) {
             previousOnset = cursor;
-            cursor += duration;
+            cursor += xmlDuration;
           }
-          extent = Math.max(extent, onset + duration, cursor);
+          extent = Math.max(extent, onset + duration);
         } else if (tag === 'barline' && named(kids(node), 'repeat'))
           warnings.add('反复记号不展开；当前按谱面顺序播放一次。');
       }
       const localBarLength = (localMeter[0] * 4) / localMeter[1];
+      importXmlTuplets(tupletVoices, measureStart, localBarLength);
+      resolveXmlArpeggios(chordAttacks, expandSparseArpeggios);
       const implicit = attrs(measure)['@_implicit'] === 'yes';
       const pickup = implicit && extent > EPSILON && extent < localBarLength - EPSILON;
-      if (pickup) warnings.add('弱起小节按绝对拍点导入，工作台从第一个音符开始等长分小节。');
+      const nextExtent=!implicit && extent>EPSILON && extent<localBarLength-EPSILON
+        ? implicitFragmentLength(partMeasures[measureIndex+1],divisions) : undefined;
+      const split = nextExtent!==undefined && nextExtent>EPSILON && Math.abs(extent+nextExtent-localBarLength)<EPSILON;
+      if (pickup && !fragmentTail) warnings.add('弱起小节按绝对拍点导入，工作台从第一个音符开始等长分小节。');
+      if (split) warnings.add('互补的半小节按原谱实长衔接，未在中间插入休止。');
+      fragmentTail=split;
       if (extent > localBarLength + EPSILON)
         warnings.add(
           `${part.name} 第 ${attrs(measure)['@_number'] || '?'} 小节记有 ${roundBeat(extent)} 拍，超过拍号规定的 ${localBarLength} 拍；保留全部音符及原时值，超长音符允许跨入下一小节，后续小节仍按拍号对齐。请对照原谱校正。`,
@@ -1688,8 +2619,23 @@ export function fromMusicXml(xml: string): ScoreProject {
       // A malformed OMR measure must not shift every later event in this part.
       // Its overhang remains audible, including beyond the last nominal bar.
       maxEnd = Math.max(maxEnd, measureStart + extent);
-      measureStart += pickup ? extent : localBarLength;
+      measureStart += pickup || split ? extent : localBarLength;
       maxEnd = Math.max(maxEnd, measureStart);
+    }
+    if (pendingGraces.size) orphanGrace();
+    for (const opened of openPedals.values())
+      if (measureStart > opened + EPSILON) (part.pedals ??= []).push({ start: opened, end: roundBeat(measureStart) });
+    part.symbols?.sort((a, b) => a.beat - b.beat);
+    for (const endpoints of slurEndpoints.values()) {
+      endpoints.sort((a, b) => a.note.start - b.note.start || (a.type === 'stop' ? -1 : 1));
+      let start: NoteEvent | undefined;
+      for (const endpoint of endpoints) {
+        if (endpoint.type === 'start') start = endpoint.note;
+        else if (start && endpoint.note.start > start.start + EPSILON) {
+          start.slurTo = endpoint.note.id;
+          start = undefined;
+        }
+      }
     }
     part.notes.sort((a, b) => a.start - b.start || (b.midi ?? -1) - (a.midi ?? -1));
     if (part.role !== 'percussion' && part.clef === 'bass') part.role = 'bass';
@@ -1722,10 +2668,16 @@ export function fromMusicXml(xml: string): ScoreProject {
 }
 
 export function transposeChordSymbol(symbol: string, semitones: number): string {
+  if (semitones % 12 === 0) return symbol;
+  // A chord root need not be a supported major key. G# and B# are legal roots.
   return symbol.replace(
-    /(^|\/)([A-G])([#b]?)/g,
-    (_match, prefix: string, step: string, accidental: string) =>
-      `${prefix}${transposeKey(step + accidental, semitones)}`,
+    /(^|\/)([A-G])([#b♯♭]{0,2})/g,
+    (_match, prefix: string, step: string, accidental: string) => {
+      const alter = [...accidental].reduce((n, sign) => n + ('#♯'.includes(sign) ? 1 : -1), 0);
+      const pitch = SHARP_NAMES.indexOf(step) + alter + semitones;
+      const names = semitones < 0 || alter < 0 || (!alter && step === 'F') ? FLAT_NAMES : SHARP_NAMES;
+      return prefix + names[((pitch % 12) + 12) % 12];
+    },
   );
 }
 
@@ -1775,14 +2727,14 @@ export function toMidi(project: ScoreProject, partIds?: string[]): Uint8Array {
     track.addCC({ number: 7, ticks: 0, value: part.volume });
     track.addCC({ number: 10, ticks: 0, value: ((part.pan ?? 0) + 1) / 2 });
     track.endOfTrackTicks = Math.round(project.measures * beatsPerBar(project) * midi.header.ppq);
-    performanceNotes(part, project.tempo)
+    midiPerformanceNotes(part, project.tempo, project.measures * beatsPerBar(project), project.key)
       .filter((note) => note.midi !== null && note.velocity > 0)
       .forEach((note) =>
         track.addNote({
           midi: note.midi!,
           ticks: Math.round(note.start * midi.header.ppq),
           durationTicks: Math.max(1, Math.round(note.duration * noteGateRatio(note) * midi.header.ppq)),
-          velocity: note.dynamic ? notePlaybackLevel(note) : note.velocity,
+          velocity: Math.min(1, (note.dynamic ? notePlaybackLevel(note) : note.velocity) * noteAttackAccent(note)),
         }),
       );
   });

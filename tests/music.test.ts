@@ -11,6 +11,7 @@ import {
   toAbc,
   toMidi,
   toMusicXml,
+  transposeChordSymbol,
   transposeKey,
   validateProject,
 } from '../src/lib/music';
@@ -72,6 +73,14 @@ describe('symbolic score contract', () => {
     expect(pitchName(69)).toBe('A4');
     expect(transposeKey('F', -2)).toBe('Eb');
     expect(transposeKey('Am', 2)).toBe('Bm');
+  });
+
+  it('preserves written chord spelling at concert pitch and transposes roots independently of allowed key signatures', () => {
+    for (const chord of ['G#m', 'G#/B#', 'D#7/A#', 'G♯/B♯', 'C6/9', 'N.C.'])
+      expect(transposeChordSymbol(chord, 0)).toBe(chord);
+    expect(transposeChordSymbol('G#m/B', 2)).toBe('A#m/C#');
+    expect(transposeChordSymbol('G#/B#', -1)).toBe('G/B');
+    expect(transposeChordSymbol('D♭maj7/A♭', 2)).toBe('Ebmaj7/Bb');
   });
 
   it('rejects invalid optional and metadata fields without crashing the validator', () => {

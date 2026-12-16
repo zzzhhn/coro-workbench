@@ -1,3 +1,4 @@
+import { FieldSelect } from './rehearsal/GlideSelect';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, Pause, Play, Scissors, WarningCircle } from '@phosphor-icons/react';
 import Modal from './Modal';
@@ -520,7 +521,7 @@ export default function PitchReviewDialog({
                   >
                     <ArrowLeft size={16} />
                   </button>
-                  <select
+                  <FieldSelect
                     aria-label="待听检查点"
                     value={coverageIndex}
                     onChange={(event) => visitCoverage(Number(event.target.value))}
@@ -532,7 +533,7 @@ export default function PitchReviewDialog({
                         {pitchCoverageLabels[item.kind]}
                       </option>
                     ))}
-                  </select>
+                  </FieldSelect>
                   <button
                     className="secondary-button"
                     aria-label="下一个待听检查点"
@@ -555,7 +556,7 @@ export default function PitchReviewDialog({
                     }{' '}
                     / {coverage.intervals.length} 处已处理
                   </span>
-                  <select
+                  <FieldSelect
                     aria-label="检查点状态"
                     value={
                       coverageIndex >= 0
@@ -584,7 +585,7 @@ export default function PitchReviewDialog({
                         {label}
                       </option>
                     ))}
-                  </select>
+                  </FieldSelect>
                 </div>
               )}
               <p className="subtle-note">
@@ -632,7 +633,7 @@ export default function PitchReviewDialog({
               </button>
               <label>
                 显示范围
-                <select
+                <FieldSelect
                   aria-label="音高片段时长"
                   value={length}
                   onChange={(event) => {
@@ -643,7 +644,7 @@ export default function PitchReviewDialog({
                   <option value="4">4 秒</option>
                   <option value="8">8 秒</option>
                   <option value="16">16 秒</option>
-                </select>
+                </FieldSelect>
               </label>
               <button
                 className="secondary-button"
@@ -773,7 +774,7 @@ export default function PitchReviewDialog({
             <div className="pitch-audition">
               <label>
                 试听对象
-                <select
+                <FieldSelect
                   aria-label="音高校对试听对象"
                   value={mode}
                   onChange={(event) => {
@@ -789,7 +790,7 @@ export default function PitchReviewDialog({
                   </option>
                   <option value="original">原录音</option>
                   <option value="notes">当前主唱谱音</option>
-                </select>
+                </FieldSelect>
               </label>
               <button className="secondary-button" disabled={audioBusy} onClick={() => void listen()}>
                 {playback.playing ? <Pause size={17} /> : <Play size={17} />}
@@ -817,7 +818,7 @@ export default function PitchReviewDialog({
             <div className="pitch-note-editor">
               <label className="field-label">
                 校对音符
-                <select
+                <FieldSelect
                   aria-label="校对音符"
                   value={selected}
                   onChange={(event) => {
@@ -831,7 +832,7 @@ export default function PitchReviewDialog({
                       {pitchName(note.midi!)} · {startSeconds.toFixed(2)}–{endSeconds.toFixed(2)} 秒
                     </option>
                   ))}
-                </select>
+                </FieldSelect>
               </label>
               <div className="note-actions">
                 <button

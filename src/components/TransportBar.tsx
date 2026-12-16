@@ -1,9 +1,9 @@
-import { memo, useCallback, useEffect, useId, useRef, useState } from 'react';
+import { SettingSwitch } from './rehearsal/SquishSwitch';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   CircleNotch,
   Headphones,
   Metronome,
-  MusicNotes,
   Pause,
   Play,
   Repeat,
@@ -15,12 +15,14 @@ import {
 } from '@phosphor-icons/react';
 import type { PlaybackMode, PlaybackState } from '../lib/audio';
 import { metronomeGrid } from '../lib/audio';
+import { scoreClock } from '../lib/scoreClock';
 import type { ScoreProject } from '../lib/types';
 import { beatsPerBar } from '../lib/music';
 import ScoreNavigator from './ScoreNavigator';
 import { timeLabel } from './Waveform';
 import BackgroundTimbreSelect from './BackgroundTimbreSelect';
 import type { BackgroundTimbre } from '../lib/auditionTimbre';
+import ScrubField from './rehearsal/ScrubField';
 
 function NumberSetting({
   value,
@@ -86,8 +88,8 @@ const PositionDisplay = memo(function PositionDisplay({
   return (
     <div className="position-display">
       <strong>
-        <b className="position-digit" key={bar}>{String(bar).padStart(2, '0')}</b>
-        <span>:<b className="position-digit" key={beat}>{String(beat).padStart(2, '0')}</b></span>
+        <b className="position-digit">{String(bar).padStart(2, '0')}</b>
+        <span>:<b className="position-digit">{String(beat).padStart(2, '0')}</b></span>
       </strong>
       <small>{elapsed} / {duration}</small>
     </div>
@@ -101,19 +103,18 @@ interface Props {
   state: PlaybackState;
   mode: PlaybackMode;
   busy: boolean;
-  audioReady: boolean;
+  onCompare?: () => void;
   stemName?: string;
   loop: boolean;
   loopStart: number;
   loopEnd: number;
   metronome: boolean;
   countIn: boolean;
-  onMode: (mode: PlaybackMode) => void;
   onPlay: (shouldPlay: boolean) => void;
   onStop: () => void;
   onPrevious: () => void;
   onSeekBar: (bar: number) => void;
-  onTempo: (tempo: number) => void;
+  onTempo: (tempo: number) => void | boolean;
   onMetronome: () => void;
   onCountIn: (enabled: boolean) => void;
   onLoop: () => void;
@@ -127,14 +128,13 @@ export default function TransportBar({
   state,
   mode,
   busy,
-  audioReady,
+  onCompare,
   stemName,
   loop,
   loopStart,
   loopEnd,
   metronome,
   countIn,
-  onMode,
   onPlay,
   onStop,
   onPrevious,
@@ -175,11 +175,12 @@ export default function TransportBar({
   const barLength = beatsPerBar(project);
   const currentBar = Math.min(project.measures, Math.floor(state.beat / barLength) + 1);
   const sourceTempo = project.originalAudio?.tempo ?? project.tempo;
-  const scoreSeconds = (project.measures * barLength * 60) / project.tempo;
+  const clock = useMemo(() => scoreClock(project), [project]);
+  const scoreSeconds = clock.seconds(project.measures * barLength);
   const currentSeconds =
     mode === 'source'
       ? (state.beat * 60) / sourceTempo + (project.originalAudio?.offsetSeconds ?? 0)
-      : (state.beat * 60) / project.tempo;
+      : clock.seconds(state.beat);
   const grid = metronomeGrid(project);
   const beatIndex = Math.floor((state.beat % barLength) / grid.step);
   const playLabel = busy ? '正在载入音频' : state.playing ? '暂停' : '播放';
@@ -203,7 +204,7 @@ export default function TransportBar({
           aria-busy={busy}
           disabled={busy}
           onPointerDown={() => {
-            // Committing a focused tempo/range input pauses audio on blur.
+            // Committing a focused loop range can pause audio on blur.
             // Preserve the action the button showed when the user pressed it.
             playIntent.current = !state.playing;
           }}
@@ -240,40 +241,20 @@ export default function TransportBar({
         elapsed={timeLabel(currentSeconds)}
         duration={timeLabel(mode === 'source' ? (project.originalAudio?.duration ?? scoreSeconds) : scoreSeconds)}
       />
-      <div className="transport-mode" aria-label="试听来源">
-        <button
-          aria-label="选择谱曲播放"
-          aria-pressed={mode === 'score'}
-          className={mode === 'score' ? 'selected' : ''}
-          onClick={() => onMode('score')}
-        >
-          <MusicNotes size={15} />
-          <span>谱曲</span>
-        </button>
-        <button
-          aria-label="选择原音频播放"
-          aria-pressed={mode === 'source'}
-          className={mode === 'source' ? 'selected' : ''}
-          disabled={!audioReady}
-          onClick={() => onMode('source')}
-        >
-          <Headphones size={15} />
-          <span>{stemName && mode === 'source' ? '分轨' : '原音频'}</span>
-        </button>
-      </div>
       <div className="transport-tempo">
-        <label className="tempo-control">
-          <span>速度</span>
-          <NumberSetting value={project.tempo} min={30} max={240} label="播放速度 BPM" onCommit={onTempo} />
-          <small>BPM</small>
-        </label>
-        {backgroundTimbre && onBackgroundTimbre ? <BackgroundTimbreSelect
-          value={backgroundTimbre} onChange={onBackgroundTimbre} disabled={busy || mode !== 'score'} /> : <div className="beat-dots" aria-hidden="true">
-          {Array.from({ length: Math.ceil(barLength / grid.step) }, (_, i) => (
-            <i key={i} className={state.playing && i === beatIndex ? 'current' : ''} />
-          ))}
-        </div>}
+        <ScrubField key={project.id} className="tempo-scrub" label="速度" ariaLabel="播放速度 BPM" suffix="BPM"
+          size="sm" value={project.tempo} min={30} max={240} sensitivity={4} step={1} fineMultiplier={0.1}
+          chipColor="#264442" accent="#ffab88" onCommit={onTempo} />
       </div>
+      {(onCompare || (backgroundTimbre && onBackgroundTimbre)) && <div className="transport-sources">
+        {onCompare && <button className={`transport-compare${mode === 'source' ? ' active' : ''}`}
+          aria-label="原声对照" aria-haspopup="dialog" onClick={onCompare}
+          title={mode === 'source' ? `正在试听${stemName ?? '原录音'}` : '对照当前小节的原录音与谱面'}>
+          <Headphones size={16} /><span>{mode === 'source' ? stemName ?? '原录音' : '原声对照'}</span>
+        </button>}
+        {backgroundTimbre && onBackgroundTimbre && <BackgroundTimbreSelect
+          value={backgroundTimbre} onChange={onBackgroundTimbre} disabled={busy || mode !== 'score'} />}
+      </div>}
       <ScoreNavigator project={project} bar={currentBar} onSeek={onSeekBar} />
       <button
         className="playback-settings-trigger"
@@ -333,7 +314,7 @@ export default function TransportBar({
             <span>节拍器</span>
           </button>
           <label className="count-in">
-            <input type="checkbox" checked={countIn} onChange={(event) => onCountIn(event.target.checked)} />
+            <SettingSwitch checked={countIn} onChange={checked => onCountIn(checked)} />
             预备拍
           </label>
         </div>

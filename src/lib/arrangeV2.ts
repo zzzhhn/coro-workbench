@@ -8,10 +8,14 @@ import type {
   ScoreProject,
 } from './types';
 import { beatsPerBar, newId, transposeChordSymbol, transposeKey, validateProject } from './music';
+import { validWrittenSections } from './arrangementEngines';
 import { inferChords, inspectArrangement, recommendLeadPart } from './arrange';
 import { planVocalBreaths } from './vocalBreathing';
+import { relinkCopiedMelody } from './noteConnections';
+import { phrasePlan } from './arrangementBrief';
 import { phraseTexture } from './phraseTexture';
 import { planBackgroundContinuity } from './backgroundContinuity';
+import { projectArrangementNotation } from './midiNotation';
 
 const EPS = 1e-6;
 const DYNAMICS = ['p', 'mp', 'mf', 'f', 'ff'] as const;
@@ -59,7 +63,14 @@ function slotFor(chord: ChordEvent): Slot {
   };
 }
 
-export function defaultArrangementPlan(project: ScoreProject): ArrangementPlan {
+export function defaultArrangementPlan(project: ScoreProject, phraseLead?: string): ArrangementPlan {
+  const written = project.source.arrangementSections;
+  if (validWrittenSections(written, project.measures))
+    return { version: 2, planner: 'manual', ensemble: 'solo+satb', sections: structuredClone(written) };
+  if (phraseLead) {
+    const plan = phrasePlan(project, phraseLead);
+    if (plan) return plan;
+  }
   const bar = beatsPerBar(project);
   const lead = recommendLeadPart(project);
   const firstLead = lead?.notes.find((note) => note.midi !== null)?.start ?? 0;
@@ -174,7 +185,7 @@ export function arrangeV2(source: ScoreProject, options: ArrangementOptions, sup
   }));
   const barLength = beatsPerBar(project);
   const total = project.measures * barLength;
-  const plan = suppliedPlan ?? defaultArrangementPlan(source);
+  const plan = suppliedPlan ?? defaultArrangementPlan(source,options.policy && lead.id);
   const background = rhythm === 'continuity' ? planBackgroundContinuity(leadNotes, plan,
     project.chords.map(c => ({ start: c.start, end: c.start + c.duration })), project.tempo, barLength, total) : undefined;
   const drafts: Record<'S' | 'A' | 'T' | 'B', NoteEvent[]> = { S: [], A: [], T: [], B: [] };
@@ -301,6 +312,7 @@ export function arrangeV2(source: ScoreProject, options: ArrangementOptions, sup
     program: 52, color: '#b35c42', notes: leadNotes.map((note) => ({ ...note, id: newId('solo') })), muted: false, solo: false, volume: 0.9, pan: 0,
     range: [Math.min(...leadNotes.map((note) => note.midi!)), Math.max(...leadNotes.map((note) => note.midi!))],
   };
+  relinkCopiedMelody(lead.notes, solo.notes, new Map(solo.notes.map((n, i) => [n.id, leadNotes[i].id])));
   const finish = (key: 'S' | 'A' | 'T' | 'B'): ScorePart => {
     const voice = VOICES[key];
     const sorted = drafts[key].sort((a, b) => a.start - b.start).map((note, index, list) => ({ ...note, duration: Math.min(note.duration, (list[index + 1]?.start ?? total) - note.start) })).filter((note) => note.duration > EPS);
@@ -323,6 +335,13 @@ export function arrangeV2(source: ScoreProject, options: ArrangementOptions, sup
     ...plan.sections.map((section) => `${section.label} ${section.startBar}–${section.startBar + section.bars - 1} 小节：${section.texture} / bass ${section.bass} / 能量 ${section.energy}`),
   ];
   project.arrangement = { options: { ...options, preset: 'solo-satb', percussion: false, leadPartId: lead.id }, plan, report: { changes, warnings: [], ranges: [] } };
+  // Keep the selected attacks, syllables and voicings. Commit only the
+  // supported timing corrections to the newly generated backing, not Solo.
+  const writtenBacking = projectArrangementNotation(project).parts.slice(1);
+  if (writtenBacking.some((part, i) => part !== project.parts[i + 1])) {
+    project.parts = [solo, ...writtenBacking];
+    changes.splice(1, 0, '背景保留编配选出的音头和音节。有 MIDI 时钟证据的起止位置采用书面拍点。');
+  }
   const inspection = inspectArrangement(project);
   project.arrangement.report = { ...inspection, changes, warnings: inspection.warnings };
   const errors = validateProject(project);

@@ -1,106 +1,59 @@
-import { ArrowDown, CaretDown, Headphones, Waveform as WaveformIcon } from '@phosphor-icons/react';
+import { DownloadSimple, Pause, Play } from '@phosphor-icons/react';
+import type { PlaybackMode } from '../lib/audio';
+import Modal from './Modal';
 import Waveform, { timeLabel } from './Waveform';
 
+interface Stem {
+  url: string;
+  name: string;
+}
+
 interface Props {
-  open: boolean;
-  onToggle: () => void;
-  ready: boolean;
-  busy: boolean;
-  demo: boolean;
-  name?: string;
-  stemName?: string;
-  sourceMode: boolean;
+  original?: string;
+  stems: Stem[];
+  mode: PlaybackMode;
+  stemUrl?: string;
   duration: number;
   peaks: number[];
   progress: number;
+  playing: boolean;
+  busy: boolean;
+  onMode: (mode: PlaybackMode, stem?: Stem) => void;
+  onPlay: () => void;
   onSeek: (fraction: number) => void;
-  onListen: () => void;
   onDownload: () => void;
-  onImport: () => void;
+  onClose: () => void;
 }
 
 export default function SourceReference({
-  open,
-  onToggle,
-  ready,
-  busy,
-  demo,
-  name,
-  stemName,
-  sourceMode,
-  duration,
-  peaks,
-  progress,
-  onSeek,
-  onListen,
-  onDownload,
-  onImport,
+  original, stems, mode, stemUrl, duration, peaks, progress, playing, busy,
+  onMode, onPlay, onSeek, onDownload, onClose,
 }: Props) {
   return (
-    <section className={`source-reference ${open ? 'expanded' : ''}`} aria-label="原始音频">
-      <div className="source-reference-heading">
-        <button
-          className="source-expand"
-          onClick={onToggle}
-          aria-expanded={open}
-          aria-controls="reference-waveform"
-          aria-label={open ? '收起参考音频' : '展开参考音频'}
-        >
-          <WaveformIcon size={18} />
-          <span>参考音频</span>
-          <CaretDown size={13} />
-        </button>
-        <span className="source-filename">
-          {busy
-            ? '正在生成示例音频…'
-            : stemName
-              ? `当前试听：${stemName}`
-              : (name ?? '导入音频，与谱面交叉校对')}
-          {demo && <small>原创合成示例</small>}
-        </span>
-        {ready && <span className="source-duration">{timeLabel(duration)}</span>}
-        {ready ? (
-          <button
-            className={`source-listen ${sourceMode ? 'selected' : ''}`}
-            aria-label="切换到原始音频"
-            aria-pressed={sourceMode}
-            disabled={busy}
-            onClick={onListen}
-          >
-            <Headphones size={16} />
-            <span>{sourceMode ? '已选原音频' : '对照试听'}</span>
+    <Modal title="原声对照" onClose={onClose}>
+      <div className="recording-comparison">
+        <fieldset>
+          <legend>试听来源</legend>
+          <label><input type="radio" name="comparison-track" checked={mode === 'score'}
+            onChange={() => onMode('score')} />谱面</label>
+          {original && <label><input type="radio" name="comparison-track" checked={mode === 'source' && !stemUrl}
+            onChange={() => onMode('source')} />原录音 <small>{original}</small></label>}
+          {stems.map(stem => <label key={stem.url}><input type="radio" name="comparison-track"
+            checked={mode === 'source' && stemUrl === stem.url} onChange={() => onMode('source', stem)} />
+            {stem.name}分轨</label>)}
+        </fieldset>
+        {original && <>
+          <div className="recording-position"><span>原录音时间轴</span>
+            <span>{timeLabel(progress * duration)} / {timeLabel(duration)}</span></div>
+          <Waveform duration={duration} peaks={peaks} progress={progress} onSeek={onSeek} disabled={false} />
+        </>}
+        <div className="recording-actions">
+          <button className="primary-button" disabled={busy} onClick={onPlay}>
+            {playing ? <Pause size={16} /> : <Play size={16} />}{playing ? '暂停' : '从当前位置播放'}
           </button>
-        ) : (
-          <button className="text-button" onClick={onImport}>
-            导入音频
-          </button>
-        )}
-        <button
-          className="icon-button source-download"
-          aria-label="下载原始音频"
-          title="下载未经改动的原文件"
-          disabled={!ready || busy}
-          onClick={onDownload}
-        >
-          <ArrowDown size={16} />
-        </button>
-      </div>
-      {open && (
-        <div className="source-waveform-body" id="reference-waveform">
-          <Waveform
-            peaks={peaks}
-            progress={progress}
-            disabled={!ready || busy}
-            duration={duration}
-            onSeek={onSeek}
-          />
-          <p>
-            {stemName
-              ? '此处显示原音频波形；分离音轨沿用原曲时间线。'
-              : '点击波形定位原音频；下方播放栏显示当前试听来源。'}
-          </p>
+          {original && <button className="text-button" onClick={onDownload}><DownloadSimple size={16} />下载原录音</button>}
         </div>
-      )}
-    </section>
+      </div>
+    </Modal>
   );
 }

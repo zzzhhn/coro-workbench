@@ -1,4 +1,5 @@
 """The public upload route must actually select the tested singing model."""
+import hashlib
 import json
 from unittest.mock import patch
 
@@ -20,6 +21,25 @@ def test_public_multi_upload_accepts_game_and_preserves_selection(tmp_path):
         request = json.loads((tmp_path/result.json()['id']/'request.json').read_text())
         assert request['decoder'] == 'game'
         assert request['mode'] == 'multi'
+        assert request['uploadSha256'] == hashlib.sha256(b'RIFF'+b'0'*80).hexdigest()
+        assert not request.get('vocal_crosscheck')
+
+
+def test_second_separator_requires_explicit_local_research_choice_and_never_falls_back(tmp_path):
+    app = create_app(tmp_path)
+    engines = {k: {'ready':True} for k in ('basicPitch','ffmpeg','yourMT3','demucs','quality','game')}
+    with patch('server.config.engine_health',return_value=engines), patch.object(app.state.manager,'submit') as submit, TestClient(app) as client:
+        def send(mode='multi', **extra):
+            return client.post('/api/analyze',files={'file':('clip.wav',b'RIFF'+b'0'*80)},
+                               data={'mode':mode,'decoder':'game','vocal_crosscheck':'true',**extra})
+        assert send('separate').status_code==422
+        with patch('server.separator_conflict.runtime_health',return_value={'ready':False}):
+            assert send().status_code==503
+        submit.assert_not_called()
+        with patch('server.separator_conflict.runtime_health',return_value={'ready':True}):
+            result=send()
+        assert result.status_code==202
+        assert json.loads((tmp_path/result.json()['id']/'request.json').read_bytes())['vocal_crosscheck'] is True
 
 
 def test_missing_game_never_queues_a_silent_legacy_fallback(tmp_path):
@@ -34,6 +54,24 @@ def test_missing_game_never_queues_a_silent_legacy_fallback(tmp_path):
         assert 'GAME' in result.json()['detail']
         submit.assert_not_called()
         assert not list(tmp_path.glob('*/request.json'))
+
+
+def test_branch_score_upload_is_independent_from_the_noncommercial_crosscheck(tmp_path, monkeypatch):
+    models=tmp_path/'models'; model=models/'lead-separation/kara2.onnx';model.parent.mkdir(parents=True)
+    monkeypatch.setattr('server.config.MODELS_DIR',models)
+    app=create_app(tmp_path/'jobs')
+    engines={k:{'ready':True} for k in ('basicPitch','ffmpeg','yourMT3','demucs','quality','game')}
+    with patch('server.config.engine_health',return_value=engines), patch.object(app.state.manager,'submit'), TestClient(app) as client:
+        def send(**extra):
+            return client.post('/api/analyze',files={'file':('song.wav',b'RIFF'+b'0'*80)},
+                               data={'mode':'multi','decoder':'game',**extra})
+        assert send(branch_scores='true',mode='separate').status_code==422
+        assert send(branch_scores='true').status_code==503
+        model.touch()
+        for chosen in (False,True):
+            reply=send(**({'branch_scores':'true'} if chosen else {}));assert reply.status_code==202
+            req=json.loads((tmp_path/'jobs'/reply.json()['id']/'request.json').read_bytes())
+            assert req.get('branch_scores',False) is chosen and 'vocal_crosscheck' not in req
 
 
 def test_lrc_only_uses_text_and_line_times_and_clips_to_requested_audio():
@@ -82,7 +120,10 @@ def test_real_multi_orchestration_calls_game_after_instruments_and_propagates_fa
         called.append(request['decoder'])
         assert project['parts'] == [piano]
         if fail_game:raise ValueError('GAME failed explicitly')
-        return replace_lead(project,[{'id':'g1','midi':65,'start':0,'duration':1}],{'lyricsProvided':False},request['id'])
+        (directory/'game').mkdir()
+        (directory/'game/score-evidence.json').write_text(json.dumps({'details':{'timing':[
+            {'noteId':'g1','sourceStartSeconds':.12,'sourceEndSeconds':.53,'fallback':False}]}}))
+        return replace_lead(project,[{'id':'g1','midi':65,'start':0,'duration':1,'origin':'transcribed'}],{'lyricsProvided':False},request['id'])
     monkeypatch.setattr(game,'transcribe_lead',singing)
     from server import backing_harmony
     backing_calls=[]
@@ -93,7 +134,7 @@ def test_real_multi_orchestration_calls_game_after_instruments_and_propagates_fa
     class Status:
         def update(self,*a):pass
         def check_cancelled(self):pass
-    request={'id':'a'*32,'filename':'fresh.wav','tempo':None,'mode':'multi','decoder':'game','verification':'sampled'}
+    request={'id':'a'*32,'filename':'fresh.wav','uploadSha256':'c'*64,'tempo':None,'mode':'multi','decoder':'game','verification':'sampled'}
     if fail_game:
         with pytest.raises(ValueError,match='GAME failed'):
             pipeline.analyze_audio(tmp_path,request,Status())
@@ -101,6 +142,7 @@ def test_real_multi_orchestration_calls_game_after_instruments_and_propagates_fa
     else:
         result=pipeline.analyze_audio(tmp_path,request,Status())
         assert result['parts'][0]['id']=='game-vocals'
+        assert result['source']['analysis']['leadEventAnchors']['notes']==[{'noteId':'g1','midi':65,'startMs':120,'endMs':530}]
         assert json.loads((tmp_path/'analysis-evidence.json').read_text())['decoderRequested']=='game'
     assert called==['game']
     # The backing line runs only after the lead is final, and never on a failed GAME.

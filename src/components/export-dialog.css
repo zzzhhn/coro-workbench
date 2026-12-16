@@ -1,0 +1,53 @@
+.workflow-export .export-disclosure {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.workflow-export .export-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding-inline: 8px;
+}
+
+.workflow-export .export-more[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+
+.workflow-export .export-format {
+  position: relative;
+}
+
+.workflow-export .export-format input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.workflow-export .export-format:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.workflow-export .export-format:has(input:disabled) {
+  opacity: 0.5;
+}
+
+.workflow-export .export-format:has(input:disabled) input {
+  cursor: not-allowed;
+}
+
+.workflow-export .export-format:not(.selected):hover:has(input:enabled) {
+  border-color: var(--line-strong);
+  background: var(--soft);
+}

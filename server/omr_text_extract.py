@@ -23,11 +23,19 @@ MIN_PDF_CHARS = 5
 def pdf_boxes(pdf_path: str, page_number: int, size: tuple[int, int]) -> list[dict]:
     import pypdfium2 as pdfium
 
-    document = pdfium.PdfDocument(pdf_path)
-    try:
+    with pdfium.PdfDocument(pdf_path) as document:
         page = document[page_number - 1]
+        try:
+            return pdf_page_boxes(page, size)
+        finally:
+            page.close()
+
+
+def pdf_page_boxes(page, size: tuple[int, int]) -> list[dict]:
+    """Read a page already open for optical symbol and text registration."""
+    textpage = page.get_textpage()
+    try:
         width, height = page.get_size()
-        textpage = page.get_textpage()
         sx, sy = size[0] / width, size[1] / height
         chars = []
         for index in range(textpage.count_chars()):
@@ -38,7 +46,7 @@ def pdf_boxes(pdf_path: str, page_number: int, size: tuple[int, int]) -> list[di
             left, bottom, right, top = textpage.get_charbox(index)
             chars.append((char, [left * sx, (height - top) * sy, right * sx, (height - bottom) * sy]))
     finally:
-        document.close()
+        textpage.close()
     boxes, current = [], None
     # Latin characters on one baseline with a small gap form a word; CJK stays per character.
     for item in chars + [None]:

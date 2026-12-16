@@ -1,16 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { readFile } from 'node:fs/promises';
-
-async function exportedProject(page: Page) {
-  await page.getByRole('button', { name: '导出', exact: true }).click();
-  await page.getByRole('radio', { name: /^Coro 工程/ }).click();
-  const pending = page.waitForEvent('download');
-  await page.getByRole('button', { name: '导出文件', exact: true }).click();
-  const download = await pending;
-  if (await page.getByRole('button', { name: '导出文件', exact: true }).isVisible())
-    await page.keyboard.press('Escape');
-  return JSON.parse(await readFile((await download.path())!, 'utf8'));
-}
+import { exportedProject, openDemoWorkspace } from './workspace-helpers';
 const systemStarts = (page: Page) =>
   page.evaluate(() =>
     [...document.querySelectorAll('.notation svg')].map((svg) => [
@@ -27,7 +16,7 @@ const systemStarts = (page: Page) =>
 test('line and page breaks from the keyboard, repeat rules in settings, one undo each', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.goto('/');
+  await openDemoWorkspace(page);
   await expect(page.getByTestId('score-note').first()).toBeVisible();
   await page.getByRole('combobox', { name: '每段显示小节' }).selectOption('all');
   const before = await exportedProject(page);

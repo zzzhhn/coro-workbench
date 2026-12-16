@@ -225,8 +225,12 @@ def test_local_saved_aligned_songs_do_not_gain_rests_at_touching_boundaries():
     if not manifest.is_file():
         pytest.skip("optional private four-song aligned evidence is not installed")
     for case in json.loads(manifest.read_text())["results"]:
-        project = json.loads((root / "data" / case["jobId"] / "project.json").read_text())
-        evidence = json.loads((root / "data" / case["jobId"] / "quality-evidence.json").read_text())
+        job = root / "data" / case["jobId"]
+        if not job.is_dir():
+            # A worktree can share the evidence directory with the original checkout.
+            job = (root / "evidence").resolve().parent / "data" / case["jobId"]
+        project = json.loads((job / "project.json").read_text())
+        evidence = json.loads((job / "quality-evidence.json").read_text())
         rows = [[event["source_start_seconds"], event["source_end_seconds"], event["midi_pitch"], .75]
                 for event in evidence["alignedVocalEvents"] if event["midi_pitch"] is not None]
         duration = max(event["source_end_seconds"] for event in evidence["alignedVocalEvents"])

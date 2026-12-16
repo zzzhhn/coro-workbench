@@ -1,17 +1,5 @@
-import { test, expect, type Page } from '@playwright/test';
-import { readFile } from 'node:fs/promises';
-
-async function exportedProject(page: Page) {
-  await page.getByRole('button', { name: '导出', exact: true }).click();
-  await page.getByRole('radio', { name: /^Coro 工程/ }).click();
-  const pending = page.waitForEvent('download');
-  await page.getByRole('button', { name: '导出文件', exact: true }).click();
-  const download = await pending;
-  // Export may close its own dialog; a stray Escape would also clear the range.
-  if (await page.getByRole('button', { name: '导出文件', exact: true }).isVisible())
-    await page.keyboard.press('Escape');
-  return JSON.parse(await readFile((await download.path())!, 'utf8'));
-}
+import { test, expect } from '@playwright/test';
+import { exportedProject, openDemoWorkspace } from './workspace-helpers';
 type Note = { id: string; midi: number | null; start: number; duration: number; voice?: string };
 const barSig = (notes: Note[], from: number, length = 4) =>
   notes
@@ -23,7 +11,7 @@ const barSig = (notes: Note[], from: number, length = 4) =>
 test('shift-click range, copy, overwrite and insert paste, voices, one undo per action', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.goto('/');
+  await openDemoWorkspace(page);
   await expect(page.getByTestId('score-note').first()).toBeVisible();
   const before = await exportedProject(page);
   const flute = before.parts[0];
@@ -87,7 +75,7 @@ test('shift-click range, copy, overwrite and insert paste, voices, one undo per 
 });
 
 test('rubber band selects whole bars of the staves it crosses', async ({ page }) => {
-  await page.goto('/');
+  await openDemoWorkspace(page);
   await expect(page.getByTestId('score-note').first()).toBeVisible();
   const surface = (await page.locator('.notation-surface').boundingBox())!;
   // Visible glyph boxes per part (some selectable glyphs, e.g. spacer rests, have no size).

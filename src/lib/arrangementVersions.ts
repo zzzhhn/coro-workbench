@@ -1,0 +1,313 @@
+import { writtenChoirAnswer } from './writtenChoir';
+import { arrangeForVoices, inspectArrangement, recommendLeadPart } from './arrange';
+import { applyFormCuts, remapFormSections, sourceMeasureNumbers } from './arrangementForm';
+import { analyzeSong, explainDraft, listeningWindow, sounding, upperMelody } from './arrangementAdvisor';
+import { fitRanges, reviseInPlace } from './arrangementFeedback';
+import { validEnsemble } from './arrangementEngines';
+import { beatsPerBar, newId, validateProject } from './music';
+import { audioLeadOwnership, heldLeadTrackId, leadNotesForPolicy, noEligibleLeadMessage, omitLeadInterval } from './leadOwnership';
+import type { ArrangementOptions, MeasureLock, NoteEvent, ScoreProject } from './types';
+
+interface Interval { start: number; end: number }
+interface Alignment extends Interval { offset: number }
+
+function union(intervals: Interval[]): Interval[] {
+  const merged: Interval[] = [];
+  for (const interval of intervals.sort((a, b) => a.start - b.start)) {
+    const last = merged.at(-1);
+    if (last && interval.start <= last.end) last.end = Math.max(last.end, interval.end);
+    else merged.push({ ...interval });
+  }
+  return merged;
+}
+
+/** Keep complete accepted events, including an attack or release outside the
+ * barline. Newly generated notes may only sound in the remaining time. */
+function restoreEvents<T extends {start: number; duration: number}>(old: T[], generated: T[], ranges: Interval[],
+  prepare?: (event: T, kept: T[]) => T) {
+  const kept = old.filter(n => ranges.some(r => n.start < r.end && n.start + n.duration > r.start));
+  const reserved = union([...ranges, ...kept.map(n => ({ start: n.start, end: n.start + n.duration }))]);
+  const result = structuredClone(kept);
+  for (const n of generated) {
+    let from = n.start;
+    const end = from + n.duration;
+    const append = (to: number) => {
+      if (to <= from + 1e-8) return;
+      const event = { ...n, start: from, duration: from === n.start && to === end ? n.duration : to - from };
+      result.push(prepare ? prepare(event, kept) : event);
+    };
+    for (const r of reserved) {
+      if (r.end <= from) continue;
+      if (r.start >= end) break;
+      append(r.start);
+      from = Math.max(from, r.end);
+      if (from >= end) break;
+    }
+    append(end);
+  }
+  return result.sort((a, b) => a.start - b.start);
+}
+
+function restoreNotes(old: NoteEvent[], generated: NoteEvent[], ranges: Interval[]) {
+  let ids: Set<string> | undefined;
+  return restoreEvents(old, generated, ranges, (event, kept) => {
+    ids ??= new Set(kept.map(n => n.id));
+    if (ids.has(event.id)) event.id = newId('note');
+    ids.add(event.id);
+    return event;
+  });
+}
+
+function musicalContent(project: ScoreProject) {
+  return JSON.stringify(project.parts.map(p => [
+    p.id, p.program, p.clef, p.notes.map(({ id: _id, ...event }) => event),
+  ]));
+}
+
+// A .coro round trip drops undefined switches and may reorder object keys.
+function settingsKey(value: ArrangementOptions) {
+  return JSON.stringify(value, (_, item) => item && typeof item === 'object' && !Array.isArray(item)
+    ? Object.fromEntries(Object.keys(item).sort().map(k => [k,item[k]])) : item);
+}
+
+/** Align only measures that refer to the same written source measure. */
+function align(from: ScoreProject, to: ScoreProject): Alignment[] {
+  const left = sourceMeasureNumbers(from), right = sourceMeasureNumbers(to);
+  const bar = beatsPerBar(from);
+  const target = new Map(right.flatMap((measure, i) => measure === null ? [] : [[measure, i] as const]));
+  if (left.length === right.length && left.every((measure, i) => measure === right[i])) {
+    return [{ start: 0, end: left.length * bar, offset: 0 }];
+  }
+  const result: Alignment[] = [];
+  left.forEach((measure, i) => {
+    const index = measure === null ? undefined : target.get(measure);
+    if (index === undefined) return;
+    const start = i * bar, end = start + bar, offset = (index - i) * bar;
+    const last = result.at(-1);
+    if (last && last.offset === offset && last.end === start) last.end = end;
+    else result.push({ start, end, offset });
+  });
+  return result;
+}
+
+function projectEvents<T extends { start: number; duration: number }>(events: T[], alignment: Alignment[]): T[] {
+  return events.flatMap(event => alignment.flatMap(({ start, end, offset }, i) => {
+    const from = Math.max(start, event.start);
+    const to = Math.min(end, event.start + event.duration);
+    if (to <= from + 1e-8) return [];
+    const complete = from === event.start && to === event.start + event.duration;
+    const result = { ...event, start: from + offset, duration: complete ? event.duration : to - from };
+    if (!complete && 'id' in result) {
+      result.id = `${result.id}-mapped-${i}`;
+      if (from > event.start && 'lyric' in result) delete result.lyric;
+    }
+    return [result];
+  }));
+}
+
+function lockedEvents<T extends { start: number; duration: number }>(events: T[], ranges: Interval[]) {
+  return events.filter(event => ranges.some(range => event.start < range.end && event.start + event.duration > range.start));
+}
+
+function projectRanges(ranges: Interval[], alignment: Alignment[]) {
+  return projectEvents(ranges.map(({ start, end }) => ({ start, duration: end - start })), alignment)
+    .map(({ start, duration }) => ({ start, end: start + duration }));
+}
+
+export function generateArrangementVersion(source: ScoreProject, options: ArrangementOptions, current?: ScoreProject, other?: ScoreProject) {
+  const previous = current?.arrangement;
+  const locks: MeasureLock[] = previous?.locks ?? [];
+  const bar = beatsPerBar(source);
+  const ranges = locks.map(lock => ({ start: (lock.first - 1) * bar, end: lock.last * bar }));
+  const toSource = current && locks.length ? align(current, source) : undefined;
+  const accepted = toSource && current ? lockedEvents([...current.chords, ...current.parts.flatMap(part =>
+    part.notes.filter(note => note.midi !== null))], ranges) : [];
+  const reserved = toSource ? projectRanges(union([...ranges, ...accepted.map(event =>
+    ({ start: event.start, end: event.start + event.duration }))]), toSource) : [];
+  if (options.ensemble && (!validEnsemble(options.ensemble) ||
+      options.divisi?.some(v => options.ensemble![v] < 2) || (options.vpSourceId && !options.ensemble.VP)))
+    throw Error('请核对团员人数，分部和人声打击乐需要有对应的歌手。');
+  let next = arrangeForVoices(source, options, toSource
+    ? { protectedSpans: reserved, priorMap: previous?.options.sourceInterludes === 'compact' ? previous.measureMap : undefined }
+    : undefined);
+  if (options.trimIntroBars) {
+    const n = options.trimIntroBars;
+    const map = sourceMeasureNumbers(next);
+    if (!Number.isInteger(n) || n < 1 || n >= next.measures || map[n] !== n + 1 ||
+        reserved.some(r => r.start < n*bar)) throw Error('前奏包含锁定小节或原谱已变化，请保留原谱长度。');
+    const meta = next.arrangement!;
+    if (meta.report.leadOwnership?.intervals.some(interval =>
+      interval.startBeat < n * bar && omitLeadInterval(interval, options.leadOwnershipPolicy)))
+      throw new Error('缩短前奏会删去主唱归属待确认的段落。请保留该段供核对。');
+    const trimmed = applyFormCuts(next,[{start:0,end:n*bar}],{leadPartId:'solo'});
+    next = trimmed.project;
+    next.arrangement = meta;
+    meta.measureMap = map.slice(n);
+    if (meta.plan) meta.plan.sections = remapFormSections(meta.plan.sections,trimmed.segments,bar);
+    meta.report = { ...inspectArrangement(next), changes:[...meta.report.changes, `重复前奏省去前 ${n} 小节。`] };
+  }
+  const meta = next.arrangement!;
+  if (options.policy && !meta.measureMap) meta.measureMap = sourceMeasureNumbers(next);
+  if (current && previous && locks.length) {
+    if (options.engine === 'written-choir' && !!options.variant !== !!previous.options.variant) {
+      const answer = writtenChoirAnswer(source);
+      if (answer && locks.some(lock => lock.first <= answer.last && lock.last >= answer.first))
+        throw Error('接唱句已锁定，请先解锁对应小节。');
+    }
+    if (current.key !== next.key || current.tempo !== next.tempo ||
+        String(current.timeSignature) !== String(next.timeSignature) || previous.options.preset !== options.preset ||
+        previous.options.transpose !== options.transpose || previous.options.leadPartId !== meta.options.leadPartId ||
+        next.parts.length !== current.parts.length || next.parts.some(p => !current.parts.some(old => old.id === p.id)) ||
+        (!previous.measureMap && current.measures !== source.measures))
+      throw new Error('原谱的调、速度、小节或声部已改变。请先解除段落锁定，再用新设置编配。');
+    const alignment = align(current, next);
+    const mappedRanges = projectRanges(ranges, alignment);
+    const covered = mappedRanges.reduce((sum, range) => sum + range.end - range.start, 0);
+    if (Math.abs(covered - ranges.reduce((sum, range) => sum + range.end - range.start, 0)) > 1e-6)
+      throw new Error('锁定小节包含与原谱无对应的手动小节。此锁定内容无法在重新编配后对齐。');
+    const transfer = <T extends { start: number; duration: number }>(events: T[]) =>
+      projectEvents(lockedEvents(events, ranges), alignment);
+    next.chords = restoreEvents(transfer(current.chords), next.chords, mappedRanges);
+    for (const part of next.parts) {
+      const old = current.parts.find(p => p.id === part.id)!;
+      part.notes = restoreNotes(transfer(old.notes), part.notes, mappedRanges);
+    }
+    meta.locks = mappedRanges.map(({ start, end }) => ({ first: Math.round(start / bar) + 1, last: Math.round(end / bar) }));
+    const report = inspectArrangement(next);
+    meta.report = { ...report, changes: meta.report.changes };
+  }
+  fitRanges(next);
+  if (current && previous && JSON.stringify(sourceMeasureNumbers(current)) === JSON.stringify(sourceMeasureNumbers(next))
+    && settingsKey(previous.options) === settingsKey(meta.options)) {
+    if (previous.feedback) {
+      for (const change of previous.feedback) reviseInPlace(next, change);
+      meta.feedback = structuredClone(previous.feedback);
+    }
+    if (previous.decision) meta.decision = structuredClone(previous.decision);
+  }
+  const identical = !!current && musicalContent(next) === musicalContent(current) &&
+    next.tempo === current.tempo && next.key === current.key && next.measures === current.measures &&
+    JSON.stringify(sourceMeasureNumbers(next)) === JSON.stringify(sourceMeasureNumbers(current)) &&
+    String(next.timeSignature) === String(current.timeSignature) && JSON.stringify(next.chords) === JSON.stringify(current.chords);
+  meta.revision = identical ? previous?.revision ?? 1 : 1 + Math.max(current ? previous?.revision ?? 1 : 0, other?.arrangement?.revision ?? 0);
+  if (identical && current) {
+    next.id = current.id;
+    if (previous?.preferred) meta.preferred = true;
+  }
+  const errors = validateProject(next);
+  if (errors.length) throw new Error(errors.join('；'));
+  return { project: next, identical };
+}
+
+// Change only the writing, never the requested line-up, key, lead or form.
+function alternatives(o: ArrangementOptions) {
+  const result = [o];
+  if (o.engine === 'groove') {
+    result.push({ ...o, bassDevelopment: undefined, bassContinuity: 'source' });
+    result.push({ ...o, groovePhrasing:'pulse', sopranoDevelopment:'whole-song' });
+  } else if (o.engine === 'jazz-ballad' && o.balladPhrasing === 'comping') {
+    result.push({ ...o, balladPhrasing:'source-phrases' });
+  } else if (o.engine === 'jazz-ballad' || o.engine === 'lyrical') {
+    result.push({ ...o, balladPhrasing:o.balladPhrasing ? undefined : 'source-phrases' });
+  } else if (o.engine === 'source-chant' || o.engine === 'open-chant') {
+    result.push({ ...o, engine:o.engine === 'open-chant' ? 'source-chant' : 'open-chant' });
+  } else if (!o.formPlan) result.push({ ...o, engine:'lyrical' });
+  return result;
+}
+
+function verifyDraft(source: ScoreProject, project: ScoreProject, current?: ScoreProject) {
+  const meta = project.arrangement!;
+  const o = meta.options;
+  const lead = source.parts.find(p => p.id === o.leadPartId)!;
+  const material = { ...lead, notes: leadNotesForPolicy(source, lead.id, o.leadOwnershipPolicy) };
+  const bar = beatsPerBar(source);
+  const map = sourceMeasureNumbers(project);
+  const line = o.vocalSplit || o.upperMelody ? upperMelody(material) : material.notes;
+  let expected: NoteEvent[] = line.filter(sounding).map(n => {
+    const i = Math.floor(n.start/bar);
+    const slot = map.indexOf(i+1);
+    if (slot < 0) throw Error('缩短段落会删去主唱，请保留原谱长度。');
+    return { ...n, midi:n.midi + o.transpose, start:n.start + (slot-i)*bar };
+  });
+  const solo = project.parts.find(p => p.role === 'lead')!;
+  if (current?.arrangement?.locks?.length && meta.locks?.length) {
+    const rangeOf = (lock: MeasureLock) => ({ start: (lock.first - 1) * bar, end: lock.last * bar });
+    const old = current.parts.find(part => part.id === solo.id)!;
+    const accepted = lockedEvents(old.notes, current.arrangement.locks.map(rangeOf));
+    expected = restoreEvents(projectEvents(accepted, align(current, project)), expected, meta.locks.map(rangeOf));
+  }
+  expected = expected.filter(sounding).sort((a,b)=>a.start-b.start);
+  const actual = solo.notes.filter(sounding).sort((a,b)=>a.start-b.start);
+  if (expected.length !== actual.length || expected.some((n,i) => n.midi !== actual[i].midi ||
+      Math.abs(n.start-actual[i].start)>1e-5 || Math.abs(n.duration-actual[i].duration)>1e-5 ||
+      (n.lyric ?? '') !== (actual[i].lyric ?? ''))) throw Error('主旋律与原谱未对齐，请先确认主旋律声部。');
+  for (const p of project.parts) {
+    let until = -Infinity;
+    for (const n of p.notes.filter(sounding).sort((a,b) => a.start-b.start)) {
+      if (n.start < until-1e-5 || n.start+n.duration>project.measures*bar+1e-5 || n.duration<=0)
+        throw Error(`${p.shortName} 出现重叠或越界音，请检查声部与段落设置。`);
+      until = n.start+n.duration;
+    }
+  }
+  if (current?.arrangement?.locks?.length && !meta.locks?.length) throw Error('编配未能保留锁定范围。');
+}
+
+// Rank comparable performances locally. A small difference in note density is
+// insufficient evidence to discard the source-backed musical recommendation.
+function rehearsalCost(project: ScoreProject) {
+  const report = project.arrangement!.report;
+  const melody = project.parts.find(p => p.role === 'lead')!.notes.filter(sounding);
+  const onsets = new Set(melody.map(n => Math.round(n.start*48)));
+  let cost = report.ranges.reduce((total,r)=>total+r.violations*10,0)
+    + (report.breathing ?? []).reduce((total,r)=>total+r.phrasesOverTarget*2,0);
+  for (const p of project.parts.filter(p => p.role === 'bass' || p.role === 'harmony')) {
+    const notes = p.notes.filter(sounding);
+    if (!notes.length) { cost += 40; continue; }
+    let echoes = 0;
+    for (const [i,n] of notes.entries()) {
+      if (n.duration*60/project.tempo < .16) cost += .5;
+      if (onsets.has(Math.round(n.start*48))) echoes++;
+      if (i && Math.abs(n.midi-notes[i-1].midi) > 9) cost++;
+      if (i>=3 && [1,2,3].every(d => notes[i-d].midi===n.midi && notes[i-d].duration===n.duration)) cost+=.12;
+      if (melody.some(m => m.start < n.start+n.duration && m.start+m.duration > n.start &&
+        Math.abs(m.midi-n.midi)===1)) cost+=.6;
+    }
+    cost += Math.max(0, echoes/notes.length - .75)*8;
+  }
+  return cost;
+}
+
+export function generateRecommendedVersion(source: ScoreProject, options: ArrangementOptions, current?: ScoreProject, other?: ScoreProject) {
+  if (options.preset !== 'solo-satb' || !options.policy) return generateArrangementVersion(source,options,current,other);
+  const evidence = audioLeadOwnership(source);
+  const requestedId = options.leadPartId ?? heldLeadTrackId(evidence) ?? (evidence && recommendLeadPart(source)?.id) ?? evidence?.partId;
+  const lead = source.parts.find(p => p.id === requestedId);
+  const notes = leadNotesForPolicy(source, requestedId, options.leadOwnershipPolicy);
+  if (evidence && requestedId === evidence.partId && !notes.some(sounding))
+    throw Error(noEligibleLeadMessage);
+  if (!lead?.notes.some(sounding) || lead.role === 'percussion') throw Error('请先选择可用的主旋律。');
+  const analysis = analyzeSong(source, { ...lead, notes });
+  const seen = new Set<string>();
+  const candidates: Array<{ result: ReturnType<typeof generateArrangementVersion>; cost:number }> = [];
+  let error: unknown;
+  for (const [i,choice] of alternatives(options).entries()) {
+    try {
+      const result = generateArrangementVersion(source,choice,current,other);
+      const p = result.project;
+      verifyDraft(source,p,current);
+      const fingerprint = musicalContent(p);
+      if (seen.has(fingerprint)) continue;
+      seen.add(fingerprint);
+      candidates.push({ result, cost:rehearsalCost(p) + (i ? Math.max(2,p.measures*.08) : 0) });
+    } catch (e) {
+      // An implementation error must not silently replace the recommended arrangement.
+      if (e instanceof TypeError || e instanceof ReferenceError) throw e;
+      error ??= e;
+    }
+  }
+  if (!candidates.length) throw error ?? Error('未能生成可用的编配，请核对原谱。');
+  const { result } = candidates.sort((a,b) => a.cost-b.cost)[0];
+  const meta = result.project.arrangement!;
+  meta.decision = { reason:explainDraft(meta.options,analysis), considered:candidates.length, preview:listeningWindow(result.project) };
+  return result;
+}

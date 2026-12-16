@@ -1,0 +1,4 @@
+#versions[data-coro-replaced], .coro-listening-versions[hidden] { display: none !important; }
+.coro-listening-versions { margin-block-end: 24px; max-width: 100%; overflow-x: auto; padding: 3px; }
+.coro-listening-versions .rubber-segment__item { background: transparent; border: 0; padding-block: 0; }
+.coro-listening-versions .version-switch { max-width: none; }

@@ -12,20 +12,63 @@ from collections import Counter
 import numpy as np
 from .vocal_notation import value_cost
 
-VERSION = 'syllable-phrasing-5'
+VERSION = 'syllable-phrasing-5-seam-1'
 
 
-def resolve_chunk_seams(events):
-    """Make overlapping chunk-owned GAME events monophonic without dropping attacks.
+def _same_window_attack(a, b, segments):
+    """Require both complete GAME windows to have heard just one matching attack."""
+    i, j = a.get('segment'), b.get('segment')
+    if (not segments or type(i) is not int or type(j) is not int or not 0 <= i < j < len(segments)
+            or j != i + 1 or a['midi'] != b['midi'] or a['id'] == b['id']
+            or any(e.get(k) for e in (a, b) for k in ('lyric', 'wordId'))):
+        return False
+    try:
+        lengths = [e['end'] - e['start'] for e in (a, b)]
+        if not (abs(a['start'] - b['start']) <= .012 and abs(a['end'] - b['end']) <= .012
+                and abs(a['midiFloat'] - b['midiFloat']) <= .25 and min(lengths) >= .12
+                and min(a['end'], b['end']) - max(a['start'], b['start']) >= .90 * max(lengths)):
+            return False
+        left, right = segments[i], segments[j]
+        boundary = left['offsetSeconds'] + left['ownedOnsets'][1]
+        if not (abs(boundary - right['offsetSeconds'] - right['ownedOnsets'][0]) <= 1e-6
+                and a['start'] <= boundary + 1e-6 and b['start'] >= boundary - 1e-6):
+            return False
+        # Ignore tiny differences at the two outer edges, not notes inside the body.
+        lo, hi = max(a['start'], b['start']) + .012, min(a['end'], b['end']) - .012
+        for window, e in ((left, a), (right, b)):
+            origin = window['offsetSeconds']
+            if not (origin <= e['start'] + 1e-6 and origin + window['durationSeconds'] >= e['end'] - 1e-6):
+                return False
+            hits = [r for r in window['regions'] if r['voiced'] and origin + r['start'] < hi and origin + r['end'] > lo]
+            if len(hits) != 1:
+                return False
+            r = hits[0]
+            if not (abs(origin + r['start'] - e['start']) <= 1e-5 and abs(origin + r['end'] - e['end']) <= 1e-5
+                    and round(r['midiFloat']) == e['midi'] and abs(r['midiFloat'] - e['midiFloat']) <= 1e-5):
+                return False
+    except (IndexError, KeyError, TypeError, ValueError, OverflowError):
+        return False
+    return True
+
+
+def resolve_chunk_seams(events, *, segments=None):
+    """Keep distinct attacks at chunk edges; count a corroborated window copy once.
 
     Context windows can let one chunk's sustained event cross the next chunk's
-    owned onset. Keep both attacks and end the earlier event at the later
-    measured boundary. Raw model output remains unchanged elsewhere.
+    owned onset. Unless both windows describe the same attack, end the earlier
+    event at the later measured boundary. Raw model output is never rewritten.
     """
     rows, audit = [], []
     for event in sorted(copy.deepcopy(events), key=lambda e: (e['start'], e['end'])):
         if rows and rows[-1]['end'] > event['start'] + 1e-6:
             previous = rows[-1]
+            if _same_window_attack(previous, event, segments):
+                previous['sourceIds'] = list(dict.fromkeys(previous.get('sourceIds', [previous['id']])
+                                                         + event.get('sourceIds', [event['id']])))
+                audit.append({'action': 'same-attack-in-adjacent-windows', 'eventId': previous['id'],
+                              'nextEventId': event['id'], 'windows': [previous['segment'], event['segment']],
+                              'observedIntervals': [[e['start'], e['end']] for e in (previous, event)]})
+                continue
             if event['start'] <= previous['start'] + 1e-6:
                 raise ValueError('Colliding vocal attacks cannot be made monophonic without deleting an event')
             audit.append({'action': 'resolve-chunk-seam-overlap', 'eventId': previous['id'],

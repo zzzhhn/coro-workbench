@@ -59,7 +59,7 @@ describe('portable project archives', () => {
     expect(restored.arrangement).toEqual(arrangement);
     expect(restored.active).toBe('arrangement');
   });
-  it('roundtrips historical engines and their comparison without making them available for generation', async () => {
+  it('roundtrips the saved arrangement engines and their comparison', async () => {
     const source = createDemoProject();
     const options = {
       preset: 'solo-satb',
@@ -72,13 +72,8 @@ describe('portable project archives', () => {
     for (const engine of Object.keys(arrangementMethods) as Array<keyof typeof arrangementMethods>) {
       result.arrangement!.options.engine = engine;
       expect(validateProject(result)).toEqual([]);
-      if (engine !== 'v2' && engine !== 'source-chant') {
-        expect(() => arrangeForVoices(source, { ...options, engine })).toThrow('不可用于重新生成');
-      }
     }
-    expect(() => arrangeForVoices(source, { ...options, engine: 'source-chant', variant: 2 })).toThrow(
-      '不可用于重新生成',
-    );
+    expect(arrangeForVoices(source, { ...options, engine: 'source-chant', variant: 2 }).arrangement?.options.variant).toBe(2);
     Object.assign(result.arrangement!.options, {
       engine: 'groove',
       groovePhrasing: 'pulse',

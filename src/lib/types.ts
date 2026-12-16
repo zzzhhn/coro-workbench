@@ -2,30 +2,98 @@ import type { ArrangementEngine } from './arrangementEngines';
 export type PartRole = 'lead' | 'harmony' | 'bass' | 'percussion' | 'instrument';
 export type Clef = 'treble' | 'treble8' | 'bass' | 'alto' | 'percussion';
 export type NoteOrigin = 'transcribed' | 'arranged' | 'manual' | 'demo';
+export type NoteArticulation = 'staccato' | 'accent' | 'tenuto' | 'marcato';
+export type NoteOrnament = 'trill' | 'upper-mordent' | 'lower-mordent' | 'turn' | 'inverted-turn';
+
+/** The diatonic spelling and optional visible accidental of a MIDI pitch. */
+export interface WrittenPitch {
+  step: 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G';
+  octave: number;
+  alter: -2 | -1 | 0 | 1 | 2;
+  explicit?: boolean;
+}
+
+/** An explicitly written grace head. No score beat is consumed by this head. */
+export interface GraceNote {
+  midi: number;
+  /** Move the grace interval with a transposed host; absent for a rest. */
+  hostMidi?: number;
+  writtenPitch?: WrittenPitch;
+  type?: 'whole' | 'half' | 'quarter' | 'eighth' | '16th' | '32nd' | '64th' | '128th';
+  dots?: number;
+  slash?: boolean;
+  stealFollowing?: number;
+  stealPrevious?: number;
+  makeTimeBeats?: number;
+  slurToHost?: boolean;
+  /** A spelling edit retains the original sampled attack rather than shortening its envelope. */
+  preserveAttack?: true;
+}
+
+/** Written rhythm of a MusicXML tuplet. The note's own time remains the playback clock. */
+export interface SourceTuplet {
+  group: string;
+  index: number;
+  count: number;
+  actual: number;
+  normal: number;
+  type: string;
+  dots: number;
+  bracket?: boolean;
+}
 
 export interface NoteEvent {
   id: string;
   midi: number | null;
+  writtenPitch?: WrittenPitch;
+  /** Last pitch of a manually converted rest, restored when it becomes a note. */
+  restMidi?: number;
+  graceBefore?: GraceNote[];
   start: number;
   duration: number;
   velocity: number;
   lyric?: string;
   confidence?: number;
   origin?: NoteOrigin;
-  articulation?: 'staccato' | 'accent' | 'tenuto';
+  /** A manually annotated GAME lead can still be the same recognized acoustic event. */
+  retainedLeadEvent?: { id: string; midi: number; start: number; duration: number };
+  articulation?: NoteArticulation;
+  ornament?: NoteOrnament;
+  fermata?: boolean;
+  /** End note ID of a phrase slur in this part. */
+  slurTo?: string;
+  /** Adjacent same-pitch continuation note ID in this part; one sustained attack. */
+  tieTo?: string;
   arpeggio?: boolean;
+  /** A printed arrow on the arpeggio. An unmarked direction plays upwards. */
+  arpeggioDirection?: 'up' | 'down';
+  /** MusicXML number joins or separates arpeggios on the same part and beat. */
+  arpeggioNumber?: number;
+  /** Duration of the printed attack in quarter-note beats, before any tied continuation. */
+  arpeggioAttackDuration?: number;
   /** Measured attack delay from the start of the roll, in quarter-note beats. */
   arpeggioOffset?: number;
   dynamic?: 'pp' | 'p' | 'mp' | 'mf' | 'f' | 'ff';
   dynamicScope?: 'staff' | 'voice';
   staff?: number;
   voice?: string;
+  sourceTuplet?: SourceTuplet;
   /** Stable reference to the recognized source note (OMR `<note id>`, e.g. "omr-0-12").
    * Kept through edits; inserted notes have none. Not written to MusicXML/MIDI export. */
   sourceRef?: string;
 }
 
+/** A symbol placed on a specific staff, in quarter-note beats. */
+export interface StaffSymbol {
+  tool: string;
+  staff: number;
+  beat: number;
+  endBeat?: number;
+  text?: string;
+  frets?: number[];
+}
 export interface ScorePart {
+  symbols?: StaffSymbol[];
   id: string;
   sourceId?: string;
   name: string;
@@ -71,6 +139,34 @@ export type OmrIssueKind =
   | 'text-attached'
   | 'engine-warning';
 
+export type LeadPhraseReasonCode =
+  | 'voice-identity'
+  | 'octave'
+  | 'unstable-target'
+  | 'reattack'
+  | 'timing'
+  | 'insufficient-evidence';
+
+export interface LeadPhraseReviewItem {
+  id: string;
+  startBeat: number;
+  endBeat: number;
+  startSeconds: number;
+  endSeconds: number;
+  reasonCodes: LeadPhraseReasonCode[];
+  evidence: string[];
+}
+
+export interface LeadPhraseReview {
+  version: 'lead-phrases-1';
+  partId: string;
+  phrases: LeadPhraseReviewItem[];
+  coverage: {
+    inspectedNotes: number;
+    totalNotes: number;
+  };
+}
+
 /** Where recognized music sits on the original pages (interface decision 2026-11-15).
  * All positions are approximate: homr gives attention centres, not glyph boxes. */
 export interface OmrReview {
@@ -110,7 +206,74 @@ export interface OmrReview {
   }>;
 }
 
+export type LeadOwnershipInterval = {
+  startBeat: number;
+  endBeat: number;
+  noteIds: string[];
+} & (
+  | { reason: 'backing-dominant' | 'competing-voices' | 'reanalysis-changed' | 'separator-disagreement' | 'listener-track-held' }
+  | { reason: 'listener-rejected'; firstBar: number; lastBar: number; via?: 'identical-upload' }
+);
+
+/** Model evidence and explicit listener decisions, keyed to the original GAME notes. */
+export interface LeadOwnership {
+  version: 'lead-ownership-1';
+  partId: 'game-vocals';
+  intervals: LeadOwnershipInterval[];
+}
+
+export type SeparatorConflictReview =
+  | {version:'separator-conflict-1'; status:'unavailable'|'failed'}
+  | {version:'separator-conflict-1'; status:'checked'; durationSeconds:number; windows:number;
+     covered:[number,number][]; intervals:[number,number][]; sourceVocalSha256?:string; uploadSha256?:string};
+
+export interface BranchWrittenNote {
+  id: string; midi: number; start: number; duration: number; sourceStartMs: number; sourceEndMs: number;
+}
+export type VocalReviewSide = 'lead'|'backing'|'x'|'y';
+export interface AnonymousDuetReview {
+  version:'anonymous-duet-review-1'; uploadSha256:string; originalAudioSha256:string; sourceVocalSha256:string; receiptSha256:string; modelSha256:string;
+  notation:string; bpm:number; offsetSeconds:number; durationSeconds:number; key:string; timeSignature:[number,number];
+  x:{sha256:string;audioUrl?:string;notes:BranchWrittenNote[]}; y:{sha256:string;audioUrl?:string;notes:BranchWrittenNote[]};
+}
+export interface ConfirmedBranchPhrase {
+  firstBar:number; lastBar:number; branch:VocalReviewSide; uploadSha256:string;
+  /** Exact snapshots of the written source and the proposed phrase, not a whole-stem preference. */
+  sourceSnapshot:string; branchSnapshot:string;
+}
+export type BranchScoreReview =
+  | {version:'vocal-branch-scores-1'; status:'failed'}
+  | {version:'vocal-branch-scores-1'; status:'ready'; uploadSha256:string; bpm:number; offsetSeconds:number;
+     durationSeconds:number; key:string; timeSignature:[number,number]; lead:BranchWrittenNote[]; backing:BranchWrittenNote[];
+     stemSha256?:{vocals:string;lead:string;backing:string}};
+
+export interface LeadOnsetGesture {
+  noteId: string;
+  /** Concert MIDI of the measured landing; older uploads may carry it only in leadEventAnchors. */
+  targetMidi?: number;
+  startBeat: number;
+  durationBeats: number;
+  direction: 'up' | 'down';
+  /** Measured seconds from note onset and cents relative to the written pitch. */
+  points: Array<{ seconds: number; cents: number }>;
+}
+
+export interface LeadOnsetPreviewData {
+  version: 'lead-onset-preview-1';
+  partId: 'game-vocals';
+  gestures: LeadOnsetGesture[];
+}
+
+export interface VocalNotationPair {
+  noteId: string; midi: number; startBeat: number; durationBeats: number;
+  raw: Array<{ id: string; midi: number; startMs: number; endMs: number }>;
+}
+
 export interface SourceInfo {
+  /** Library tag. Older audio and OMR drafts start pending until the musician clears it. */
+  reviewPending?: boolean;
+  /** Optional marked form of this written score, on its current measure clock. */
+  arrangementSections?: ArrangementSectionPlan[];
   kind: 'demo' | 'audio' | 'midi' | 'musicxml' | 'manual' | 'omr';
   filename?: string;
   engine?: string;
@@ -140,6 +303,25 @@ export interface SourceInfo {
       reason: string;
       alternatives?: string[];
     }>;
+    leadPhraseReview?: LeadPhraseReview;
+    leadOnsetPreview?: LeadOnsetPreviewData;
+    notationPairReview?: { version:'vocal-pair-review-1'; partId:'game-vocals'; uploadSha256:string;
+      sourceVocalSha256:string; pairs:VocalNotationPair[] };
+    leadOwnership?: LeadOwnership;
+    separatorConflictReview?: SeparatorConflictReview;
+    branchScoreReview?: BranchScoreReview;
+    /** Offline full-vocal duet hypotheses; never implicitly replace the labelled KARA2 pair. */
+    anonymousDuetReview?: AnonymousDuetReview;
+    confirmedBranchPhrases?: {version:'listener-branch-phrases-1'; phrases:ConfirmedBranchPhrase[]};
+    /** Only for reversing an explicit local spelling edit. Not acoustic evidence or a new singer assignment. */
+    graceSpellings?: {version:'reviewed-grace-spelling-1'; pairs:Array<{partId:string; prefix:NoteEvent; host:NoteEvent; donor?:NoteEvent}>};
+    leadEventAnchors?: { version: 'lead-event-anchors-1'; partId: 'game-vocals'; uploadSha256: string;
+      notes: Array<{noteId: string; midi: number; startMs: number; endMs: number}> };
+    /** Other pitched material on the separated foreground branch, not a replacement melody. */
+    leadIdentityDisputes?: {version:'lead-identity-disputes-1';partId:'game-vocals';
+      intervals:Array<{startBeat:number;endBeat:number;startSeconds:number;endSeconds:number;reason:'competing-line';noteIds:string[];leadBranchPitches:number[];evidence:string[]}>;
+      coverage:{totalNotes:number;sharedNotes:number;testedNotes:number;conflictNotes:number;disputedNotes:number}};
+    game?: Record<string, unknown>;
   };
   pages?: string[];
   /** OMR page geometry and review reasons; saved with the project, never exported. */
@@ -177,12 +359,65 @@ export interface ArrangementPlan {
   model?: string;
 }
 
+export type ChoirVoice = 'S' | 'A' | 'T' | 'B';
+export interface EnsembleProfile {
+  Solo: 1;
+  S: number;
+  A: number;
+  T: number;
+  B: number;
+  VP: 0 | 1;
+  ranges?: Partial<Record<ChoirVoice | 'Solo', [number, number]>>;
+}
+
+export interface ArrangementFeedback extends MeasureLock {
+  kind: 'busy' | 'empty' | 'fragmented' | 'repeated' | 'harmony' | 'difficult';
+  partId?: string;
+}
+
 export interface ArrangementOptions {
+  /** Resolved inputs only. Reopening never reruns the recommendation policy. */
+  ensemble?: EnsembleProfile;
+  policy?: 'local-1';
+  upperMelody?: boolean;
+  trimIntroBars?: number;
+  /** Additional singers within each SATB section. */
+  divisi?: Array<'S' | 'A' | 'T' | 'B'>;
+  /** The unpitched source part to reduce for one vocal percussionist. */
+  vpSourceId?: string;
+  balladPhrasing?: 'source-phrases' | 'comping' | 'phrase-groups';
+  /** Source chants can retain the source form or turn long instrumental gaps into vocal transitions. */
+  sourceInterludes?: 'preserve' | 'compact';
+  /** Opt into phrase-responsive Soprano and Bass writing on the groove engine. */
   groovePhrasing?: 'responsive' | 'pulse';
+  /** Vary recurring bass figures without changing the rest of the groove plan. */
+  bassDevelopment?: 'phrase';
+  /** Assign the lower written vocal layers to S2 and, when needed, the choir. */
+  vocalSplit?: 'upper';
+  /** Let S2 answer a recurring instrumental figure between written vocals. */
+  sopranoRelay?: boolean;
+  /** Last original bar to sing, inclusive. Never truncate the source score. */
+  grooveEndBar?: number;
+  /** Opt in to corroborated keyboard/bass changes in scores without chord symbols. */
+  grooveHarmony?: 'written-blocks' | 'source-plan';
+  /** With source-plan harmony, let the inner voices sing the band's written add9/6 colour;
+   * 'open' skips a colour a semitone from the chord's third (minor add9). */
+  harmonyColours?: 'printed' | 'open';
+  /** Revoice one selected soprano phrase of the pulse arrangement. */
   sopranoPhrase?: MeasureLock;
+  /** Extend the selected soprano writing to phrases separated by lead breaths. */
   sopranoDevelopment?: 'whole-song';
-  sopranoEnsemble?: 'choir';
+  /** Groove engine: move Soprano entries and releases onto nearby choir entries. */
+  sopranoEnsemble?: 'choir' | 'plain';
+  /** Groove engine: hold inner voices through chord changes ('static', the
+   * old behaviour) or re-voice and re-articulate them so every chord is heard. */
+  harmonyTexture?: 'static' | 'colored';
+  /** Groove engine: 'source' keeps the source bass's own rests; unset fills a
+   * chord that the source bass does not cover with that chord's bass note. */
+  bassContinuity?: 'source' | 'chord';
+  /** Frozen creative input for a reproducible groove or lyrical pilot. */
   formPlan?: { model: string; inputSHA256: string; sections: ArrangementSectionPlan[] };
+  /** Zero (or omitted) uses the original voicing. */
   variant?: number;
   preset: 'satb' | 'ssaa' | 'ttbb' | 'solo-satb';
   style: 'pop' | 'choral' | 'jazz';
@@ -190,6 +425,8 @@ export interface ArrangementOptions {
   percussion: boolean;
   transpose: number;
   leadPartId?: string;
+  /** Permission to sing model-flagged notes. Listener-rejected notes still stay unassigned. */
+  leadOwnershipPolicy?: 'include-unverified';
   /** Solo + SATB only. Unset keeps the default arrangeV2 path. */
   engine?: ArrangementEngine;
   /** source-chant: source parts whose notes supply harmony evidence. */
@@ -207,6 +444,9 @@ export interface ArrangementReport {
   warnings: string[];
   changes: string[];
   ranges: Array<{ partId: string; low: number; high: number; violations: number }>;
+  /** Source beats and note IDs considered during generation, before restoring accepted bars. */
+  leadOwnership?: LeadOwnership & { policy: 'omit-unverified' | 'include-unverified';
+    branchPhrases?: {firstBar:number;lastBar:number;branch:VocalReviewSide;notes:number}[] };
   breathing?: Array<{
     partId: string;
     longestPhraseSeconds: number;
@@ -236,6 +476,7 @@ export interface ScoreProject {
   composer: string;
   tempo: number;
   timeSignature: [number, number];
+  meterDisplay?: 'common' | 'cut' | 'hidden';
   key: string;
   measures: number;
   parts: ScorePart[];
@@ -250,11 +491,15 @@ export interface ScoreProject {
     tempo?: number;
   };
   arrangement?: {
-    options: ArrangementOptions;
-    report: ArrangementReport;
-    plan?: ArrangementPlan;
-    revision?: number;
+    options: ArrangementOptions; report: ArrangementReport; plan?: ArrangementPlan; revision?: number;
+    decision?: { reason: string; considered: number; preview: MeasureLock };
+    /** Explicit singer choice, independent of whichever version is being auditioned. */
+    preferred?: boolean;
+    feedback?: ArrangementFeedback[];
+    /** Locked ranges use the displayed arrangement's measure numbers. */
     locks?: MeasureLock[];
+    /** Source measure by displayed bar; null or a missing tail entry marks a newly added bar. */
+    measureMap?: Array<number | null>;
   };
   createdAt: string;
   updatedAt: string;
@@ -267,9 +512,22 @@ export interface ScoreProject {
   };
 }
 
+/** A visible rest supplied by engraving for an unfilled interval. */
+export interface WrittenRest {
+  start: number;
+  duration: number;
+  clef: Clef | 'tab';
+  staff?: number;
+  voice?: string;
+}
+
 export interface AbcRenderResult {
   abc: string;
+  hasGraceHeads?: boolean;
   noteMap: Record<number, { partId: string; noteId: string }>;
+  writtenRests?: Record<number, { partId: string; noteId: string; writtenRest: WrittenRest }>;
+  /** Explicit event connections, separate from automatic duration-splitting ties. */
+  connections?: Array<{ partId: string; fromId: string; toId: string; kind: 'tie' | 'slur' }>;
   /** Silent, timed chord-annotation lane, included in staffMap for ABC track mapping. */
   harmonyVoiceId?: string;
   staffMap?: Array<{ partId: string; staffNumber: number; clef: Clef; voiceIds: string[] }>;
@@ -282,7 +540,19 @@ export interface AbcRenderResult {
   warnings?: string[];
   noteSegments?: Record<
     number,
-    { partId: string; noteIds: string[]; start: number; duration: number; midiPitches?: number[] }
+    {
+      partId: string;
+      noteIds: string[];
+      start: number;
+      duration: number;
+      midiPitches?: number[];
+      graceHeads?: Array<{ type: NonNullable<GraceNote['type']>; duration: number; dots: number; slurToHost: boolean }>;
+      graceHostIndex?: number;
+      marks?: Array<{ noteId: string; articulation?: NoteArticulation; ornament?: NoteOrnament }>;
+      arpeggioDirection?: NoteEvent['arpeggioDirection'];
+      /** The original playback span when this glyph uses an inferred rhythm. */
+      measured?: { start: number; duration: number };
+    }
   >;
 }
 

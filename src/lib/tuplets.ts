@@ -10,6 +10,8 @@
 import type { NoteEvent, ScoreProject } from './types';
 import { beatsPerBar } from './music';
 import type { Selection } from './editor';
+import { vocalRhythmEditAllowed } from './vocalRhythmGuard';
+import { getNotationStaffs } from './engraving';
 
 const EPS = 1e-6;
 const round = (beat: number) => Math.round(beat * 960) / 960;
@@ -127,6 +129,114 @@ export function makeTuplet(
   next.measures = Math.max(next.measures, Math.ceil((end - EPS) / bar));
   next.updatedAt = new Date().toISOString();
   return { project: next, changed, attacks: groups.length, warnings };
+}
+
+/** User-directed spelling of three existing attacks inside one fixed quarter beat.
+ * Unlike makeTuplet, the first note's old value cannot shorten the whole phrase. */
+export function fitOneBeatTriplet(project: ScoreProject, targets: Selection[]): RhythmChange {
+  const part = project.parts.find((p) => p.id === targets[0]?.partId);
+  const ids = new Set(targets.map((t) => t.noteId));
+  if (
+    !part ||
+    targets.length !== 3 ||
+    ids.size !== 3 ||
+    targets.some((t) => t.partId !== part.id || t.writtenRest)
+  )
+    throw new Error('请选同一声部中恰好三个已有起音。');
+  // Select by stable ID, not by rounding a performed onset to a MIDI tick.
+  const selected = part.notes.filter((n) => ids.has(n.id)).sort((a, b) => a.start - b.start);
+  if (
+    part.role === 'percussion' ||
+    selected.length !== 3 ||
+    selected.some((n) => laneOf(n) !== laneOf(selected[0]))
+  )
+    throw new Error('保留一拍需要同一声部的三个单音；不改和弦、休止或打击乐。');
+  const end = (n: NoteEvent) => n.start + n.duration;
+  if (
+    selected.some(
+      (n) =>
+        n.midi === null ||
+        n.velocity <= 0 ||
+        !Number.isFinite(n.duration) ||
+        n.duration <= 0 ||
+        n.sourceTuplet ||
+        n.graceBefore?.length ||
+        n.ornament ||
+        n.articulation ||
+        n.fermata ||
+        n.arpeggio ||
+        n.tieTo ||
+        n.slurTo,
+    ) ||
+    part.notes.some((n) => (n.tieTo && ids.has(n.tieTo)) || (n.slurTo && ids.has(n.slurTo)))
+  )
+    throw new Error('所选段含空音、连线或已有装饰，不能按三个独立发音均分。');
+  const from = selected[0].start,
+    to = from + 1,
+    bar = beatsPerBar(project),
+    barIndex = Math.floor((from + EPS) / bar);
+  const localBeat = from - barIndex * bar;
+  if (
+    Math.abs(localBeat - Math.round(localBeat)) > EPS ||
+    Math.abs(end(selected[2]) - to) > EPS ||
+    selected.slice(1).some((n, i) => Math.abs(n.start - end(selected[i])) > EPS) ||
+    barIndex !== Math.floor((to - EPS) / bar) ||
+    to > project.measures * bar + EPS
+  )
+    throw new Error('请选择首尾正好占一个四分拍、当中没有休止的三音；不会合上气口或挪动落音。');
+  if (
+    part.notes.some(
+      (n) => laneOf(n) === laneOf(selected[0]) && !ids.has(n.id) && n.start < to - EPS && end(n) > from + EPS,
+    ) ||
+    !vocalRhythmEditAllowed(project, part, from, to, [...ids], selected[0].staff ?? 1) ||
+    project.source.analysis?.graceSpellings?.pairs.some(
+      (p) =>
+        p.partId === part.id &&
+        [p.prefix.id, p.host.id, p.donor?.id].some((id) => id !== undefined && ids.has(id)),
+    )
+  )
+    throw new Error('选区有重叠、受保护的主唱判断或演奏标记；乐谱保持原样。');
+  const changes = new Map<string, NoteEvent>();
+  selected.forEach((n, i) => {
+    const start = from + i / 3;
+    if (Math.abs(n.start - start) <= EPS && Math.abs(n.duration - 1 / 3) <= EPS) return;
+    const after: NoteEvent = { ...n, start, duration: 1 / 3, origin: 'manual' };
+    delete after.confidence;
+    delete after.retainedLeadEvent;
+    changes.set(n.id, after);
+  });
+  if (!changes.size) return { project, changed: 0, attacks: 3, warnings: [] };
+  const notes = part.notes
+    .map((n) => changes.get(n.id) ?? n)
+    .sort((a, b) => a.start - b.start || (a.midi ?? 0) - (b.midi ?? 0));
+  const next = {
+    ...project,
+    parts: project.parts.map((p) => (p === part ? { ...part, notes } : p)),
+    updatedAt: new Date().toISOString(),
+  };
+  return { project: next, changed: changes.size, attacks: 3, warnings: [] };
+}
+
+/** One notated voice is audible. Tempo instructions on silent staves still govern the performance. */
+export function tripletAuditionScore(project: ScoreProject, target: Selection): ScoreProject {
+  const part = project.parts.find((p) => p.id === target.partId);
+  const first = part?.notes.find((n) => n.id === target.noteId);
+  if (!part || !first) throw new Error('未找到所选声部的音符。');
+  const staff = first.staff ?? 1;
+  const parts = project.parts.map((p) =>
+    p !== part
+      ? { ...p, notes: [], muted: true, solo: false }
+      : {
+          ...p,
+          staves: getNotationStaffs(part).filter((s) => s.number === staff),
+          notes: part.notes.filter((n) => laneOf(n) === laneOf(first)),
+          muted: false,
+          solo: true,
+          pan: 0,
+          volume: part.volume || 0.8,
+        },
+  );
+  return { ...project, parts };
 }
 
 /** Undo a tuplet: give each attack its plain written value, laid end to end. */

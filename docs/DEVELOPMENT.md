@@ -1,5 +1,39 @@
 # Development map
 
+## 排练控件
+
+速度栏一直保留可直接键入的 BPM 数字（支持小数）：Enter 或离开输入框提交，Esc 取消。横拖「速度」是另一条入口；只在松手时改工程。拖动声部音量则即时改监听增益，松手才写工程。切分谱和隐藏休止声部只改阅览，不等于静音或选用了某个编配。
+
+工作台「试听与调整」和盲评页的版本分段控件沿用各自原有的拍位/段落映射。对于已有的本地 HTML 对照页，见[保留原页并生成新版控件副本](../third-party/react-bits/README.md)。正式构建不依赖外部 CDN。
+
+「属性 → 校对」与「下一处」、方括号快捷键共用当前分谱和原谱筛选后的可定位问题，每页 30 项。方向键浏览，Enter 定位。只有绑定音符的项目提供编辑，只有有音高的音符提供试听。声域统计独立显示。「谁来唱」下方的「歌手音域」可试唱上下限。未自定义时显示常规参考值，主唱保持原谱。滚轮只改候选，点「听参考音」才发声，点「采用」才设为自定义。锁段可听不可改。
+
+导入框分别显示「识别」和「打开工程」。等待速度确认或打开失败都不表示识谱失败；重试打开复用已有结果。普通编辑提示在悬停、聚焦或页面隐藏时暂停，关闭提示不影响剪贴板。清空选区立即写入一次撤销历史，原按钮提供约五秒的就地撤销；时间到后仍可用工具栏或 ⌘/Ctrl+Z 撤销。后续改谱、换选区或换工程不能借旧按钮撤销新操作。
+
+### 控件适用范围与体验步骤
+
+以下按用户任务整理。编配试听、阅谱、实时监听和改写工程分别维护自己的状态。用带对照版本和锁段的固定试听副本试操作，关闭或刷新即回到原文件。导入与试改音域另用普通工作台和未锁的工程。
+
+| 操作 | 实际入口与体验 | 跨页面处理 |
+| --- | --- | --- |
+| 同段换版 | 阿卡贝拉谱 → 试听与调整。跳到两个版本都有的小节，再点或拖版本条，检查播放位置 | 工作台和 review/arrangements 已共用 VersionSwitch。旧的独立 HTML 由 review:controls 生成副本。原曲和编配是不同文档，保留页签 |
+| 改速度 | 底栏横拖「速度」，或点 BPM 数字输入小数，Enter 提交，Esc 取消 | 工作台、排练室共用 TransportBar。导入速度可以留空，半速记谱会改谱面，均保留原有操作 |
+| 看分谱 | 谱面上方「完整总谱」选一个声部，再切回 | 工作台和排练室共用 GlideSelect。排练侧栏保留独唱和声域信息。盲评声部会切音轨，调整声部会改谱，两者不接阅谱状态。对话框内的菜单和提示挂到最近的弹窗，菜单以手动 popover 进入顶层 |
+| 隐藏空谱表 | 多声部完整总谱 → 隐藏休止声部，查看有整行休止的谱行 | 与分谱共用显示逻辑，保留全部声音。跟随播放同时执行跳转，继续使用动作按钮 |
+| 混音 | 左上声部 → 拖动推子，M 静音，S 独奏 | 实时监听，松手写工程。全曲定位条带小节和密度信息，保留时间轴 |
+| 看快捷键 | 写谱栏悬停、键盘聚焦或触屏长按图标 | 谱面操作、连音及记谱声部共用提示。时值有即时预览和可见键位，避免再盖一层 |
+| 定位问题 | 属性 → 校对。方向键移动，Enter 定位，回到队列后按下一处 | 原曲、编配、原谱筛选与工具栏共用可定位问题的顺序。每页 30 项，可跨页。没有音符锚点时只定位小节，纯原图事项留在原谱对照 |
+| 试唱音域 | Solo + SATB → 歌手音域 → 点最低音或最高音旁的扬声器，听参考音，取消或采用 | 自定义后也可直接选音。取消回到原按钮。勾选前可试唱，锁段只读。音符升降会立即写谱，保留原有操作 |
+| 选一个值 | 每段小节数、音色、编配、调整、导入、校对、原谱页、属性、符号分类及导出 | FieldSelect 与分谱共用 GlideSelect 菜单，沿用原表单的值、禁用项与 change 处理。方向键浏览，Enter 选定，Esc 只关闭当前菜单。触屏表单使用系统选择器。独立盲评页依赖原生表单校验和音轨时间映射，保留原生字段 |
+| 开关 | 隐藏休止声部、预备拍、可疑音符高亮、导入文字和编配选项 | 共用 SettingSwitch。伴奏多选、分部选择、导出附件、核对确认和自定义音域勾选保留复选框。跟随、循环和节拍器是带定位或播放行为的按钮 |
+| 看任务进度 | 普通工作台导入 PDF，观察识别与打开工程两步。异步导出看编码状态 | 共用 JobStateLine。即时导出不造进度，打开失败复用原结果 |
+| 收起操作提示 | 选段复制后悬停、下滑或关闭提示 | 普通消息共用 SwipeToast，影响继续操作的错误保留处理入口 |
+| 撤销清空 | 同声部先点首音，再按 Shift 点末音，范围条清空后点撤销清空 | 仅当前操作有短时撤销，超时仍可用全局撤销。删除工程不能套用此机制 |
+
+### 回归检查
+
+用相同源谱切换完整总谱和分谱，逐一比较「下一处」分母和属性校对数量。在第二页选中一项后去下一处，再打开属性，核对位置、类型与目标声部。未定位前浏览不移动播放头。分别检查仅有小节、休止符、可发声音符三种情况。焦点移到连音或声部编号时只解释操作，不触发写谱。
+
 ## Application
 
 - `src/App.tsx`: separate source/arrangement documents, history, editor and rehearsal.
@@ -130,6 +164,21 @@ reports recovered same-pitch re-attacks. For keyboards it reports sustained-bass
 coverage, sub-beat low notes and arpeggio marks. These numbers support a review;
 they are not musical acceptance.
 
+## Keeping changes on a shared baseline
+
+Start independent work from a freshly fetched `origin/main` and target the PR
+at `main`. When a change needs an unmerged parent, name that dependency in
+the PR. Once the parent lands, check the child's base, remaining diff and CI
+against `main` before starting another dependent change.
+
+At handoff, record the tested SHA, the actual target branch and any local-only
+work. To verify an existing stack, fetch the refs and run
+`git merge-base --is-ancestor <head-sha> origin/main` for each PR. Exit 0
+confirms that commit is reachable. For a squash merge, trace the original
+head to the PR that superseded it and compare the two trees at that merge.
+Keep any unmatched work open. A green check on a feature branch only covers
+the base tested by that run.
+
 ## Parallel worktrees
 
 Several checkouts can each run a formal Coro without sharing a stale backend.
@@ -249,3 +298,114 @@ separate recognition errors from notation errors. A local inference run, browser
 tests and model-free CI are different evidence and should be reported separately.
 All downloaded recordings, labels and per-note outputs remain in ignored `data/`:
 no explicit upstream dataset license was found, so do not redistribute them.
+
+### Cross-song arrangement auditions
+
+Use one project-independent corpus file under ignored `work/`. Both `dev` and
+`holdout` are arrays. Every entry needs a unique `id` and composition-level
+`workId`. Put all editions, covers and transpositions of a work in the same
+split. Development entries also carry `title`, `path` (relative to the
+corpus), zero-based imported `leadIndex`, a short `feature` to listen for,
+source provenance and preferably `sourceSha256`. Holdouts can be metadata
+only. Already studied reference arrangements and locked regression songs are
+outside the unseen set. Keep the corpus, source material, votes and renders local.
+
+With Node 22 and a running local Coro dev server:
+
+```sh
+node scripts/draft-auditions.mjs work/round/corpus.json output/round
+node scripts/plan-audition.mjs output/round/drafts/SONG_ID
+node scripts/plan-audition.mjs output/round/drafts/SONG_ID work/round/decision.json output/round/candidates/SONG_ID
+node scripts/render-auditions.mjs output/round/drafts/SONG_ID output/round/candidates/SONG_ID
+```
+
+The first command uses the workbench V2 rule arranger with one selected Solo,
+SATB, medium difficulty and no VP or transposition. It checks the Solo against
+the imported events and saves both scores in a Coro project bundle. The second
+command prints the source meter, tempo, phrase ranges, lyrics-onset counts,
+transposition-invariant repeated phrase candidates and internal Solo breaks
+with pitched accompaniment. An imported tempo represents the written timeline.
+These commands do not measure a recording's groove or infer emotion.
+
+For the controlled planning comparison, a planner supplies a JSON object with
+`model` (actual planner identity), `sourceSha256` and `decisions`. For each
+chosen break give its exact `first` and `last` bar, `energy` from 1 to 5,
+`texture`, `bass` and a musical `rationale`. Supported textures and bass
+patterns are declared in `ArrangementSectionPlan`. The runner validates
+boundaries and settings, calls the same realizer, and checks the complete Solo,
+chords, ensemble, tempo, program and mixer settings against the baseline.
+It saves the submitted decisions with the resulting score. Voice leading,
+breathing and expression near a new boundary may also change. Model decisions
+in the first experiment were supplied by the local development session. The
+workbench has no automatic hosted-model dependency.
+
+Render every draft and candidate to completion, then publish a fresh listening
+order. These examples create different persistent round identities:
+
+```sh
+node scripts/review-auditions.mjs work/round/corpus.json output/round/first.json
+node scripts/review-auditions.mjs work/round/corpus.json output/round/blind.json FIRST_ID SECOND_ID
+```
+
+Open `/review/arrangements.html?manifest=/output/round/blind.json` on the
+local Coro server. The single-version page evaluates the rule first draft. In
+a comparison the labels are shuffled per work and stored once. Rate each
+version for rehearsal readiness and editing time, then reveal the identities.
+Export the scores before clearing browser storage. The mix and each isolated
+voice have individually matched loudness. Relative part balance is heard in
+the mix. Rehearse with people to judge whether the lines work.
+
+Freeze a candidate, its planner and the singer settings after development
+listening. Only then obtain the four unseen scores. Preserve the first render
+and its independent rating before taking natural-language feedback. Save each
+of at most two revised proposals and ratings under new version directories.
+Report readiness, estimated editing time and where the assessment changed for
+each song. Keep the actual ensemble and any missing source evidence explicit.
+
+To stage the held-out run after choosing a method, write a local policy JSON
+with `mode` (`rule`, `internal-breaks` or `whole-song`), fixed `instructions`
+and the exact `model` identity for a model experiment. The freeze command
+reads identities only. Following a freeze, add the four admitted source paths,
+checksums and lead indices to the existing holdout records.
+
+```sh
+node scripts/audition-freeze.mjs work/round/corpus.json work/round/policy.json work/round/freeze.json
+node scripts/draft-auditions.mjs work/round/corpus.json output/sealed --frozen work/round/freeze.json
+```
+
+A rule-only freeze produces the first scores under `first/`. A model freeze
+produces `holdout-inputs/` and includes the policy in each planner brief. Run
+the frozen planner once per input and apply its response with
+`plan-audition.mjs` into `first/ID`. Whole-song responses may give an ordered
+`sections` array instead of `decisions`; the runner validates every section's
+label, kind, writing, rationale and complete contiguous coverage. The source,
+method and model identity must match. Revisions use the original input, a new
+response containing the singer's verbatim `feedback`, a fresh output directory
+and the previous candidate directory as the fourth argument. The receipt links
+to the previous score by hash and allows at most two sequential revisions.
+The freeze covers local planner/realizer code, declared instructions and work
+membership. An external model's weights and repeated service behavior need
+their own pinned model identifier or local checkpoint.
+
+A rule first draft can freeze a separate `calibrationMode` and
+`calibrationModel` in advance. Name the held-out revision directories
+`r1/ID` and `r2/ID`. Publish the independent listening page for each round
+with `review-auditions.mjs CORPUS NEW_MANIFEST --frozen FREEZE first` (or
+`r1`, `r2`). The command checks the source, freeze and calibration round.
+
+The first controlled cohort fixes Solo + SATB. Track the other roster cases
+independently: with SSATTB, two singers sharing a register need distinct
+musical jobs and staggered breathing; without a dedicated Solo, check who
+carries each phrase across hand-offs; with a VP, audition the bass and
+percussion together for coincident accents. Compare each written line with
+the individual singer's supplied comfortable range before using a generic
+range. A changing meter or tempo, swing, lyric stress and any harmony heard
+only in the recording require additional source evidence. Record gaps in
+coverage alongside each result. These are separate evaluation conditions;
+a five-part listening preference does not validate those cases.
+
+### 编配试听谱的节奏复核
+
+在项目根目录运行 `npm run audit:notation -- --manifest <试听清单.json> --out <本地报告.json>`。可以重复传入 `--manifest`，相同编配只检查一次。加上 `--revision <提交 SHA>` 可用同一批工程复查旧导出器。清单、成谱和报告保存在本地。
+
+报告逐声部对照书面音符、ABC 实际解码出的播放事件和 MusicXML 回读结果，检查每小节总长、音高、起音与收音。报告也标出极短音符、休止与孤立连音的位置，方便回到源谱判断。遇到碎音先追查原始起音、收音和附近声部的节拍，再看谱面是否把一个发声事件拆成了多枚记号。原有起音、实际断奏和有依据的三连音都应单独复核。

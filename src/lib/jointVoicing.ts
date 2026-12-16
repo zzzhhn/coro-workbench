@@ -152,6 +152,18 @@ export function realizeJointVoicing(source: ScoreProject, span: { first: number;
             // extensions; allow augmented/diminished structures actually present.
             const shapes = [[0, 4, 7], [0, 3, 7], [0, 3, 6], [0, 4, 8]];
             if (upper.size === 3 && [...upper].some(root => shapes.some(shape => shape.every(d => upper.has(pc(root + d)))))) vertical -= 5;
+          } else {
+            // Even when the harmony is read rather than inferred, an unrepresented
+            // chord tone is a thinner voicing. Prefer covering the printed palette
+            // before doubling a tone; never add a pitch the source does not have.
+            const upper = new Set(current.slice(0, 3).filter((p): p is number => p !== null).map(pc));
+            vertical += Math.max(0, Math.min(3, chordPcs.size) - upper.size) * (solo.length ? 5 : 9);
+            // A third or seventh carries the chord's quality; a missing one is
+            // more damaging than a missing fifth.
+            const bass = bassClass(chord);
+            for (const member of chordPcs) {
+              if ([3, 4, 10, 11].includes(pc(member - bass)) && !upper.has(member)) vertical += solo.length ? 3 : 6;
+            }
           }
           // Solo silence increases responsibility for harmonic identity. With
           // four singers, prioritize third/seventh before optional color tones.
@@ -163,7 +175,10 @@ export function realizeJointVoicing(source: ScoreProject, span: { first: number;
           if (!harmony && seventh !== undefined && !pcs.has(seventh)) vertical += solo.length ? 0.5 : 2;
           // Doubling a root/fifth is legitimate. Demanding four different pitch
           // classes at every instant flattens melodic gestures into chord filling.
-          vertical += Math.max(0, Math.min(3, active.length, chordPcs.size) - pcs.size) * (solo.length ? 2 : 4);
+          // With four singers and a palette of four or more tones, a repeated
+          // tone where an unused chord member is reachable is a real loss.
+          const reach = Math.min(active.length, chordPcs.size);
+          vertical += Math.max(0, reach - pcs.size) * (active.length === 4 ? (solo.length ? 3 : 7) : (solo.length ? 2 : 4));
         }
         // Limit repeated parallel perfect intervals without prohibiting useful
         // stylistic parallels or sacrificing a phrase's melodic contour.

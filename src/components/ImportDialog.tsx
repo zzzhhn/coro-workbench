@@ -1,3 +1,5 @@
+import { SettingSwitch } from './rehearsal/SquishSwitch';
+import { FieldSelect } from './rehearsal/GlideSelect';
 import { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
@@ -11,6 +13,7 @@ import {
   Waveform,
 } from '@phosphor-icons/react';
 import Modal from './Modal';
+import { JobStateLine } from './rehearsal/flow/JobStateLine';
 import {
   analyzeAudio,
   cancelJob,
@@ -31,6 +34,7 @@ import './workflows.css';
 interface Props {
   onClose: () => void;
   onImport: (project: ScoreProject) => Promise<boolean>;
+  onAudioResult?: (project: ScoreProject) => Promise<boolean>;
   onDemo: () => void;
   onWorkspace: (workspace: WorkspaceState) => Promise<boolean>;
 }
@@ -49,6 +53,8 @@ const stageLabels: Record<string, string> = {
   separating: '分离音轨',
   transcribing: '逐轨转谱',
   'voice-verification': '核对主唱音高',
+  'separator-crosscheck': '交叉核对声部分配',
+  'solo-identity-routing': '核对新 Solo 中未分配的发音',
   harmony: '从伴奏辨识和弦',
   'vocal-notes': '重建主唱词音节奏',
   multi: '联合识别伴奏声部',
@@ -58,7 +64,7 @@ const stageLabels: Record<string, string> = {
   complete: '转谱完成',
 };
 
-export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }: Props) {
+export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo, onWorkspace }: Props) {
   const input = useRef<HTMLInputElement>(null);
   const parsedFile = useRef<{ workspace: WorkspaceState } | { project: ScoreProject } | undefined>(undefined);
   const [file, setFile] = useState<File>();
@@ -67,6 +73,8 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
   const [quality, setQuality] = useState<'auto' | 'raw'>('auto');
   const [chosenDecoder, setChosenDecoder] = useState<VocalDecoder>();
   const [verification, setVerification] = useState<'full' | 'sampled'>('full');
+  const [vocalCrosscheck,setVocalCrosscheck] = useState(false);
+  const [branchScores,setBranchScores] = useState(false);
   const [tempo, setTempo] = useState('');
   const [lyricsLrc, setLyricsLrc] = useState('');
   const [maxSeconds, setMaxSeconds] = useState(600);
@@ -81,6 +89,7 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
   const [completedJob, setCompletedJob] = useState<AnalysisJob | OmrJob>();
   const [needsTempo, setNeedsTempo] = useState(false);
   const [opening, setOpening] = useState(false);
+  const [openFailed, setOpenFailed] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [canDismiss, setCanDismiss] = useState(false);
   const [tempoChoice, setTempoChoice] = useState('');
@@ -115,6 +124,11 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
     // Older backends report only Audiveris without a per-engine table.
     return engines ? Boolean(engines[name]?.ready) : name === 'audiveris' && Boolean(engine.ready);
   };
+  const homrReady = omrReady('homr');
+  const audiverisReady = omrReady('audiveris');
+  const activeOmrEngine = omrEngine === 'auto'
+    ? (homrReady ? 'homr' : audiverisReady ? 'audiveris' : undefined)
+    : omrEngine;
   const phonemeReady = ready('phonemeNotes') && ready('quality');
   const rosvotReady = ready('vocalNotes') && ready('quality');
   const gameReady = ready('game') && ready('demucs') && ready('quality');
@@ -200,12 +214,14 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
     setLastPage('');
     setJob(undefined);
     setCompletedJob(undefined);
+    setOpenFailed(false);
     setNeedsTempo(false);
   };
   const openResult = async (result: AnalysisJob | OmrJob, bpm?: number) => {
     if (openingResult.current) return;
     openingResult.current = true;
     setOpening(true);
+    setOpenFailed(false);
     setError('');
     try {
       const project =
@@ -215,9 +231,14 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
             ? result.project
             : undefined;
       if (!project) throw new Error('任务未返回可读取的乐谱。');
-      if (await onImport(project)) forgetPending(result.id);
-      else setError('当前工程未能切换。识别结果已保留，可以重试打开。');
+      const open = jobKind.current === 'audio' && onAudioResult ? onAudioResult : onImport;
+      if (await open(project)) forgetPending(result.id);
+      else {
+        setOpenFailed(true);
+        setError('当前工程未能切换。识别结果已保留，可以重试打开。');
+      }
     } catch (cause) {
+      setOpenFailed(true);
       setError(cause instanceof Error ? cause.message : '打开识别结果失败。');
     } finally {
       openingResult.current = false;
@@ -230,6 +251,11 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
     if (current.status === 'complete') {
       activeJob.current = undefined;
       setBusy(false);
+      if (!(('musicxml' in current && current.musicxml) || ('project' in current && current.project))) {
+        forgetPending(current.id);
+        setError('任务未返回可读取的乐谱。请重新识别。');
+        return;
+      }
       setCompletedJob(current);
       if ('musicxml' in current && current.musicxml && !omrHasWrittenTempo(current)) {
         setTempoChoice('');
@@ -254,6 +280,7 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
         forgetPending(id);
         activeJob.current = undefined;
         setBusy(false);
+        setJob(undefined);
         setError('本地引擎找不到上次任务。请重新选择文件。');
         return;
       }
@@ -313,9 +340,9 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
         ? await recognizeScore(file, {
             firstPage,
             lastPage: lastPage ? Number(lastPage) : undefined,
-            readText: omrEngine === 'audiveris' ? readText : false,
+            readText: activeOmrEngine === 'audiveris' && readText,
             engine: omrEngine,
-            textLayer: omrEngine !== 'audiveris' && textLayer,
+            textLayer: activeOmrEngine === 'homr' && textLayer,
           })
         : await analyzeAudio(file, {
             mode,
@@ -325,6 +352,8 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
             decoder: requestDecoder,
             lyricsLrc: requestDecoder === 'game' ? lyricsLrc : undefined,
             verification: separateAuto ? verification : 'full',
+            vocalCrosscheck: mode==='multi' && requestDecoder==='game' && ready('separatorCrosscheck') && vocalCrosscheck,
+            branchScores: mode==='multi' && requestDecoder==='game' && branchScores,
           });
       activeJob.current = created.id;
       try {
@@ -365,11 +394,22 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
     if (!completedJob) return;
     forgetPending(completedJob.id);
     setCompletedJob(undefined);
+    setOpenFailed(false);
     setNeedsTempo(false);
     setJob(undefined);
     setError('');
   };
   const processing = busy || opening || stopping;
+  const omr = job ? jobKind.current === 'omr' : imageScore;
+  const recognition = omr ? '识别谱页' : '音频转谱';
+  const recovering = job?.stage === '恢复任务';
+  const jobState = completedJob ? 'done' : job?.status === 'cancelled' ? 'cancelled'
+    : job?.status === 'error' || job?.status === 'complete' ? 'failed'
+    : !job || recovering || job.status === 'queued' ? 'pending' : 'running';
+  const percent = jobState === 'running' && Number.isFinite(job?.progress) ? Math.max(0, Math.min(100, Math.round(job!.progress))) : undefined;
+  const omrStages: Record<string, string> = { preparing: '准备谱页', resampling: '调整谱页分辨率', recognizing: '识别谱页', transcribing: '识别谱页', 'reading-text': '读取歌词与和弦', merging: '合并谱页', routing: '整理声部' };
+  const phase = !job ? '正在提交文件…' : recovering ? '正在核实上次任务…' : jobState === 'done' ? '结果已就绪'
+    : jobState === 'failed' ? '未取得可用结果' : jobState === 'cancelled' ? '已取消' : (omr ? omrStages[job.stage] : undefined) ?? stageLabels[job.stage] ?? job.stage;
   const showFile = !processing && !completedJob;
   const showAudioOptions = showFile && file && !scoreFile && !imageScore;
   const audioSummary = mode === 'multi' ? '多声部总谱' : mode === 'separate' ? '分轨转谱' : '直接转谱';
@@ -495,7 +535,7 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
           <div className="import-settings">
             <label>
               分析长度
-              <select
+              <FieldSelect
                 value={maxSeconds}
                 onChange={(event) => setMaxSeconds(Number(event.target.value))}
                 disabled={busy}
@@ -505,7 +545,7 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
                 <option value={180}>前 3 分钟</option>
                 <option value={300}>前 5 分钟</option>
                 {mode === 'multi' && <option value={600}>完整歌曲 · 最长 10 分钟</option>}
-              </select>
+              </FieldSelect>
             </label>
             <label>
               速度提示 <span>可选</span>
@@ -523,7 +563,7 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
           <p className="subtle-note">首轮按恒定速度和 4/4 拍生成草稿。可在谱面调整，原音频也会保留。</p>
           <label className="field-label">
             转写版本
-            <select
+            <FieldSelect
               aria-label="转写整理版本"
               value={quality}
               onChange={(event) => setQuality(event.target.value as 'auto' | 'raw')}
@@ -535,13 +575,13 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
                   : '生成节拍 / 主旋律 / 钢琴整理提案（保留原始结果）'}
               </option>
               <option value="raw">旧引擎原始转写（不使用 GAME）</option>
-            </select>
+            </FieldSelect>
           </label>
           {separateAuto && (
             <>
               <label className="field-label">
                 主唱分段
-                <select
+                <FieldSelect
                   aria-label="主唱分段策略"
                   value={decoder}
                   onChange={(event) => setChosenDecoder(event.target.value as VocalDecoder)}
@@ -561,10 +601,10 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
                   <option value="standard">基础分段：较少音符，保留作对照</option>
                   <option value="legato">细节提案：时长约束分段，保留更多旋律变化</option>
                   <option value="acoustic">声学起止对照：保留更多音高变化，可能产生碎音</option>
-                </select>
+                </FieldSelect>
                 <small>
                   {decoder === 'game'
-                    ? '固定 Medium 8 步，分离人声后识别音高和起止，再推断记谱节奏。'
+                    ? '固定 Medium 8 步，从总人声提一条旋律候选，不区分成员。轮唱时可以换人接句，叠唱时可能跟到和声。'
                     : decoder === 'phoneme'
                       ? '需安装可选发音边界引擎。已用人工标注清唱对照，复杂混音仍需校对；不会生成歌词。'
                       : decoder === 'rosvot'
@@ -578,7 +618,7 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
               </label>
               <label className="field-label">
                 独立音高校验
-                <select
+                <FieldSelect
                   aria-label="主唱独立校验范围"
                   value={verification}
                   onChange={(event) => setVerification(event.target.value as 'full' | 'sampled')}
@@ -586,11 +626,19 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
                 >
                   <option value="full">完整核对所选分析段 · 较慢，标记模型分歧</option>
                   <option value="sampled">仅抽样核对 · 较快，未抽样部分未验证</option>
-                </select>
+                </FieldSelect>
                 <small>用另一模型核对分离后的主唱音高，不改写音符；模型一致不等于谱面准确。</small>
               </label>
             </>
           )}
+          {mode==='multi' && requestDecoder==='game' && <label className="check-option">
+            <input type="checkbox" checked={branchScores} disabled={busy} onChange={e=>setBranchScores(e.target.checked)}/>
+            <span>分别识谱：主唱分轨与伴唱分轨<br/><small>多跑一次人声识别，可按小节对照两份无词谱，不改当前 Solo。</small></span>
+          </label>}
+          {mode==='multi' && requestDecoder==='game' && ready('separatorCrosscheck') && <label className="check-option">
+            <input type="checkbox" checked={vocalCrosscheck} disabled={busy} onChange={e=>setVocalCrosscheck(e.target.checked)}/>
+            <span>本机非商业研究：交叉核对主唱/伴唱分轨<br/><small>额外跑一套模型，可能增加数分钟。若两者把同一声音分到相反声部，完整落在分歧段内的发音默认不进新 Solo；原谱保留，可单听核对。</small></span>
+          </label>}
           {requestDecoder === 'game' && (
             <details className="field-label">
               <summary>歌词辅助（可选）</summary>
@@ -677,13 +725,17 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
             <div className="import-settings">
               <label style={{ gridColumn: '1 / -1' }}>
                 识谱引擎
-                <select
+                <FieldSelect
                   aria-label="识谱引擎"
                   value={omrEngine}
                   onChange={(event) => setOmrEngine(event.target.value as OmrEngine)}
                   disabled={busy}
                 >
-                  <option value="auto">自动：homr 优先，失败时改用 Audiveris</option>
+                  <option value="auto">
+                    {homrReady && audiverisReady ? '自动 · 优先 homr，可回退到 Audiveris'
+                      : homrReady ? '自动 · homr'
+                      : audiverisReady ? '自动 · Audiveris（homr 未就绪）' : '自动选择可用引擎'}
+                  </option>
                   <option value="homr" disabled={!omrReady('homr')}>
                     {omrReady('homr')
                       ? 'homr：扫描 / 照片更稳，可读歌词与和弦'
@@ -691,29 +743,27 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
                   </option>
                   <option value="audiveris" disabled={!omrReady('audiveris')}>
                     {omrReady('audiveris')
-                      ? 'Audiveris：干净矢量谱，可尝试读歌词'
+                      ? 'Audiveris · 矢量乐队谱，按印刷谱表名和鼓件归轨'
                       : 'Audiveris · 未安装（scripts/setup-omr.sh）'}
                   </option>
-                </select>
+                </FieldSelect>
               </label>
             </div>
-            {omrEngine !== 'audiveris' && (
+            {activeOmrEngine === 'homr' && (
               <label className="check-option">
-                <input
-                  type="checkbox"
+                <SettingSwitch
                   checked={textLayer}
-                  onChange={(event) => setTextLayer(event.target.checked)}
+                  onChange={checked => setTextLayer(checked)}
                   disabled={busy}
                 />
                 读取歌词、和弦与声部名（homr，默认开启；照片和扫描仍可能读错字或错位，请对照原图校对）
               </label>
             )}
-            {omrEngine === 'audiveris' && (
+            {activeOmrEngine === 'audiveris' && (
               <label className="check-option">
-                <input
-                  type="checkbox"
+                <SettingSwitch
                   checked={readText}
-                  onChange={(event) => setReadText(event.target.checked)}
+                  onChange={checked => setReadText(checked)}
                   disabled={busy}
                 />
                 尝试文字 / 歌词 OCR（实验，仅 Audiveris）
@@ -723,7 +773,9 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
           <div className={`engine-status ${ready('omr') ? 'ready' : ''}`} role="status">
             <span className="status-dot" />
             {ready('omr')
-              ? `本地光学识谱已就绪 · ${[omrReady('homr') && 'homr', omrReady('audiveris') && 'Audiveris'].filter(Boolean).join(' + ')}`
+              ? omrEngine === 'auto' && !homrReady && audiverisReady
+                ? '自动识谱将使用 Audiveris · 本机 homr 未就绪'
+                : `本次识谱 · ${activeOmrEngine === 'homr' ? 'homr' : 'Audiveris'}`
               : healthError
                 ? '本地引擎未连接，请运行 npm start。'
                 : !health
@@ -750,25 +802,24 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
           </p>
         </div>
       )}
-      {busy && (
-        <div className="job-progress" role="status">
-          <div>
-            <strong>
-              {job ? (stageLabels[job.stage] ?? job.stage) : scoreFile ? '正在打开文件…' : '正在提交文件…'}
-            </strong>
-            {job && <span>{Math.round(job.progress)}%</span>}
-          </div>
+      {(busy || job) && (
+        <div className="job-progress">
+          <section role="status" aria-label="导入状态">
+            {!(scoreFile && !job) && <JobStateLine status={jobState} title={recognition} detail={phase} percent={percent} />}
+            <JobStateLine status={openFailed ? 'failed' : opening || (busy && scoreFile && !job) ? 'running' : 'pending'} title="打开工程"
+              detail={openFailed ? '打开失败，可重试' : opening || (busy && scoreFile && !job) ? '正在保存并打开…' : needsTempo ? '等待确认速度' : jobState === 'failed' || jobState === 'cancelled' ? '未打开' : '等待识别结果'} />
+          </section>
           {file && <p className="workflow-filename">{file.name}</p>}
-          {job && <progress value={job.progress} max={100} />}
+          {percent !== undefined && <progress value={percent} max={100} aria-label="识别进度" />}
           {job?.message && <p>{job.message}</p>}
-          {job && (
+          {busy && job && (
             <p>
               {canDismiss
                 ? '可以先返回工作台。稍后从工作台继续查看，刷新后也能恢复。'
                 : '本次任务无法在浏览器中保留，请保持窗口开启。'}
             </p>
           )}
-          {job && (
+          {busy && job && (
             <button className="text-button" disabled={stopping} onClick={() => void stop()}>
               {stopping ? '正在取消…' : jobKind.current === 'omr' ? '取消识谱' : '取消分析'}
             </button>
@@ -801,11 +852,6 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
           </label>
         </section>
       )}
-      {completedJob && !needsTempo && (
-        <p className="workflow-status" role="status">
-          {opening ? '正在保存当前工程并打开识别结果…' : '识别结果可重新打开。'}
-        </p>
-      )}
       {error && (
         <div className="error-message" role="alert">
           <WarningCircle size={19} />
@@ -825,7 +871,7 @@ export default function ImportDialog({ onClose, onImport, onDemo, onWorkspace }:
                 needsTempo ? void confirmTempo(tempoChoice === '') : void openResult(completedJob)
               }
             >
-              {opening ? '正在打开…' : needsTempo && !tempoChoice ? '以 100 BPM 打开' : '打开识别结果'}{' '}
+              {opening ? '正在打开…' : openFailed ? '重试打开' : needsTempo && !tempoChoice ? '以 100 BPM 打开' : '打开识别结果'}{' '}
               <ArrowRight size={18} />
             </button>
           </>

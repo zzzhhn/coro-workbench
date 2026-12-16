@@ -39,6 +39,12 @@ GAME source and ONNX weights are separate local assets; cloning this repository
 does not install them. Optional Mandarin LRC alignment additionally needs SOFA.
 ROSVOT below is a legacy comparison/rebuild engine, not the default GAME upload.
 
+PDF import uses the OMR engines installed on each computer. Check the
+`PDF 自动识谱首选引擎` line in `npm run doctor` after syncing a checkout.
+Fresh homr installations use checkpoint 617 because the upstream release
+removed the 566 encoder and decoder. Setup preserves verified 566 installations.
+The import dialog shows which engine Auto will use on this computer.
+
 Some installers download large public checkpoints. They do not upload music.
 `setup-audio.sh` creates the base `.venv`; quality, vocal-note and experimental
 engines have separate environments. The ROSVOT installer pins its source revision,

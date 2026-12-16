@@ -1,4 +1,10 @@
-import { unavailableArrangementMethod } from './arrangementEngines';
+import { arrangementMethods } from './arrangementEngines';
+import { arrangeWrittenChoir } from './writtenChoir';
+import { arrangeGroove } from './arrangeGroove';
+import { arrangeJazzBallad } from './arrangeJazzBallad';
+import { arrangeLyrical } from './arrangeLyrical';
+import { arrangeDivisi } from './arrangeDivisi';
+import { vocalPercussionPart } from './arrangeVocalPercussion';
 import type {
   ArrangementOptions,
   ArrangementReport,
@@ -9,6 +15,7 @@ import type {
 } from './types';
 import {
   beatsPerBar,
+  keyPitchNames,
   newId,
   normalizeKey,
   pitchName,
@@ -19,7 +26,12 @@ import {
 import { MIN_BREATH_SECONDS, planVocalBreaths, vocalPhrases } from './vocalBreathing';
 import { arrangeV2 as arrangeSoloSatb } from './arrangeV2';
 import { arrangeSourceChant } from './arrangeSourceChant';
+import { compactSourceInterludes, type InterludeContext } from './arrangeSourceInterludes';
+import { applyFormCuts, remapFormSections } from './arrangementForm';
 import { harmonyNoteDuration, minimumHarmonySeconds, planHarmonySlots } from './harmonyRhythm';
+import { upperMelody } from './arrangementAdvisor';
+import { relinkCopiedMelody } from './noteConnections';
+import { audioLeadOwnership, heldLeadTrackId, leadOwnershipForPart, leadOwnershipWarning, noEligibleLeadMessage, omitLeadInterval } from './leadOwnership';
 
 const EPSILON = 0.00001;
 const VOICE_COLORS = ['#b35c42', '#6e826e', '#5e8195', '#9a804e'];
@@ -77,6 +89,7 @@ function clampRegister(midi: number, range: [number, number]): number {
 }
 
 export function recommendLeadPart(project: ScoreProject): ScorePart | undefined {
+  const ownership = audioLeadOwnership(project);
   const candidates = project.parts
     .filter(
       (part) =>
@@ -110,6 +123,8 @@ export function recommendLeadPart(project: ScoreProject): ScorePart | undefined 
         humanLead,
       };
     });
+  if (ownership && !candidates.some(candidate => candidate.humanLead))
+    return project.parts.find(part => part.id === ownership.partId && part.role !== 'percussion');
   if (!candidates.length) return undefined;
   const maxCoverage = Math.max(...candidates.map((candidate) => candidate.coverage));
   const maxSpan = Math.max(...candidates.map((candidate) => candidate.span));
@@ -243,6 +258,9 @@ export function inferKey(project: ScoreProject): string {
 
 export function inferChords(project: ScoreProject): ChordEvent[] {
   const barLength = beatsPerBar(project);
+  // Flat keys read Db and Gb, not C# and F#. Other keys keep the familiar
+  // mixed spelling (Bb, Eb, Ab with F#, C#) so C major never prints A#.
+  const roots = keyPitchNames(project.key)[1] === 'Db' ? keyPitchNames(project.key) : PITCHES;
   const result: ChordEvent[] = [];
   const templates: Array<{ suffix: string; intervals: number[]; penalty: number }> = [
     { suffix: '', intervals: [0, 4, 7], penalty: 0 },
@@ -296,7 +314,7 @@ export function inferChords(project: ScoreProject): ChordEvent[] {
     result.push({
       start,
       duration: barLength,
-      symbol: PITCHES[best.root] + best.suffix,
+      symbol: roots[best.root] + best.suffix,
       pitches: best.intervals.map((interval) => 48 + best.root + interval),
       confidence: Math.round(certainty * 100) / 100,
     });
@@ -446,13 +464,105 @@ function mergeSustains(notes: NoteEvent[]): NoteEvent[] {
   return result;
 }
 
-export function arrangeForVoices(source: ScoreProject, options: ArrangementOptions): ScoreProject {
-  if (unavailableArrangementMethod(options))
-    throw new Error('此版本的编配方法不可用于重新生成，请先选择当前工作台支持的方法。');
+/** Arrange on the original timeline so removing an instrumental tail cannot
+ * change phrase selection, breaths or voicing earlier in the song. */
+function endAfterBar(draft: ScoreProject, last: number, context?: InterludeContext) {
+  if (!Number.isSafeInteger(last) || last < 1 || last > draft.measures)
+    throw new Error(`结束小节应在 1 至 ${draft.measures} 之间。`);
+  if (last === draft.measures) return draft;
+  const bar = beatsPerBar(draft);
+  const tail = { start: last * bar, end: draft.measures * bar };
+  if (draft.parts.find(p => p.id === 'solo')?.notes.some(n => n.midi !== null && n.start + n.duration > tail.start + 1e-6))
+    throw new Error('结束位置会截断主唱。请选择主唱唱完后的小节。');
+  if (context?.protectedSpans?.some(span => span.end > tail.start + 1e-6))
+    throw new Error('结束位置会截断锁定乐句。请保留该段或先解除锁定。');
+  const { project, segments } = applyFormCuts(draft, [tail], { leadPartId: 'solo' });
+  const meta = structuredClone(draft.arrangement!);
+  meta.measureMap = Array.from({ length: last }, (_, i) => i + 1);
+  if (meta.plan) meta.plan.sections = remapFormSections(meta.plan.sections, segments, bar);
+  project.arrangement = meta;
+  project.source.warnings = [...draft.source.warnings];
+  const report = inspectArrangement(project);
+  const before = new Set(inspectArrangement(draft).warnings);
+  report.warnings.push(...meta.report.warnings.filter(w => !before.has(w)));
+  report.changes = [...meta.report.changes, `第 ${last} 小节末收音，原曲总谱保留 ${draft.measures} 小节。`];
+  meta.report = report;
+  return project;
+}
+
+export function arrangeForVoices(source: ScoreProject, options: ArrangementOptions, interludeContext?: InterludeContext): ScoreProject {
+  if (options.engine !== undefined && !Object.hasOwn(arrangementMethods, options.engine))
+    throw new Error('此工作台未安装该编配方法，请选择可用的方法。');
   const errors = validateProject(source);
   if (errors.length) throw new Error(errors.join('\n'));
-  if (options.preset === 'solo-satb')
-    return options.engine === 'source-chant' ? arrangeSourceChant(source, options) : arrangeSoloSatb(source, options);
+  const evidence = audioLeadOwnership(source);
+  // Pin the GAME line before filtering. An empty eligible line must not change the
+  // selected singer or invite an engine to auto-select the most continuous part.
+  const leadPartId = options.leadPartId ?? heldLeadTrackId(evidence) ?? (evidence && recommendLeadPart(source)?.id) ?? evidence?.partId;
+  const ownership = leadOwnershipForPart(source, leadPartId, options.leadOwnershipPolicy);
+  if (ownership?.choiceError) throw Error(ownership.choiceError);
+  const part = source.parts.find(p => p.id === leadPartId);
+  if (evidence && (!part || part.role === 'percussion'))
+    throw new Error(leadPartId === evidence.partId ? noEligibleLeadMessage : '所选主旋律声部不存在。');
+  const notes = ownership?.eligibleNotes ?? part?.notes;
+  if (ownership && !notes?.some(note => note.midi !== null && note.velocity > 0))
+    throw new Error(noEligibleLeadMessage);
+  const material = part && notes && (notes !== part.notes || options.upperMelody)
+    ? { ...source, parts: source.parts.map(p => p === part
+      ? { ...p, notes: options.upperMelody ? upperMelody({ ...p, notes }) : notes }
+      : p) }
+    : source;
+  const protectedSpans = (ownership?.intervals ?? [])
+    .filter(interval => omitLeadInterval(interval, options.leadOwnershipPolicy))
+    .map(({ startBeat, endBeat }) => ({ start: startBeat, end: endBeat }));
+  const ending = options.grooveEndBar;
+  if (protectedSpans.length && options.engine === 'groove' && ending !== undefined &&
+      protectedSpans.some(span => span.end > ending * beatsPerBar(source) + EPSILON))
+    throw new Error('结束位置会截断主唱归属待确认的段落。请保留该段供核对。');
+  const context = protectedSpans.length ? {
+    ...interludeContext, protectedSpans: [...(interludeContext?.protectedSpans ?? []), ...protectedSpans],
+  } : interludeContext;
+  const draft = arrangeMaterial(material, leadPartId === options.leadPartId ? options : { ...options, leadPartId },
+    context, protectedSpans.length ? source : material);
+  if (ownership && (ownership.intervals.length || ownership.branchPhrases.length)) {
+    const report = draft.arrangement!.report;
+    report.leadOwnership = {
+      version: 'lead-ownership-1', partId: 'game-vocals', intervals: ownership.intervals,
+      policy: options.leadOwnershipPolicy ?? 'omit-unverified',
+      ...(ownership.branchPhrases.length ? {branchPhrases:ownership.branchPhrases} : {}),
+    };
+    report.warnings.push(leadOwnershipWarning(report.leadOwnership));
+  }
+  return draft;
+}
+
+function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, interludeContext: InterludeContext | undefined,
+  formSource: ScoreProject): ScoreProject {
+  if (options.engine === 'written-choir') {
+    const copy = arrangeWrittenChoir(source, options);
+    copy.arrangement!.report = { ...inspectArrangement(copy), changes: copy.arrangement!.report.changes };
+    return copy;
+  }
+  if (options.preset === 'solo-satb') {
+    const engines = { 'source-chant': arrangeSourceChant, 'open-chant': arrangeSourceChant,
+      'jazz-ballad': arrangeJazzBallad, groove: arrangeGroove, lyrical: arrangeLyrical, v2: arrangeSoloSatb };
+    const base = engines[options.engine ?? 'v2'](source, options);
+    const project = arrangeDivisi(base, options.divisi ?? [], source);
+    if (options.vpSourceId) {
+      const vp = vocalPercussionPart(source, project, options.vpSourceId, options.difficulty);
+      project.parts.push(vp);
+      project.arrangement!.options.percussion = true;
+      project.arrangement!.report.changes.push('VP 从所选鼓谱保留底鼓、反拍和镲片重音，同时出现的鼓件简化为一个可发出的音节。');
+    }
+    if (options.engine === 'groove' && options.vocalSplit === 'upper' && project.parts.some(p => p.id === 'voice-s2')) {
+      const choir = project.parts.filter(p => p.role === 'harmony' || p.role === 'bass')
+        .map(p => p.shortName[0]).join('');
+      project.title = project.title.replace(/ · Solo\+SATB$/, ` · Solo+${choir}${options.vpSourceId ? '+VP' : ''}`);
+    }
+    if (options.engine === 'groove' && options.grooveEndBar !== undefined)
+      return endAfterBar(project, options.grooveEndBar, interludeContext);
+    return compactSourceInterludes(formSource, project, interludeContext);
+  }
   if (
     !(options.preset in ENSEMBLES) ||
     !['pop', 'choral', 'jazz'].includes(options.style) ||
@@ -523,14 +633,17 @@ export function arrangeForVoices(source: ScoreProject, options: ArrangementOptio
     Math.abs(median(melodyPitches) + shift - (leadRange[0] + leadRange[1]) / 2) * 0.02;
   const octave = octaveShifts.sort((a, b) => scoreOctave(a) - scoreOctave(b))[0];
   let folded = 0;
+  const sourceIdByCopy = new Map<string, string>();
   parts[0].notes = melody.notes.map((note) => {
     const intended = note.midi! + octave;
     const midi = clampRegister(intended, leadRange);
     if (midi !== intended) folded++;
     const { staff: _staff, voice: _voice, dynamicScope: _scope, ...musicalNote } = note;
+    const id = newId('lead');
+    sourceIdByCopy.set(id, note.id);
     return {
       ...musicalNote,
-      id: newId('lead'),
+      id,
       midi,
       velocity: Math.max(0.35, Math.min(0.95, note.velocity)),
       origin: 'arranged',
@@ -698,6 +811,7 @@ export function arrangeForVoices(source: ScoreProject, options: ArrangementOptio
     parts.push(percussion);
     changes.push('人声打击以 B / pf / ts 标记；试听使用鼓组音色作节奏参考，不是生成真人 beatbox。');
   }
+  relinkCopiedMelody(melodySource.notes, parts[0].notes, sourceIdByCopy);
   parts.forEach((part) => fillRests(part, totalBeats));
   project.parts = parts;
   project.id = newId('arrangement');
@@ -722,6 +836,9 @@ export function arrangeForVoices(source: ScoreProject, options: ArrangementOptio
 
 export function inspectArrangement(project: ScoreProject): ArrangementReport {
   const warnings = new Set<string>();
+  const meta = project.arrangement;
+  const ownership = meta?.report.leadOwnership;
+  if (ownership) warnings.add(leadOwnershipWarning(ownership, !!meta.locks?.length));
   const parts = project.parts.filter((part) => part.role !== 'percussion');
   const targetSeconds =
     project.arrangement?.options.difficulty === 'easy'
@@ -792,5 +909,5 @@ export function inspectArrangement(project: ScoreProject): ArrangementReport {
   }
   if (parts.some((part) => !part.notes.some((note) => note.midi !== null)))
     warnings.add('至少一个人声声部没有音符，请检查和弦或音域设置。');
-  return { warnings: [...warnings], changes: [], ranges, breathing };
+  return { warnings: [...warnings], changes: [], ranges, breathing, ...(ownership ? { leadOwnership: ownership } : {}) };
 }

@@ -6,8 +6,8 @@ from .singing_score import (VERSION, abstract_syllables, infer_score_rhythm,
     estimate_vocal_phase)
 
 
-def build_singing_notes(events, words, grid, key, signals, nucleus_support=None):
-    events, seams = resolve_chunk_seams(events)
+def build_singing_notes(events, words, grid, key, signals, nucleus_support=None, *, segments=None):
+    events, seams = resolve_chunk_seams(events, segments=None if words else segments)
     words, short_audit = recover_short_syllable_anchors(events, words)
     initial, initial_audit = interpret(events, words, signals['attack'])
     initial, tail_audit = restore_contour_tails(initial, pitch_runs=signals['pitch_runs'])

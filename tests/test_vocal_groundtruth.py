@@ -192,14 +192,23 @@ def test_holdout_selection_comes_only_from_exact_predeclared32_ids():
             module.select_evaluation_ids(manifest, bad, "holdout")
 
 
-def test_holdout_output_cannot_overwrite_or_overlap_pilot():
+@pytest.mark.parametrize("shared_evidence", [False, True])
+def test_holdout_output_cannot_overwrite_or_overlap_pilot(tmp_path, monkeypatch, shared_evidence):
     module = evaluator_module()
-    root = Path(__file__).resolve().parents[1]
+    root = tmp_path / "checkout"
+    root.mkdir()
+    if shared_evidence:
+        shared = tmp_path / "shared-evidence"
+        shared.mkdir()
+        (root / "evidence").symlink_to(shared, target_is_directory=True)
+    monkeypatch.setattr(module, "ROOT", root)
     good_output = root / "evidence/phase4/vocadito-holdout-evaluation.json"
     good_private = root / "data/phase4/vocadito-holdout"
     module.validate_split_outputs("holdout", good_output, good_private)
     with pytest.raises(ValueError):
         module.validate_split_outputs("holdout", root / "evidence/phase4/vocadito-evaluation-summary.json", good_private)
+    with pytest.raises(ValueError):
+        module.validate_split_outputs("holdout", root / "evidence/phase4/vocadito-evaluation-summary.txt", good_private)
     for bad_private in (root / "data/phase4/vocadito-evaluation", root / "data/phase4/vocadito-pilot", root / "data/phase4", root / "data/phase4/vocadito-pilot/nested"):
         with pytest.raises(ValueError):
             module.validate_split_outputs("holdout", good_output, bad_private)

@@ -28,6 +28,7 @@ work/
 !/docs/DEVELOPMENT.md
 !/docs/game-import.md
 !/docs/WORK_COMPUTER_HANDOFF.md
+!/docs/FOUR_PILOT_MODEL_REVIEW.md
 !/docs/LIMITATIONS.md
 !/docs/MULTISCORE_BENCHMARK.md
 !/docs/CHORDINO_SETUP.md
@@ -37,6 +38,7 @@ work/
 !/docs/PRODUCT_DIRECTION.md
 !/docs/MVP_STATUS.md
 !/docs/PIPELINE.md
+!/docs/PROJECT_TRACKER.md
 !/docs/CRESCENDO_INTERACTION_MAP.md
 !/docs/ARRANGEMENT_AUDITION_LEARNINGS.md
 *.coro

@@ -1,6 +1,7 @@
 import type { TuneObject } from 'abcjs';
 import type { AbcRenderResult, Clef, NoteEvent, ScorePart, ScoreProject } from './types';
 import { repeatsOn } from './layout';
+import { NOTE_ARTICULATIONS, NOTE_ORNAMENTS } from './noteMarks';
 
 export interface EngravingGroup {
   start: number;
@@ -35,7 +36,7 @@ export interface EngravingPlan {
 export function getNotationStaffs(part: ScorePart): NonNullable<ScorePart['staves']> {
   if (part.staves?.length)
     return part.staves.map((staff) => ({ ...staff })).sort((a, b) => a.number - b.number);
-  const numbers = [...new Set([1, ...part.notes.map((note) => note.staff ?? 1)])].sort((a, b) => a - b);
+  const numbers = [...new Set([1, ...part.notes.map((note) => note.staff ?? 1), ...(part.symbols ?? []).map(m => m.staff)])].sort((a, b) => a - b);
   return numbers.map((number) => ({ number, clef: number === 1 ? part.clef : 'bass' }));
 }
 
@@ -64,21 +65,29 @@ export function groupNoteLanes(notes: NoteEvent[]): EngravingGroup[][] {
 function packNoteGroups(groups: EngravingGroup[]): EngravingGroup[][] {
   const lanes: EngravingGroup[][] = [];
   const ends: number[] = [];
+  const preferred = new Map<string, number>();
   for (const group of groups) {
-    let index = ends.findIndex((end) => end <= group.start + EPSILON);
+    let index = group.notes.map(note => preferred.get(note.id))
+      .find((lane): lane is number => lane !== undefined && ends[lane] <= group.start + EPSILON) ?? -1;
+    if (index < 0) index = ends.findIndex((end) => end <= group.start + EPSILON);
     if (index < 0) {
       index = lanes.length;
       lanes.push([]);
     }
     lanes[index].push(group);
     ends[index] = group.start + group.duration;
+    for (const note of group.notes) {
+      if (note.tieTo) preferred.set(note.tieTo, index);
+      if (note.slurTo) preferred.set(note.slurTo, index);
+    }
   }
   return lanes.length ? lanes : [[]];
 }
 
 function meanPitch(groups: EngravingGroup[]): number {
-  const notes = groups.flatMap((group) => group.notes).filter((note) => note.midi !== null);
-  return notes.reduce((sum, note) => sum + note.midi!, 0) / (notes.length || 1);
+  const pitches = groups.flatMap(group => group.notes.map(note => note.midi ?? note.restMidi))
+    .filter((pitch): pitch is number => pitch !== undefined);
+  return pitches.reduce((sum, pitch) => sum + pitch, 0) / (pitches.length || 1);
 }
 
 export function createEngravingPlan(
@@ -93,9 +102,9 @@ export function createEngravingPlan(
   const generatedLayering = project.source.kind === 'audio'
     && project.source.analysis?.quality?.decoderProfile === 'yourmt3';
   parts.forEach((part, partIndex) => {
-    const pitched = part.notes.filter((note) => note.midi !== null);
-    const low = Math.min(...pitched.map((note) => note.midi!));
-    const high = Math.max(...pitched.map((note) => note.midi!));
+    const pitches = part.notes.map(note => note.midi ?? note.restMidi).filter((pitch): pitch is number => pitch !== undefined);
+    const low = Math.min(...pitches);
+    const high = Math.max(...pitches);
     const laneCount = groupNoteLanes(part.notes).length;
     const keyboard =
       /piano|keyboard|harp|organ|钢琴|键盘|竖琴|管风琴/i.test(part.name + part.instrument) ||
@@ -126,7 +135,7 @@ export function createEngravingPlan(
     definitions.forEach((definition, staffIndex) => {
       const notes = part.notes.filter((note) =>
         inferredGrand
-          ? (note.midi !== null && note.midi < 60 ? 2 : 1) === definition.number
+          ? ((note.midi ?? note.restMidi ?? 60) < 60 ? 2 : 1) === definition.number
           : (note.staff ?? definitions[0].number) === definition.number,
       );
       const sourceVoices = [...new Set(notes.map((note) => note.voice ?? ''))];
@@ -226,17 +235,55 @@ function applyRepeatRules(tune: TuneObject, result: AbcRenderResult): void {
   }
 }
 
-export function prepareEngravingTune(tune: TuneObject, result: AbcRenderResult): TuneObject {
+type StaffMap = NonNullable<AbcRenderResult['staffMap']>;
+const visibleStaves = new WeakMap<TuneObject, Map<number, StaffMap>>();
+
+// ABC voice indices restart on each line, including after a staff is removed.
+export function systemStaffMap(tune: TuneObject | null | undefined, result: AbcRenderResult, index: number): StaffMap {
+  return (tune && visibleStaves.get(tune)?.get(index)) ?? result.staffMap ?? [];
+}
+
+export function prepareEngravingTune(tune: TuneObject, result: AbcRenderResult, hideEmptyParts = false): TuneObject {
   applyRepeatRules(tune, result);
   if (!result.noteSegments) return tune;
+  const maps = new Map<number, StaffMap>();
+  visibleStaves.set(tune, maps);
+  let system = -1;
   for (const line of tune.lines) {
-    if (!line.staff || line.staff.length !== result.staffLayout?.length) continue;
-    type Staff = NonNullable<typeof line.staff>[number] & { brace?: 'start' | 'continue' | 'end'; bracket?: 'start' | 'continue' | 'end' };
+    if (!line.staff) continue;
+    system++;
+    if (line.staff.length !== result.staffLayout?.length) continue;
+    type Staff = NonNullable<typeof line.staff>[number] & { barNumber?: number; brace?: 'start' | 'continue' | 'end'; bracket?: 'start' | 'continue' | 'end' };
     const original = line.staff as Staff[];
-    const kept = original.map((staff, index) => ({ staff, layout: result.staffLayout![index] }))
-      .filter(({ staff, layout }) => !layout.auxiliary || (staff.voices ?? []).some(voice =>
-        voice.some(event => event.el_type === 'note' && 'pitches' in event && Boolean(event.pitches?.length))));
-    if (kept.length === original.length) continue;
+    const rows = original.map((staff, index) => ({
+      staff, index, layout: result.staffLayout![index],
+      sounding: staff.voices?.some(voice => voice.some(event =>
+        event.el_type === 'note' && 'pitches' in event && Boolean(event.pitches?.length))),
+    }));
+    // Tied continuations have heads too. Keep both hands of a sounding piano
+    // together, and retain a timing staff even through a full ensemble rest.
+    const active = new Set(rows.filter(row => row.sounding).map(row => row.layout.partId));
+    if (!active.size && rows.length) active.add(rows[0].layout.partId);
+    const kept = rows.filter(({ layout, sounding }) =>
+      (!layout.auxiliary || sounding) && (!hideEmptyParts || active.has(layout.partId)));
+    if (!kept.length || kept.length === original.length) continue;
+    const map = kept.map(row => result.staffMap?.[row.index]).filter(item => item !== undefined);
+    if (kept[0].index !== 0) {
+      const top = kept[0].staff;
+      if (original[0].barNumber !== undefined) top.barNumber = original[0].barNumber;
+      const bars = original[0].voices?.[0]?.filter(item => item.el_type === 'bar') ?? [];
+      top.voices?.[0]?.filter(item => item.el_type === 'bar').forEach((bar, i) => {
+        if (bars[i]?.barNumber !== undefined) bar.barNumber = bars[i].barNumber;
+      });
+      // Harmony is score-wide even when the original top part is resting.
+      const harmony = result.harmonyVoiceId;
+      const lane = harmony ? result.staffMap?.[0].voiceIds.indexOf(harmony) ?? -1 : -1;
+      if (harmony && map[0] && top.voices && original[0].voices?.[lane]) {
+        top.voices.push(original[0].voices[lane]);
+        map[0] = { ...map[0], voiceIds: [...map[0].voiceIds, harmony] };
+      }
+    }
+    maps.set(system, map);
     const bracketed = original.some(staff => staff.bracket);
     kept.forEach(({ staff, layout }, index) => {
       delete staff.brace;
@@ -247,10 +294,14 @@ export function prepareEngravingTune(tune: TuneObject, result: AbcRenderResult):
     });
     line.staff = kept.map(item => item.staff);
   }
-  type Pitch = { startTie?: object; endTie?: boolean; pitch: number; midipitch?: number };
-  type Event = { el_type: string; startChar?: number; pitches?: Pitch[]; duration?: number;
+  type Pitch = { startTie?: object; endTie?: boolean; pitch: number; midipitch?: number; coroNoteId?: string;
+    startSlur?: Array<{ label: number }>; endSlur?: number[] };
+  type Event = { el_type: string; startChar?: number; pitches?: Pitch[]; duration?: number; decoration?: string[];
+    gracenotes?: Array<{duration: number; endBeam?: boolean; startSlur?: Array<{label:number}>}>;
     rest?: { type: string }; startTriplet?: number; endTriplet?: boolean; tripletMultiplier?: number; tripletR?: number };
   const occurrences = new Map<string, Array<{ pitch: Pitch; start: number; end: number }>>();
+  const hasExplicitSlurs = result.connections?.some(connection => connection.kind === 'slur');
+  let nextGraceSlur = 10001 + (result.connections?.length ?? 0);
   for (const line of tune.lines)
     for (const staff of line.staff ?? [])
       for (const voice of staff.voices ?? [])
@@ -271,21 +322,50 @@ export function prepareEngravingTune(tune: TuneObject, result: AbcRenderResult):
             event.tripletR = 1;
             event.endTriplet = true;
           }
-          if (!event.pitches || event.startChar === undefined) continue;
+          if (event.startChar === undefined) continue;
           const segment = result.noteSegments[event.startChar];
           if (!segment) continue;
+          if (event.gracenotes && event.gracenotes.length===segment.graceHeads?.length) {
+            for (const [index,g] of event.gracenotes.entries()) {
+              const written=segment.graceHeads[index];
+              // abcjs halves grace durations again when deciding the number of beams.
+              g.duration=2*written.duration;
+              delete g.startSlur;
+              if (index+1<event.gracenotes.length) delete g.endBeam;
+            }
+          }
+          if (!event.pitches) continue;
+          // abcjs parses the inverted turn but has no native glyph mapping;
+          // reserve the ordinary turn's space and reflect its ink after layout.
+          if (event.decoration?.includes('invertedturn'))
+            event.decoration = event.decoration.map(mark => mark === 'invertedturn' ? 'turn' : mark);
           event.pitches.forEach((pitch, index) => {
             if (segment.midiPitches?.[index] !== undefined) pitch.midipitch = segment.midiPitches[index];
             delete pitch.startTie;
             delete pitch.endTie;
+            if (hasExplicitSlurs) {
+              delete pitch.startSlur;
+              delete pitch.endSlur;
+            }
             const noteId = segment.noteIds[index];
             if (!noteId) return;
+            // abcjs reorders this array by staff position before drawing its heads.
+            pitch.coroNoteId = noteId;
             const key = `${segment.partId}\0${noteId}`;
             if (!occurrences.has(key)) occurrences.set(key, []);
             occurrences
               .get(key)!
               .push({ pitch, start: segment.start, end: segment.start + segment.duration });
           });
+          const hostPitch=event.pitches[segment.graceHostIndex??0];
+          if (event.gracenotes && event.gracenotes.length === segment.graceHeads?.length && hostPitch) {
+            segment.graceHeads?.forEach((head,index)=>{
+              if (!head.slurToHost) return;
+              const label=nextGraceSlur++;
+              event.gracenotes![index].startSlur=[{label}];
+              (hostPitch.endSlur ??= []).push(label);
+            });
+          }
         }
   for (const segments of occurrences.values()) {
     segments.sort((a, b) => a.start - b.start);
@@ -296,6 +376,22 @@ export function prepareEngravingTune(tune: TuneObject, result: AbcRenderResult):
         segment.pitch.startTie = {};
     });
   }
+  for (const [index, connection] of (result.connections ?? []).entries()) {
+    const from = occurrences.get(`${connection.partId}\0${connection.fromId}`);
+    const to = occurrences.get(`${connection.partId}\0${connection.toId}`);
+    if (!from?.length || !to?.length) continue;
+    if (connection.kind === 'tie') {
+      const tail = from.at(-1)!;
+      if (Math.abs(tail.end - to[0].start) < EPSILON) {
+        tail.pitch.startTie = {};
+        to[0].pitch.endTie = true;
+      }
+    } else {
+      const label = 10001 + index;
+      (from[0].pitch.startSlur ??= []).push({ label });
+      (to[0].pitch.endSlur ??= []).push(label);
+    }
+  }
   return tune;
 }
 
@@ -304,6 +400,100 @@ export interface EngravingBox {
   y: number;
   width: number;
   height: number;
+}
+
+function paintWrittenGraces(systems: SVGSVGElement[], tune: TuneObject, result: AbcRenderResult) {
+  type Ink = { c?: string; scalex?: number; graphelem?: SVGGraphicsElement };
+  const flags = { whole:0, half:0, quarter:0, eighth:1, '16th':2, '32nd':3, '64th':4, '128th':5 };
+  const rendered = new Set(systems);
+  for (const {absEl,svgEl} of tune.getSelectableArray()) {
+    const start=absEl?.abcelem?.startChar;
+    const written=start===undefined ? undefined : result.noteSegments?.[start]?.graceHeads;
+    if (!written || !svgEl || !rendered.has(svgEl.ownerSVGElement!)) continue;
+    const ink=((absEl as unknown as {children:Ink[]}).children??[]).filter(c=>c.graphelem && c.scalex!==undefined && c.scalex<.9);
+    const heads=ink.filter(c=>c.c?.startsWith('noteheads.')).map(c=>c.graphelem!);
+    if (heads.length!==written.length) continue;
+    svgEl.querySelectorAll('[data-coro-grace-extra]').forEach(el=>el.remove());
+    heads.forEach((head,i)=>{
+      const spec=written[i];head.classList.add('coro-grace-head');head.dataset.graceType=spec.type;
+      const box=head.getBBox();
+      if (spec.dots) for (let dot=0;dot<spec.dots;dot++) {
+        const circle=document.createElementNS('http://www.w3.org/2000/svg','circle');
+        circle.setAttribute('cx',String(box.x+box.width+3+3*dot));circle.setAttribute('cy',String(box.y+box.height*.55));
+        circle.setAttribute('r','1');circle.setAttribute('fill','currentColor');circle.setAttribute('data-coro-grace-extra','dot');
+        circle.setAttribute('transform',head.getAttribute('transform')??'');svgEl.append(circle);
+      }
+    });
+    // abcjs always draws one eighth flag on an isolated grace, regardless of its written value.
+    const flag=heads.length===1 ? ink.find(c=>c.c==='flags.u8th')?.graphelem : undefined;
+    if (!flag?.parentNode) continue;
+    const count=flags[written[0].type];
+    if (!count) {flag.remove();continue;}
+    for (let i=1;i<count;i++) {
+      const other=flag.cloneNode(true) as SVGGraphicsElement;
+      other.setAttribute('transform',`translate(0 ${i*2.2}) ${flag.getAttribute('transform')??''}`);
+      other.setAttribute('data-coro-grace-extra','flag');flag.parentNode.insertBefore(other,flag);
+    }
+  }
+}
+
+/** ABC decorations are laid out once for an entire chord. Place each
+ * single-tone mark alongside the correct head without separating the voices. */
+export function alignEngravingNoteMarks(
+  systems: SVGSVGElement[],
+  tune: TuneObject | null | undefined,
+  result: AbcRenderResult,
+): void {
+  const rendered = new Set(systems);
+  for (const item of tune?.getSelectableArray() ?? []) {
+    const character = item.absEl?.abcelem?.startChar;
+    const segment = character === undefined ? undefined : result.noteSegments?.[character];
+    const glyph = item.svgEl;
+    if (!segment?.marks?.length || !glyph || !rendered.has(glyph.ownerSVGElement!)) continue;
+    const pitches = item.absEl.abcelem.pitches as Array<{ coroNoteId?: string }> | undefined;
+    const heads = new Map<string, SVGGraphicsElement>();
+    if (segment.noteIds.length > 1) pitches?.forEach((pitch, index) => {
+      const head = glyph.querySelector<SVGGraphicsElement>(`.abcjs-notehead.abcjs-chord-pos-${index + 1}`);
+      if (head && pitch.coroNoteId) heads.set(pitch.coroNoteId, head);
+    });
+    const positions = new Map<string, DOMRect>();
+    for (const [id, head] of heads) positions.set(id, head.getBBox());
+    const right = Math.max(0, ...[...positions.values()].map(box => box.x + box.width));
+    const occupied: Array<{ top: number; bottom: number; right: number }> = [];
+    const seen = new Map<string, number>();
+    for (const { noteId, articulation, ornament } of segment.marks) {
+      const marks = [
+        ...(articulation ? [[articulation, NOTE_ARTICULATIONS[articulation].glyph] as const] : []),
+        ...(ornament ? [[ornament, NOTE_ORNAMENTS[ornament].glyph] as const] : []),
+      ];
+      for (const [kind, name] of marks) {
+        const index = seen.get(name) ?? 0;
+        seen.set(name, index + 1);
+        const mark = glyph.querySelectorAll<SVGGraphicsElement>(`[data-name="${name}"]`)[index];
+        if (!mark || mark.dataset.coroNoteMark) continue;
+        mark.dataset.coroNoteMark = kind;
+        mark.dataset.coroNoteId = noteId;
+        const position = positions.get(noteId);
+        const inverted = kind === 'inverted-turn';
+        if (!position && !inverted) continue;
+        const box = mark.getBBox();
+        let dx = 0;
+        let dy = 0;
+        if (position) {
+          const top = position.y + (position.height - box.height) / 2;
+          const bottom = top + box.height;
+          const left = Math.max(right + 4, ...occupied
+            .filter(other => other.bottom + 1 > top && other.top - 1 < bottom)
+            .map(other => other.right + 3));
+          dx = left - box.x;
+          dy = top - box.y;
+          occupied.push({ top, bottom, right: left + box.width });
+        }
+        if (inverted) dx += 2 * box.x + box.width;
+        mark.setAttribute('transform', `translate(${dx} ${dy})${inverted ? ' scale(-1 1)' : ''}`);
+      }
+    }
+  }
 }
 
 /** Opt-in reading correction: multi-voice staff names can sit above their staff
@@ -332,9 +522,18 @@ export function alignEngravingStaffNames(systems: SVGSVGElement[]): number {
 /** abcjs 6.7.2 moves every "ornament" above a beamed note clear of its beam.
  * The left-side arpeggio line is also classed as an ornament, so on an
  * up-stemmed beamed chord each wavy segment is pushed above the beam, away
- * from the chord. Re-stack each note's arpeggio segments to span that note's
- * own noteheads. Pure SVG geometry: notes, timing and audio are unchanged. */
-export function alignEngravingArpeggios(systems: SVGSVGElement[]): number {
+ * from the chord. Re-stack the segments around the noteheads and draw the
+ * arrow at the appropriate end for directional rolls. */
+export function alignEngravingArpeggios(
+  systems: SVGSVGElement[], tune?: TuneObject | null, result?: AbcRenderResult,
+): number {
+  if (tune && result?.hasGraceHeads) paintWrittenGraces(systems,tune,result);
+  const directions = new Map<SVGElement, NonNullable<NoteEvent['arpeggioDirection']>>();
+  if (result?.noteSegments) for (const { svgEl, absEl } of tune?.getSelectableArray() ?? []) {
+    const start = absEl?.abcelem?.startChar;
+    const direction = start === undefined ? undefined : result.noteSegments[start]?.arpeggioDirection;
+    if (direction) directions.set(svgEl, direction);
+  }
   let moved = 0;
   for (const svg of systems) {
     const segmentsByNote = new Map<SVGGElement, SVGPathElement[]>();
@@ -346,8 +545,9 @@ export function alignEngravingArpeggios(systems: SVGSVGElement[]): number {
       else segmentsByNote.set(note, [segment]);
     }
     const adjustments: Array<{ segment: SVGPathElement; delta?: number }> = [];
+    const arrows: Array<{ note: SVGGElement; pathData: string; direction: 'up' | 'down' }> = [];
     for (const [note, segments] of segmentsByNote) {
-      const heads = [...note.querySelectorAll<SVGGraphicsElement>('.abcjs-notehead')];
+      const heads = [...note.querySelectorAll<SVGGraphicsElement>('.abcjs-notehead:not(.coro-grace-head)')];
       if (!heads.length) continue;
       const headBoxes = heads.map(head => head.getBBox());
       const top = Math.min(...headBoxes.map(box => box.y));
@@ -355,29 +555,47 @@ export function alignEngravingArpeggios(systems: SVGSVGElement[]): number {
       const boxes = segments.map(segment => ({ segment, box: segment.getBBox() }))
         .sort((a, b) => b.box.y - a.box.y);
       const height = boxes[0].box.height;
-      const currentTop = Math.min(...boxes.map(item => item.box.y));
-      const currentBottom = Math.max(...boxes.map(item => item.box.y + item.box.height));
-      // Already spanning its chord (unbeamed or stems-down): leave it alone.
-      if (currentTop <= top + height && currentBottom >= bottom - height
-          && currentTop >= top - height * 2 && currentBottom <= bottom + height * 2) continue;
-      // Same stacking abcjs uses when the line is not displaced: one segment
-      // per two staff steps (one notehead height), from half a notehead below
-      // the lowest head to the top head, bottom segment first.
-      const headHeight = headBoxes[0].height;
-      const needed = Math.max(1, Math.floor((bottom - top) / headHeight) + 1);
-      boxes.forEach(({ segment, box }, index) => {
-        if (index >= needed) {
-          adjustments.push({ segment });
-          return;
-        }
-        const targetY = bottom + headHeight / 2 - height - index * headHeight;
-        adjustments.push({ segment, delta: targetY - box.y });
-      });
-      moved++;
+      let lineTop = Math.min(...boxes.map(item => item.box.y));
+      let lineBottom = Math.max(...boxes.map(item => item.box.y + item.box.height));
+      const spansChord = lineTop <= top + height && lineBottom >= bottom - height
+        && lineTop >= top - height * 2 && lineBottom <= bottom + height * 2;
+      if (!spansChord) {
+        // One segment per notehead height, with the stack starting below the lowest head.
+        const headHeight = headBoxes[0].height;
+        const needed = Math.max(1, Math.floor((bottom - top) / headHeight) + 1);
+        lineBottom = bottom + headHeight / 2;
+        lineTop = lineBottom - height - (Math.min(needed, boxes.length) - 1) * headHeight;
+        boxes.forEach(({ segment, box }, index) => {
+          const targetY = lineBottom - height - index * headHeight;
+          adjustments.push({ segment, delta: index < needed ? targetY - box.y : undefined });
+        });
+        moved++;
+      }
+      const direction = directions.get(note);
+      if (direction) {
+        const box = boxes[0].box;
+        const x = box.x + box.width / 2;
+        const y = direction === 'up' ? lineTop + 0.5 : lineBottom - 0.5;
+        const halfWidth = box.width * 0.8;
+        const tip = y + (direction === 'up' ? -1 : 1) * height * 0.55;
+        arrows.push({ note, pathData: `M ${x} ${tip} L ${x - halfWidth} ${y} H ${x + halfWidth} Z`, direction });
+      }
     }
     for (const { segment, delta } of adjustments) {
       if (delta === undefined) segment.setAttribute('visibility', 'hidden');
       else segment.setAttribute('transform', `translate(0 ${delta})`);
+    }
+    for (const { note, pathData, direction } of arrows) {
+      const dataName = 'coro.arpeggio-direction';
+      let arrow = note.querySelector<SVGPathElement>(`path[data-name="${dataName}"]`);
+      if (!arrow) {
+        arrow = svg.ownerDocument.createElementNS('http://www.w3.org/2000/svg', 'path');
+        arrow.setAttribute('data-name', dataName);
+        arrow.setAttribute('pointer-events', 'none');
+        note.append(arrow);
+      }
+      arrow.setAttribute('d', pathData);
+      arrow.setAttribute('data-direction', direction);
     }
   }
   return moved;

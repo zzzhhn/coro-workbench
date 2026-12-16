@@ -38,6 +38,7 @@ const QUALITIES: Array<[RegExp, number[]]> = [
   [/^(7)$/, [0, 4, 7, 10]],
   [/^(6)$/, [0, 4, 7, 9]],
   [/^(add9|add2)$/, [0, 4, 7, 14]],
+  [/^m\(add9\)$/, [0, 3, 7, 14]],
   [/^(5)$/, [0, 7]],
   [/^(|M|maj|Maj)$/, [0, 4, 7]],
 ];
@@ -48,6 +49,7 @@ export function musicXmlKind(suffix: string): string {
   const key = (quality?.[1] ?? [0, 4, 7]).join(',');
   const kinds: Record<string, string> = {
     '0,4,7': 'major',
+    '0,3,7,14': 'minor',
     '0,3,7': 'minor',
     '0,3,6': 'diminished',
     '0,4,8': 'augmented',

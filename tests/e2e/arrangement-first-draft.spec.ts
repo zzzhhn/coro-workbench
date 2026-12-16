@@ -1,0 +1,41 @@
+import { test, expect } from '@playwright/test';
+import { openDemoWorkspace, exportedProject } from './workspace-helpers';
+
+test('first draft needs only singers, keeps settings and supports a bounded adjustment', async ({ page }) => {
+  await openDemoWorkspace(page);
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).click();
+  await click('生成阿卡贝拉');
+  await expect(page.getByText('共 5 人')).toBeVisible();
+  await page.getByLabel('女高人数').fill('2');
+  await expect(page.getByText('共 6 人')).toBeVisible();
+  await expect(page.locator('.choir-advice')).toContainText('推荐');
+  await page.setViewportSize({ width: 390, height: 844 });
+  const dialog = page.getByRole('dialog');
+  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBeTruthy();
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await click('生成阿卡贝拉谱');
+  await expect(page.getByRole('tab', { name: /阿卡贝拉/ })).toHaveAttribute('aria-selected', 'true');
+  const a = await exportedProject(page);
+  expect(a.arrangement?.options.ensemble?.S).toBe(2);
+  expect(a.arrangement?.decision?.preview.first).toBeGreaterThan(0);
+  await click('重新编配');
+  await expect(page.getByLabel('女高人数')).toHaveValue('2');
+  await expect(page.locator('.choir-advice')).toContainText('当前设置');
+  await click('重新生成编配');
+  await expect(page.getByText(/这次生成的音符相同/)).toBeVisible();
+  await page.locator('.desk-versions > summary').click();
+  await click('调整编配');
+  await expect(page.getByLabel('调整起始小节')).toHaveValue('1');
+  await expect(page.getByLabel('调整结束小节')).toHaveValue(String(a.measures));
+  await page.getByLabel('调整声部').selectOption('voice-s');
+  await page.getByLabel('这个声部太难唱').check();
+  await click('生成对照版');
+  await expect(dialog).not.toBeVisible();
+  const b = await exportedProject(page);
+  expect(b.arrangement?.revision).toBe(2);
+  expect(b.parts.filter((p) => p.id !== 'voice-s')).toEqual(a.parts.filter((p) => p.id !== 'voice-s'));
+  if (!(await page.locator('.desk-versions').evaluate((e) => e.hasAttribute('open'))))
+    await page.locator('.desk-versions > summary').click();
+  await click('保留此版');
+  expect((await exportedProject(page)).arrangement?.preferred).toBe(true);
+});

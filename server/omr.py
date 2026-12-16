@@ -374,14 +374,18 @@ def summarize_musicxml(xml: str, pages: int, logs: str, read_text: bool, engine:
     return {"pages": pages, "parts": len(parts), "pitchedNotes": pitched, "unpitchedNotes": percussion, "noteElements": len(root.findall(".//note")), "measures": max((len(part.findall("measure")) for part in parts), default=0), "engineWarnings": warning_count, "rhythmWarnings": rhythm}, notices
 
 
+def _audiveris_command(local_home: Path) -> list[str]:
+    app = omr_home() / "Audiveris.app" / "Contents"
+    java = app / "runtime" / "Contents" / "Home" / "bin" / "java"
+    classpath = f"{app / 'app' / 'audiveris.jar'}{os.pathsep}{app / 'app' / '*'}"
+    return [str(java), "-Djava.awt.headless=true", f"-Duser.home={local_home}", "-Dfile.encoding=UTF-8", "-Djava.net.useSystemProxies=false", "-Dhttp.proxyHost=127.0.0.1", "-Dhttp.proxyPort=9", "-Dhttps.proxyHost=127.0.0.1", "-Dhttps.proxyPort=9", "--enable-native-access=ALL-UNNAMED", "--add-exports=java.desktop/sun.awt.image=ALL-UNNAMED", "-XX:ActiveProcessorCount=4", "-Xms256m", "-Xmx4g", "-cp", classpath, "Audiveris", "-batch"]
+
+
 def _recognition_attempt(directory: Path, input_path: Path, output: Path, log_path: Path, page_count: int, read_text: bool, status: OmrStatus, progress_floor: int = 18) -> tuple[int, str]:
     output.mkdir(exist_ok=True)
     local_home = directory / "runtime-home"
     local_home.mkdir(exist_ok=True)
-    app = omr_home() / "Audiveris.app" / "Contents"
-    java = app / "runtime" / "Contents" / "Home" / "bin" / "java"
-    classpath = f"{app / 'app' / 'audiveris.jar'}{os.pathsep}{app / 'app' / '*'}"
-    command = [str(java), "-Djava.awt.headless=true", f"-Duser.home={local_home}", "-Dfile.encoding=UTF-8", "-Djava.net.useSystemProxies=false", "-Dhttp.proxyHost=127.0.0.1", "-Dhttp.proxyPort=9", "-Dhttps.proxyHost=127.0.0.1", "-Dhttps.proxyPort=9", "--enable-native-access=ALL-UNNAMED", "--add-exports=java.desktop/sun.awt.image=ALL-UNNAMED", "-XX:ActiveProcessorCount=4", "-Xms256m", "-Xmx4g", "-cp", classpath, "Audiveris", "-batch", "-transcribe", "-export", "-constant", f"org.audiveris.omr.text.tesseract.TesseractOCR.useOCR={str(read_text).lower()}", "-output", str(output), "--", str(input_path)]
+    command = _audiveris_command(local_home) + ["-transcribe", "-export", "-constant", f"org.audiveris.omr.text.tesseract.TesseractOCR.useOCR={str(read_text).lower()}", "-output", str(output), "--", str(input_path)]
     env = dict(os.environ, HOME=str(local_home), TESSDATA_PREFIX=str(omr_home() / "tessdata"), OMP_NUM_THREADS="2")
     status.check_cancelled()
     with log_path.open("wb") as log:
@@ -480,6 +484,16 @@ def _homr_attempt(directory: Path, pages: list[Path], status: OmrStatus, text_so
     page_xml = [work / (page.stem + ".musicxml") for page in inputs]
     missing = [index + 1 for index, path in enumerate(page_xml) if not path.is_file()]
     stats = {"engineExit": code, "pagesMissing": missing}
+    system_stats = None
+    if not missing:
+        systems = _recognize_systems(directory, inputs, page_xml, text_source, source, local_home, status)
+        # Replace only the pages where homr collapsed several staves into one
+        # part; a page it grouped correctly already reads every instrument and
+        # re-cropping it only risks losing ledger lines.
+        if systems:
+            merged_pages, broken = _replace_broken_pages(directory, inputs, page_xml, systems[0], source, local_home)
+            if broken:
+                page_xml, system_stats = merged_pages, systems[1]
     if missing:
         return None, [], stats
     notices = []
@@ -488,6 +502,8 @@ def _homr_attempt(directory: Path, pages: list[Path], status: OmrStatus, text_so
         root = ET.fromstring(path.read_bytes())
         counts.append(len(root.findall("part")))
     stats["partsPerPage"] = counts
+    if system_stats:
+        stats["systems"] = system_stats
     if len(set(counts)) > 1:
         # homr's page merge pairs parts by order; different counts would drop or
         # misplace music, so name the pages instead of merging silently.
@@ -497,11 +513,75 @@ def _homr_attempt(directory: Path, pages: list[Path], status: OmrStatus, text_so
     from .omr_review import label_page
 
     labelled = []
-    for index, path in enumerate(page_xml):
-        xml, _ = label_page(path.read_text(encoding="utf-8"), index)
-        target = path.with_suffix(".ids.musicxml")
-        target.write_text(xml, encoding="utf-8")
-        labelled.append(target)
+    marks = []
+    tie_pages = []
+    document = None
+    if text_source and text_source.suffix.lower() == ".pdf":
+        try:
+            import pypdfium2
+            document = pypdfium2.PdfDocument(text_source)
+        except (ImportError, OSError, RuntimeError):
+            notices.append("本机未能读取 PDF 矢量图层，本次保留引擎识别的连音、琶音和延音线。")
+    try:
+        for index, path in enumerate(page_xml):
+            xml, _ = label_page(path.read_text(encoding="utf-8"), index)
+            if document is not None:
+                from PIL import Image
+                from .omr_arpeggios import apply_pdf_arpeggios
+                from .omr_double_accidentals import apply_double_accidentals
+                from .omr_phantom_rests import apply_phantom_rests
+                from .omr_polyphonic_clock import apply_polyphonic_clock
+                from .omr_printed_pitch import apply_printed_pitch
+                from .omr_ties import read_engraving
+                from .omr_tuplets import apply_pdf_tuplets
+
+                page_match = re.search(r"(\d+)$", inputs[index].stem)
+                page_number = int(page_match.group(1)) if page_match else index + 1
+                geometry = None
+                try:
+                    with Image.open(inputs[index]) as page:
+                        size = page.size
+                    xml, tuplets = apply_pdf_tuplets(xml, document, page_number, size)
+                    xml, rolls = apply_pdf_arpeggios(xml, document, page_number, size)
+                    mark = {"page": page_number, "tuplets": tuplets, "arpeggios": rolls}
+                    marks.append(mark)
+                    geometry = read_engraving(document, page_number, size)
+                    xml, mark["pitchCorrections"] = apply_printed_pitch(xml, document, page_number, size, geometry)
+                    xml, double_signs = apply_double_accidentals(xml, document, page_number, size)
+                    mark["pitchCorrections"].extend(double_signs)
+                    xml, mark['polyphonicClockCorrections'] = apply_polyphonic_clock(xml, document, page_number, size)
+                    xml, mark['restCorrections'] = apply_phantom_rests(xml, document, page_number, size)
+                except Exception:  # optional optical evidence must not discard the recognized score
+                    logging.exception("Could not register PDF music symbols on page %d", page_number)
+                    notices.append(f"第 {page_number} 页未能完整核对音高、连音、琶音及延音线，请对照原谱。")
+                tie_pages.append((page_number, xml, geometry))
+            target = path.with_suffix(".ids.musicxml")
+            target.write_text(xml, encoding="utf-8")
+            labelled.append(target)
+    finally:
+        if document is not None:
+            document.close()
+    if any(geometry and geometry.arcs for _, _, geometry in tie_pages):
+        from .omr_ties import apply_printed_ties
+
+        try:
+            resolved = apply_printed_ties(tie_pages)
+        except (ValueError, TypeError, ArithmeticError):
+            logging.exception("Could not reconcile printed ties with the page rhythm")
+            notices.append("未能核对 PDF 延音线，请对照原谱。")
+        else:
+            by_page = {mark["page"]: mark for mark in marks}
+            for path, (number, original, _), (xml, ties) in zip(labelled, tie_pages, resolved):
+                if xml != original:
+                    path.write_text(xml, encoding="utf-8")
+                if number in by_page:
+                    by_page[number]["tieCorrections"] = ties
+            stats["printedTieCorrections"] = sum(len(ties) for _, ties in resolved)
+    if marks:
+        atomic_json(directory / "symbol-evidence.json", {"pages": marks})
+        stats["printedTuplets"] = sum(len(m["tuplets"]) for m in marks)
+        stats["printedArpeggioDirections"] = sum(m["arpeggios"]["directionsAdded"] for m in marks)
+        stats["printedPitchCorrections"] = sum(len(m.get("pitchCorrections", [])) for m in marks)
     page_xml = labelled
     text_evidence = []
     if text_layer:
@@ -512,6 +592,34 @@ def _homr_attempt(directory: Path, pages: list[Path], status: OmrStatus, text_so
         evidence_path = directory / "text-evidence.json"
         if evidence_path.is_file():
             text_evidence = json.loads(evidence_path.read_text(encoding="utf-8")).get("pages", [])
+    if system_stats and text_source and text_source.suffix.lower() == '.pdf':
+        # Only the per-system join has independently counted bars for the kit.
+        # Rewrite copies before review so its note IDs and the playable XML agree.
+        from .omr_homr_kit import replace_homr_kit
+        try:
+            import pypdfium2
+            from PIL import Image
+            clocks = read_json(directory / 'system-recognition.json')['pages']
+            if len(clocks) == len(inputs) == len(page_xml):
+                pages_for_kit = []
+                for path, image, clock in zip(page_xml, inputs, clocks):
+                    if int(image.stem.split('-')[-1]) != clock['page']:
+                        break
+                    with Image.open(image) as opened:
+                        pages_for_kit.append((clock['page'], opened.size, path.read_text(encoding='utf-8'), clock['systemMeasures']))
+                if len(pages_for_kit) == len(inputs):
+                    with pypdfium2.PdfDocument(text_source) as doc:
+                        kit = replace_homr_kit(doc, pages_for_kit)
+                    if kit:
+                        xmls, receipt = kit
+                        updated = [path.with_suffix('.kit.musicxml') for path in page_xml]
+                        for path, xml in zip(updated, xmls):
+                            path.write_text(xml, encoding='utf-8')
+                        atomic_json(directory / 'printed-kit.json', receipt)
+                        page_xml = updated
+                        notices.append(f"已按印刷鼓谱重建 {receipt['bars']} 个有击打的小节、{receipt['hits']} 个鼓音头；请核对鼓件和节奏。")
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError, ET.ParseError) as error:
+            logging.warning('Printed kit unavailable; keeping original pages: %s', error)
     try:
         stats["review"] = _homr_review(directory, inputs, page_xml, counts, text_evidence)
     except Exception:  # noqa: BLE001 - review geometry is optional; the score must still import
@@ -521,8 +629,164 @@ def _homr_attempt(directory: Path, pages: list[Path], status: OmrStatus, text_so
         return page_xml[0], notices, stats
     merged = work / "merged.musicxml"
     status.update(86, "merging", "按页顺序连接各页小节与声部。", pages=count)
-    _run_logged([str(source / ".venv" / "bin" / "python"), "-c", HOMR_MERGE, str(merged), *map(str, page_xml)], source, _homr_env(local_home), log_path, time.monotonic() + 120, status)
+    if system_stats:
+        # Pages now come from two sources with different part orders, so join
+        # by printed instrument name, not by part id.
+        from .omr_system_merge import concatenate_by_name
+        concatenate_by_name(page_xml, merged)
+    else:
+        _run_logged([str(source / ".venv" / "bin" / "python"), "-c", HOMR_MERGE, str(merged), *map(str, page_xml)], source, _homr_env(local_home), log_path, time.monotonic() + 120, status)
+    if merged.is_file():
+        from .omr_system_merge import demote_single_staff_instruments
+
+        cleaned, demoted = demote_single_staff_instruments(merged.read_text(encoding='utf-8'), [])
+        if demoted:
+            merged.write_text(cleaned, encoding='utf-8')
+            notices.append(f"把 {('、'.join(sorted(set(demoted))))} 的双谱表合回单谱表：它们是单行乐器，原识别出的左手谱表为空。")
     return (merged if merged.is_file() else None), notices, stats
+
+
+def _bars_of(paths: list[Path]) -> list[int]:
+    return [max((len(part.findall('measure')) for part in ET.fromstring(path.read_bytes()).findall('part')), default=0)
+            for path in paths]
+
+
+def _replace_broken_pages(directory: Path, inputs: list[Path], before: list[Path],
+                          after: list[Path], source: Path, local_home: Path):
+    """Swap in per-system pages only where homr collapsed several staves.
+
+    homr writes one part per printed staff when it grouped a page correctly;
+    on a page whose system carries a different instrumentation it folds
+    everything into a single part. Those pages are re-read system by system,
+    the rest keep homr's page result untouched.
+    """
+    expected = _system_part_counts(directory, inputs, source, local_home)
+    if expected is None or len(expected) != len(before):
+        return before, False
+    chosen, changed = [], False
+    for index, (page_before, page_after, want) in enumerate(zip(before, after, expected)):
+        actual = len(ET.fromstring(page_before.read_bytes()).findall('part'))
+        if want and actual < want:
+            chosen.append(page_after)
+            changed = True
+        else:
+            chosen.append(page_before)
+    return chosen, changed
+
+
+def _system_part_counts(directory: Path, inputs: list[Path], source: Path, local_home: Path) -> list[int] | None:
+    """Printed staff count for each page, read from its engraved PDF."""
+    from .omr_systems import system_plan
+
+    document = None
+    try:
+        import pypdfium2
+
+        document = pypdfium2.PdfDocument(directory / 'source.pdf')
+        plan = system_plan(document, list(range(1, len(inputs) + 1)))
+        return [len(page['staves']) for page in plan] if plan else None
+    except Exception:
+        import logging
+
+        logging.exception('Could not read printed staff counts')
+        return None
+    finally:
+        if document is not None:
+            document.close()
+
+
+def _recognize_systems(directory: Path, inputs: list[Path], page_xml: list[Path],
+                       text_source: Path | None, homr_source: Path, local_home: Path,
+                       status: OmrStatus):
+    """Re-recognize engraved pages one system at a time.
+
+    A page whose systems hold different instrumentations (a conductor's score)
+    makes homr's per-page grouping collapse into one part with far too many
+    bars. Cropping each system from the engraved PDF and recognizing it alone
+    keeps the grouping; the runs are then joined by printed instrument name.
+    """
+    if text_source is None or text_source.suffix.lower() != '.pdf':
+        return None
+    try:
+        import pypdfium2
+
+        from .omr_system_merge import merge_systems
+        from .omr_systems import split_page, system_plan
+    except ImportError:
+        return None
+    document = None
+    try:
+        document = pypdfium2.PdfDocument(text_source)
+        numbers = list(range(1, len(inputs) + 1))
+        plan = system_plan(document, numbers)
+        if not plan or sum(len(page['groups']) for page in plan) <= len(plan):
+            return None
+        work = directory / 'recognized-homr' / 'systems'
+        work.mkdir(exist_ok=True)
+        crops_dir = work / 'crops'
+        crops_dir.mkdir(exist_ok=True)
+        merged_paths, evidence, counts, regrouped_systems = [], [], [], []
+        # Every page must carry the full instrument list, or the page join
+        # pairs different parts and the whole score after it shifts.
+        all_names = []
+        for page in plan:
+            for key in page['order']:
+                if key not in all_names:
+                    all_names.append(key)
+        for page, image in zip(plan, inputs):
+            status.check_cancelled()
+            crops = split_page(image, page, crops_dir)
+            runs, names, meters, offsets = [], [], {}, []
+            for crop in crops:
+                command = [str(homr_source / '.venv' / 'bin' / 'homr'), '--no-title', str(crop['path'])]
+                log = work / (crop['path'].stem + '.log')
+                code = _run_logged(command, homr_source, _homr_env(directory / 'runtime-home'),
+                                   log, time.monotonic() + 180, status)
+                xml_path = crop['path'].with_suffix('.musicxml')
+                if code != 0 or not xml_path.is_file():
+                    return None
+                recognized = xml_path.read_text(encoding='utf-8')
+                # homr picks its own grand staves; regroup its staves into the
+                # printed instruments so names land on the right staff. The
+                # raw crop result stays beside the regrouped copy.
+                from .omr_system_merge import regroup_staves
+                recognized, regrouped = regroup_staves(recognized, crop['localSpans'], crop['centres'])
+                if regrouped:
+                    xml_path.with_suffix('.regrouped.musicxml').write_text(recognized, encoding='utf-8')
+                    regrouped_systems.append(f"{page['page']}.{crop['system']}")
+                runs.append((recognized, 0))
+                # homr writes one part per staff, or one part carrying both
+                # staves of a grand staff. Several parts can share a printed
+                # name on one page (three synths), so key by instrument + slot,
+                # and collapse the two staves of a braced keyboard pair.
+                # The per-system plan already assigns a stable key per
+                # instrument (name + ordinal), so the same piano on every
+                # system lands in one part.
+                names.append(list(crop['keys']))
+                meters[len(runs) - 1] = (page['staves'][0]['beats'], page['staves'][0]['beat_type'])
+                # Crop -> page: homr positions are in the rendered crop, which
+                # occupies the full page width and starts at crop y0.
+                offsets.append((0.0, float(crop['y0'])))
+            if not runs:
+                return None
+            merged = merge_systems(runs, meters, page['page'] - 1, offsets, names=names, order=all_names)
+            target = work / f'page-{page["page"]:03d}.systems.musicxml'
+            target.write_text(merged, encoding='utf-8')
+            merged_paths.append(target)
+            counts.append(len(__import__('xml.etree.ElementTree', fromlist=['ElementTree'])
+                                .fromstring(merged).findall('part')))
+            evidence.append({'page': page['page'], 'systems': len(runs), 'instruments': names,
+                             'systemMeasures': [max((len(p.findall('measure')) for p in ET.fromstring(xml).findall('part')),
+                                                    default=0) for xml, _ in runs]})
+        atomic_json(directory / 'system-recognition.json', {'pages': evidence, 'regroupedSystems': regrouped_systems})
+        return merged_paths, {'pages': len(evidence), 'systems': sum(item['systems'] for item in evidence),
+                              'partsPerPage': counts, 'regroupedSystems': len(regrouped_systems)}
+    except Exception:
+        logging.exception('System-by-system recognition failed; keeping the page result')
+        return None
+    finally:
+        if document is not None:
+            document.close()
 
 
 def _homr_review(directory: Path, inputs: list[Path], page_xml: list[Path], parts_per_page: list[int], text_evidence: list[dict]) -> dict:
@@ -609,7 +873,7 @@ def _homr_text_layer(directory: Path, work: Path, inputs: list[Path], page_xml: 
     totals["sources"] = sorted(set(totals["sources"]))
     if totals["lyrics"] or totals["chords"]:
         origin = "PDF 自带文字" if totals["sources"] == ["pdf-text"] else "本机文字识别（RapidOCR）"
-        notices.append(f"已从{origin}按音符位置贴回 {totals['lyrics']} 个歌词音节、{totals['chords']} 个和弦符号。拍照/扫描的歌词可能读错字、错位或把演奏术语当成歌词，请逐句校对；原始 homr 音符没有被改动。")
+        notices.append(f"已从{origin}按音符位置贴回 {totals['lyrics']} 个歌词音节、{totals['chords']} 个和弦符号。请对照原谱校对歌词和演奏术语。")
     if totals["pagesSkipped"]:
         notices.append(f"第 {'、'.join(map(str, totals['pagesSkipped']))} 页未能贴回文字（版面无法对应到谱表），这些页只有音符。")
     return out_paths, totals, notices
@@ -640,6 +904,32 @@ def _audiveris_attempt(directory: Path, pages: list[Path], read_text: bool, stat
     return outputs[0], logs, code, resampling
 
 
+def _printed_instrument_export(directory, request, mxl, status):
+    from .omr_instruments import apply_printed_instrument_evidence, route_book
+
+    archive = mxl.with_suffix(".omr")
+    pdf = directory / request["input"]
+    if pdf.suffix.lower() != ".pdf" or not archive.is_file():
+        return None
+    work = directory / "instrument-review"
+    work.mkdir(exist_ok=True)
+    routed = work / "instruments.omr"
+    evidence = route_book(archive, pdf, request.get("first_page", 1), routed)
+    if not evidence:
+        return None
+    status.update(92, "routing", "按原谱各系统的乐器名归轨，核对音符与鼓谱。")
+    home = directory / "runtime-home"
+    code = _run_logged(_audiveris_command(home) + ["-export", "-output", str(work), "--", str(routed)],
+                       work, dict(os.environ, HOME=str(home)), work / "export.log", time.monotonic() + 180, status)
+    if code or not routed.with_suffix(".mxl").is_file():
+        return None
+    result = apply_printed_instrument_evidence(read_musicxml(mxl), read_musicxml(routed.with_suffix(".mxl")), evidence)
+    if result is None:
+        return None
+    atomic_json(work / "evidence.json", result[1])
+    return result
+
+
 def recognize(directory: Path, request: dict) -> None:
     status = OmrStatus(directory)
     started = time.monotonic()
@@ -652,6 +942,8 @@ def recognize(directory: Path, request: dict) -> None:
     if engine == "audiveris" and not audiveris_ready():
         raise ValueError("Audiveris 未安装，请运行 scripts/setup-omr.sh，或改选 homr。")
     pages, total_pages, notices = prepare_pages(directory, request, status)
+    if requested == "auto" and engine == "audiveris":
+        notices.append("本机 homr 未就绪，自动识谱使用了 Audiveris。安装 homr 后可重新导入原谱。")
     read_text = bool(request.get("read_text", False))
     status.update(15, "recognizing", f"正在本机识别 {len(pages)} 页五线谱：谱线、音符、节奏和声部。", pages=len(pages))
     resampling, logs, code, engine_stats = [], "", 0, {}
@@ -673,9 +965,32 @@ def recognize(directory: Path, request: dict) -> None:
     if engine == "audiveris":
         result_path, logs, code, resampling = _audiveris_attempt(directory, pages, read_text, status, notices)
     xml = read_musicxml(result_path)
+    if engine == "audiveris":
+        from .omr_instruments import normalize_audiveris_kit
+        xml = normalize_audiveris_kit(xml)
+        try:
+            routed = _printed_instrument_export(directory, request, result_path, status)
+        except Cancelled:
+            raise
+        except Exception:
+            logging.exception("Printed staff routing unavailable; preserving raw recognition")
+            routed = None
+        if routed:
+            xml, identity = routed
+            drum = identity.get("printedDrums")
+            notice = f"按 PDF 乐器名核对了 {identity['matched']}/{identity['physicalParts']} 行谱表。"
+            if drum:
+                notice += (f"按 PDF 音头、符干和连梁重建 {len(drum['replacedMeasures'])} 个鼓谱小节、"
+                           f"{sum(drum['hitsByMidi'].values())} 次击打。")
+            elif identity["confirmedHatOnsets"]:
+                notice += f"补入 {identity['confirmedHatOnsets']} 个可辨的鼓组叉形踩镲起音。"
+            notices.append(notice)
     stats, recognition_notices = summarize_musicxml(xml, len(pages), logs, read_text, engine, engine == "homr" and bool(request.get("text_layer", False)))
     if engine == "homr" and engine_stats.get("partsPerPage"):
         stats["partsPerPage"] = "/".join(map(str, engine_stats["partsPerPage"]))
+    for key in ("printedTuplets", "printedArpeggioDirections"):
+        if key in engine_stats:
+            stats[key] = engine_stats[key]
     review = engine_stats.pop("review", None) if engine == "homr" else None
     if engine == "homr" and engine_stats.get("text"):
         stats["textLyrics"] = engine_stats["text"]["lyrics"]

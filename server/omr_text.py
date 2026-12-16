@@ -56,6 +56,20 @@ CHORD = re.compile(
 )
 SECTION = re.compile(r"^(Intro|Verse|Chorus|Bridge|Outro|Pre-?Chorus|Interlude|Coda|Fine|D\.C\.|D\.S\.|前奏|主歌|副歌|间奏|尾奏|桥段)", re.I)
 CJK = re.compile(r"[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]")
+
+
+def xml_text(text: str) -> str:
+    """Drop code points XML 1.0 cannot carry.
+
+    Vector PDFs exported from notation software occasionally put U+FFFE or
+    other noncharacters between a staff name and its glyph; ElementTree then
+    rejects the page. This is a text-layer guard, not an OCR change.
+    """
+    return "".join(
+        char for char in text
+        if char in "\t\n\r" or 0x20 <= ord(char) <= 0xD7FF
+        or 0xE000 <= ord(char) <= 0xFFFD or 0x10000 <= ord(char) <= 0x10FFFF
+    ).strip()
 IMGPOS = re.compile(r"imgpos:\s*(-?\d+),\s*(-?\d+)")
 
 
@@ -516,6 +530,9 @@ def join_hyphens(syllables: list, hyphens: list[float]) -> list:
 def apply_text_layer(xml: str, staves_text: str, size: tuple[int, int], boxes: list[TextBox], crop: tuple[int, int, int, int] | None = None) -> tuple[str, dict]:
     """Return (new MusicXML, evidence). Notes are only ever appended to, never edited."""
     root = parse_keep_comments(xml)
+    cleaned = [TextBox(xml_text(box.text), box.box, box.conf, box.source, box.chars)
+               for box in boxes]
+    boxes = [box for box in cleaned if box.text]
     staves = read_staff_positions(staves_text, *size, crop=crop)
     evidence: dict = {"applied": False, "lyrics": 0, "chords": 0, "sections": 0, "partNames": {}, "boxes": []}
     if not staves:

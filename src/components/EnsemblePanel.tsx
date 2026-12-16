@@ -1,8 +1,9 @@
-import { Eye, Headphones, Plus } from '@phosphor-icons/react';
-import { useMemo } from 'react';
+import { Eye, Plus } from '@phosphor-icons/react';
+import { useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { ScorePart, ScoreProject } from '../lib/types';
 import { beatsPerBar } from '../lib/music';
+import WakeSlider from './rehearsal/WakeSlider';
 import { partActivity, partRoleName } from './workspaceView';
 
 interface Props {
@@ -11,10 +12,24 @@ interface Props {
   visiblePartId: string;
   sourceMode: boolean;
   onSelect: (partId: string) => void;
+  onLevel: (partId: string, volume: number) => void;
   onMix: (partId: string, patch: Partial<ScorePart>) => void;
   onView: (partId: string) => void;
-  onStem: (part: ScorePart) => void;
   onAdd: () => void;
+}
+
+// Send every input to Web Audio. Avoid rebuilding the whole score and its
+// review index for every pixel while dragging a channel fader.
+function ChannelFader({ part, onLevel, onMix }: Pick<Props, 'onLevel' | 'onMix'> & { part: ScorePart }) {
+  const [draft, setDraft] = useState<number>();
+  return <WakeSlider className="channel-fader" min={0} max={1} step={0.01} value={draft ?? part.volume}
+    bars={22} gap={2} height={25} restHeight={8} fillColor="var(--voice-ink)" trackColor="var(--line)"
+    showValue formatValue={n => `${Math.round(n * 100)}%`} ariaLabel={`${part.name} 音量`}
+    onChange={volume => { onLevel(part.id, volume); setDraft(volume); }}
+    onCommit={volume => {
+      setDraft(undefined);
+      if (volume !== part.volume) onMix(part.id, { volume });
+    }} />;
 }
 
 export default function EnsemblePanel({
@@ -24,8 +39,8 @@ export default function EnsemblePanel({
   sourceMode,
   onSelect,
   onMix,
+  onLevel,
   onView,
-  onStem,
   onAdd,
 }: Props) {
   const activity = useMemo(
@@ -97,15 +112,7 @@ export default function EnsemblePanel({
               >
                 S
               </button>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.01}
-                value={part.volume}
-                aria-label={`${part.name} 音量`}
-                onChange={(event) => onMix(part.id, { volume: Number(event.target.value) })}
-              />
+              <ChannelFader part={part} onLevel={onLevel} onMix={onMix} />
               <button
                 className={`channel-isolate ${visiblePartId === part.id ? 'view-on' : ''}`}
                 aria-label={`单独阅览 ${part.name}`}
@@ -116,13 +123,7 @@ export default function EnsemblePanel({
                 <Eye size={15} />
               </button>
             </div>
-            {part.stemUrl && (
-              <button className="stem-button" onClick={() => onStem(part)}
-                title="播放从原录音分出的音频，可能漏音或串音。试听识别乐谱请使用底部的谱曲播放。">
-                <Headphones size={13} />
-                原声分离试听
-              </button>
-            )}
+
           </div>
         ))}
       </div>

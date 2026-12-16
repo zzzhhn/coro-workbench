@@ -1,23 +1,12 @@
-import { test, expect } from '@playwright/test';
-import { readFile } from 'node:fs/promises';
-import type { Page } from '@playwright/test';
-
-async function exportedProject(page: Page) {
-  await page.getByRole('button', { name: '导出', exact: true }).click();
-  await page.getByRole('radio', { name: /^Coro 工程/ }).click();
-  const pending = page.waitForEvent('download');
-  await page.getByRole('button', { name: '导出文件', exact: true }).click();
-  const download = await pending;
-  await page.keyboard.press('Escape');
-  return JSON.parse(await readFile((await download.path())!, 'utf8'));
-}
+import { test, expect, type Page } from '@playwright/test';
+import { exportedProject, openDemoWorkspace } from './workspace-helpers';
 
 const heading = (page: Page) => page.locator('.selected-pitch h3');
 
 test('keyboard proof-reading: pitch, duration, rest, lyric flow and undo', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.goto('/');
+  await openDemoWorkspace(page);
   await expect(page.getByTestId('score-note').first()).toBeVisible();
   const before = await exportedProject(page);
 
@@ -79,7 +68,7 @@ test('keyboard proof-reading: pitch, duration, rest, lyric flow and undo', async
 });
 
 test('review queue jumps between overlaps and low-confidence notes', async ({ page }) => {
-  await page.goto('/');
+  await openDemoWorkspace(page);
   await expect(page.getByTestId('score-note').first()).toBeVisible();
   await page.getByTestId('score-note').first().locator('path').first().click();
   // Lengthen the first note over its neighbours: neighbours stay, overlap is queued.
@@ -88,6 +77,31 @@ test('review queue jumps between overlaps and low-confidence notes', async ({ pa
   const count = Number(await page.locator('.issue-count').innerText());
   expect(count).toBeGreaterThan(0);
   await page.keyboard.press(']');
-  await expect(page.getByRole('status')).toContainText('前一音符尚未结束');
+  await expect(page.locator('.toast[role="status"]')).toContainText('前一音符尚未结束');
   await expect(page.locator('.selected-note').first()).toBeVisible();
+});
+
+test('all seven note and rest shortcuts replace one selected event and preserve its pitch and neighbours', async ({ page }) => {
+  await openDemoWorkspace(page);
+  const before = await exportedProject(page);
+  const original = before.parts[0].notes[0];
+  await page.getByTestId('score-note').first().locator('path').first().click();
+  const duration = page.getByLabel('音符时值', { exact: true });
+  const wheel = page.getByRole('group', { name: /快捷轮盘$/ });
+  await wheel.getByRole('button', { name: '时值', exact: true }).click();
+  for (const [index, length] of [4, 2, 1, 0.5, 0.25, 0.125, 0.0625].entries()) {
+    await page.keyboard.press(`Shift+Digit${index + 1}`);
+    await expect(heading(page)).toHaveText('休止符');
+    await expect(wheel.getByRole('button', { pressed: true })).toHaveAttribute('aria-keyshortcuts', `Shift+${index + 1}`);
+    await page.keyboard.press(`Digit${index + 1}`);
+    await expect(heading(page)).toHaveText('A4');
+    await expect(wheel.getByRole('button', { pressed: true })).toHaveAttribute('aria-keyshortcuts', String(index + 1));
+    await expect(duration).toHaveValue(String(length));
+  }
+  const after = await exportedProject(page);
+  expect(after.parts[0].notes[0]).toMatchObject({
+    id: original.id, start: original.start, midi: original.midi, duration: 0.0625,
+  });
+  expect(after.parts[0].notes.slice(1)).toEqual(before.parts[0].notes.slice(1));
+  expect(after.parts.slice(1)).toEqual(before.parts.slice(1));
 });

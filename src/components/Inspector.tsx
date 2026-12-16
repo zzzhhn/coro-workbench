@@ -1,3 +1,4 @@
+import { FieldSelect } from './rehearsal/GlideSelect';
 import {
   CaretDown,
   CaretUp,
@@ -12,9 +13,12 @@ import {
 } from '@phosphor-icons/react';
 import { useEffect, useMemo, useState } from 'react';
 import type { NoteEvent, ScorePart, ScoreProject } from '../lib/types';
+import type { ReviewIssue } from '../lib/noteInput';
 import type { Selection } from '../lib/editor';
 import { beatsPerBar, pitchName } from '../lib/music';
 import { inspectArrangement } from '../lib/arrange';
+import { isRecognizedLeadEvent } from '../lib/leadEventIdentity';
+import { ReviewNoteQueue } from './rehearsal/flow/ReviewNoteQueue';
 import { playbackInstruments } from '../lib/instruments';
 
 export const durationOptions = [
@@ -47,11 +51,16 @@ interface Props {
   tab: 'note' | 'check';
   onTabChange: (tab: 'note' | 'check') => void;
   onChangeNote: (patch: Partial<NoteEvent>) => void;
+  graceEdit?: {label:string;onClick:()=>void};
   onChangePart: (patch: Partial<ScorePart>) => void;
   onDelete: () => void;
   onDuplicate: () => void;
   onAudition: (midi: number) => void;
   onSelect: (selection: Selection) => void;
+  reviewQueue: ReviewIssue[];
+  reviewPosition: number;
+  onReviewLocate: (issue: ReviewIssue) => void;
+  onReviewListen: (part: ScorePart, midi: number) => void;
   /** Commit the syllable and move to the next/previous sung note (lyric flow). */
   onLyricStep?: (text: string, direction: 1 | -1) => void;
 }
@@ -64,11 +73,12 @@ export default function Inspector({
   tab,
   onTabChange: setTab,
   onChangeNote,
+  graceEdit,
   onChangePart,
   onDelete,
   onDuplicate,
   onAudition,
-  onSelect,
+  onSelect, reviewQueue, reviewPosition, onReviewLocate, onReviewListen,
   onLyricStep,
 }: Props) {
   const note = selection ? part.notes.find((note) => note.id === selection.noteId) : undefined;
@@ -77,11 +87,6 @@ export default function Inspector({
   const duration = note
     ? durationOptions.find((option) => Math.abs(option.value - note.duration) < 0.001)
     : undefined;
-  const lowConfidence = project.parts.flatMap((part) =>
-    part.notes
-      .filter((note) => note.confidence !== undefined && note.confidence < 0.6)
-      .map((note) => ({ part, note })),
-  );
   const outOfRange = project.parts.flatMap((part) =>
     part.range
       ? part.notes
@@ -112,7 +117,7 @@ export default function Inspector({
           音符与声部
         </button>
         <button role="tab" aria-selected={tab === 'check'} onClick={() => setTab('check')}>
-          校对 <span>{lowConfidence.length + outOfRange.length || ''}</span>
+          校对 <span>{reviewQueue.length || ''}</span>
         </button>
       </div>
       <div className="inspector-content">
@@ -125,14 +130,19 @@ export default function Inspector({
             </div>
             <div className="check-metrics">
               <div>
-                <strong>{lowConfidence.length}</strong>
-                <span>低置信音符</span>
+                <strong>{reviewQueue.length}</strong>
+                <span>当前可定位问题</span>
               </div>
               <div>
                 <strong>{outOfRange.length}</strong>
                 <span>声域外音符</span>
               </div>
             </div>
+            <ReviewNoteQueue key={project.id} rows={reviewQueue} project={project} position={reviewPosition}
+              onLocate={onReviewLocate} onListen={onReviewListen} onEdit={() => {
+                setTab('note');
+                requestAnimationFrame(() => document.querySelector<HTMLElement>('#score-inspector [aria-label="音符时值"]')?.focus());
+              }}/>
             {liveInspection?.breathing && (
               <section className="breathing-check" aria-label="人声换气检查">
                 <h4>连续乐句 · 按当前排练速度</h4>
@@ -174,24 +184,6 @@ export default function Inspector({
                 <p>{warning}</p>
               </div>
             ))}
-            {lowConfidence.slice(0, 30).map(({ note, part }) => (
-              <button
-                className="review-note"
-                key={note.id}
-                onClick={() => {
-                  onSelect({ partId: part.id, noteId: note.id });
-                  setTab('note');
-                }}
-              >
-                <span>
-                  {part.shortName} · 第 {Math.floor(note.start / beatsPerBar(project)) + 1} 小节
-                </span>
-                <strong>
-                  {note.midi === null ? '休止' : pitchName(note.midi)}{' '}
-                  <small>{Math.round((note.confidence ?? 0) * 100)} 分</small>
-                </strong>
-              </button>
-            ))}
             <p className="subtle-note">
               置信分是模型内部得分，未经校准，不等于准确率。仪器标签同样只是候选。
             </p>
@@ -223,6 +215,7 @@ export default function Inspector({
                     <SpeakerHigh size={21} />
                   </button>
                 </div>
+                {graceEdit && <button className="secondary-button" type="button" onClick={graceEdit.onClick}>{graceEdit.label}</button>}
                 <div className="pitch-adjust">
                   <button
                     onClick={() => onChangeNote({ midi: (note.midi ?? 60) - 1 })}
@@ -263,7 +256,7 @@ export default function Inspector({
                 )}
                 <label className="field-label">
                   时值
-                  <select
+                  <FieldSelect
                     aria-label="音符时值"
                     value={duration?.value ?? note.duration}
                     onChange={(event) => onChangeNote({ duration: Number(event.target.value) })}
@@ -274,7 +267,7 @@ export default function Inspector({
                         {option.symbol}　{option.label}
                       </option>
                     ))}
-                  </select>
+                  </FieldSelect>
                 </label>
                 <label className="field-label">
                   绝对起拍 <span>从 0 计数</span>
@@ -316,7 +309,7 @@ export default function Inspector({
                 <div className="field-pair">
                   <label className="field-label">
                     力度
-                    <select
+                    <FieldSelect
                       aria-label="音符力度"
                       value={note.dynamic ?? ''}
                       onChange={(event) =>
@@ -327,11 +320,11 @@ export default function Inspector({
                       {['pp', 'p', 'mp', 'mf', 'f', 'ff'].map((value) => (
                         <option key={value}>{value}</option>
                       ))}
-                    </select>
+                    </FieldSelect>
                   </label>
                   <label className="field-label">
                     演奏法
-                    <select
+                    <FieldSelect
                       aria-label="音符演奏法"
                       value={note.articulation ?? ''}
                       onChange={(event) =>
@@ -344,7 +337,8 @@ export default function Inspector({
                       <option value="staccato">断奏</option>
                       <option value="tenuto">保持音</option>
                       <option value="accent">重音</option>
-                    </select>
+                      <option value="marcato">强重音</option>
+                    </FieldSelect>
                   </label>
                 </div>
                 <div className="note-actions">
@@ -406,7 +400,7 @@ export default function Inspector({
                         ? '编配生成'
                         : note.origin === 'demo'
                           ? '原创示例'
-                          : '手动编辑'}
+                          : isRecognizedLeadEvent(note) ? '记谱已编辑，音高与起止仍来自识别' : '手动编辑'}
                   </span>
                   {note.confidence !== undefined && <span>模型分 {Math.round(note.confidence * 100)}</span>}
                 </div>
@@ -435,7 +429,7 @@ export default function Inspector({
                 </label>
                 <label className="field-label">
                   谱号
-                  <select
+                  <FieldSelect
                     aria-label="声部谱号"
                     value={part.clef}
                     onChange={(event) => onChangePart({ clef: event.target.value as ScorePart['clef'] })}
@@ -445,11 +439,11 @@ export default function Inspector({
                     <option value="bass">低音谱号</option>
                     <option value="alto">中音谱号</option>
                     <option value="percussion">打击乐谱号</option>
-                  </select>
+                  </FieldSelect>
                 </label>
                 <label className="field-label">
                   播放音色
-                  <select
+                  <FieldSelect
                     aria-label="声部音色"
                     value={part.program}
                     onChange={(event) =>
@@ -469,11 +463,11 @@ export default function Inspector({
                     {!playbackInstruments.some((item) => item.program === part.program) && (
                       <option value={part.program}>GM {part.program + 1}</option>
                     )}
-                  </select>
+                  </FieldSelect>
                 </label>
                 <label className="field-label">
                   音乐角色
-                  <select
+                  <FieldSelect
                     aria-label="声部角色"
                     value={part.role}
                     onChange={(event) => onChangePart({ role: event.target.value as ScorePart['role'] })}
@@ -483,11 +477,11 @@ export default function Inspector({
                     <option value="bass">低音</option>
                     <option value="percussion">打击乐</option>
                     <option value="instrument">其他乐器</option>
-                  </select>
+                  </FieldSelect>
                 </label>
                 <p className="editor-hint">
                   <NotePencil size={17} />
-                  点击谱面的音符，即可修改音高、时值和歌词。使用工具栏的「添加音符」开始写谱。
+                  点击音符可改音高、时值和歌词。写新音符时，打开「音符输入」。
                 </p>
               </>
             )}

@@ -13,10 +13,11 @@ const LETTERS = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
 const NATURAL = [0, 2, 4, 5, 7, 9, 11];
 
 /** Diatonic index (C0 = 0, D0 = 1 ...) of the top staff line for each clef. */
-const TOP_LINE: Record<Clef, number> = {
+const TOP_LINE: Record<Clef | 'tenor', number> = {
   treble: 5 * 7 + 3, // F5
   treble8: 4 * 7 + 3, // written F5 sounds F4
   bass: 3 * 7 + 5, // A3
+  tenor: 4 * 7 + 2, // E4
   alto: 4 * 7 + 4, // G4
   percussion: 5 * 7 + 3, // drawn like treble
 };
@@ -66,7 +67,7 @@ function keyAlter(key: string, letter: string): number {
  * (0 = top line, 1 = top space, 8 = bottom line, negative = above the staff).
  * The key signature applies, as on paper.
  */
-export function pitchAtStep(clef: Clef, step: number, key: string): number {
+export function pitchAtStep(clef: Clef | 'tenor', step: number, key: string): number {
   const diatonic = TOP_LINE[clef] - Math.round(step);
   const octave = Math.floor(diatonic / 7);
   const index = ((diatonic % 7) + 7) % 7;

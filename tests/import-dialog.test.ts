@@ -4,6 +4,16 @@ import { expect, test, vi } from 'vitest';
 import ImportDialog from '../src/components/ImportDialog';
 import { analyzeAudio } from '../src/lib/api';
 
+test('the additional local separator is requested only on explicit opt-in',async()=>{
+  const bodies:FormData[]=[];
+  vi.stubGlobal('fetch',async (_:string,init:RequestInit)=>{bodies.push(init.body as FormData);return new Response('{}')});
+  try {
+    const file=new File(['test'],'song.wav'), options={mode:'multi' as const,decoder:'game' as const,maxSeconds:75};
+    await analyzeAudio(file,options);await analyzeAudio(file,{...options,vocalCrosscheck:true});
+    expect(bodies.map(f=>f.get('vocal_crosscheck'))).toEqual([null,'true']);
+  } finally {vi.unstubAllGlobals()}
+});
+
 test('opening import prompts for a file before presenting recognition settings', () => {
   const html = renderToStaticMarkup(createElement(ImportDialog, {
     onClose() {},
