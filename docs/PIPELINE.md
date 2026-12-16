@@ -1,16 +1,8 @@
 # Coro pipeline (v5)
 
-Status 2026-11-13 (product pivot, see below; audio sections describe the draft-input path). Each node names its layer. A change touches one layer at a
-time and must keep raw model output, the previous notation and the current
-candidate for comparison. Passing tests or a connected model is not musical
-acceptance. Bobby's ear and the human reference score are.
+## 工作台总览
 
-Legend: solid = runs in production; dashed = in progress on a branch;
-`(eval)` = evaluation only, never feeds inference.
-
-## 2026-12-16 · 录音与乐谱入口的整合范围
-
-以下是截至 #114（`6d514d4`）的工作台路径。复测时请记下实际使用的入口与输入来源，区分重新生成和回读已有工程。分支关系见[工作电脑交接](WORK_COMPUTER_HANDOFF.md)。
+2026-12-16 整合了截至 #114（`6d514d4`）的工作台路径。复测时请记下实际使用的入口与输入来源，区分重新生成和回读已有工程。分支关系见[工作电脑交接](WORK_COMPUTER_HANDOFF.md)。
 
 ```mermaid
 flowchart LR
@@ -23,6 +15,16 @@ flowchart LR
     H[已有编配与锁段] --> G
     G --> I[分声部排练与导出]
 ```
+
+## 管线记录
+
+Status 2026-11-13 (product pivot, see below; audio sections describe the draft-input path). Each node names its layer. A change touches one layer at a
+time and must keep raw model output, the previous notation and the current
+candidate for comparison. Passing tests or a connected model is not musical
+acceptance. Bobby's ear and the human reference score are.
+
+Legend: solid = runs in production; dashed = in progress on a branch;
+`(eval)` = evaluation only, never feeds inference.
 
 ## 2026-12-11 · 团体接唱：跟的是旋律角色，不是固定成员
 
