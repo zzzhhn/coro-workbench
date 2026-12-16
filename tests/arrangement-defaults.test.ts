@@ -4,10 +4,11 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { strFromU8, unzipSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
 import ArrangeDialog from '../src/components/ArrangeDialog';
+import { recommendDraft, smallChoir } from '../src/lib/arrangementAdvisor';
 import {
   changeArrangementLead, changeArrangementMethod, initialArrangementOptions, preferredArrangementLead,
 } from '../src/lib/arrangementDefaults';
-import { generateArrangementVersion } from '../src/lib/arrangementVersions';
+import { generateArrangementVersion, generateRecommendedVersion } from '../src/lib/arrangementVersions';
 import { createBlankProject } from '../src/lib/demo';
 import type { NoteEvent, ScoreProject } from '../src/lib/types';
 
@@ -49,6 +50,23 @@ describe('the workbench arrangement choice', () => {
     expect(project.parts[0].notes.map(n => [n.midi, n.start, n.lyric])).toEqual(
       source.parts[1].notes.map(n => [n.midi, n.start, n.lyric]),
     );
+  });
+
+  it('offers open chant for two returning phrases with a third part while retaining the written backing', () => {
+    const source = score();
+    const [, voice] = source.parts;
+    voice.notes = [[72, 74, 72], [72, 71, 72], [74, 76, 74], [74, 73, 74]].flatMap((phrase, bar) =>
+      phrase.map((pitch, beat) => ({ ...note(`lead-${bar}-${beat}`, pitch, bar * 4 + beat, '唱'), duration: 1 })),
+    );
+    expect(recommendDraft(source, voice, smallChoir).engine).toBe('source-chant');
+    source.parts.push({ ...source.parts[0], id: 'strings', name: '弦乐', program: 48,
+      notes: [0, 4, 8, 12].map(start => note(`strings-${start}`, 67, start)) });
+    const base = initial(source);
+    expect(base.engine).toBe('source-chant');
+    expect(recommendDraft(source, voice, smallChoir)).toMatchObject({ ...base, engine: 'open-chant' });
+    const html = dialog(source);
+    expect(html).toContain('<option value="open-chant" selected="">舒展吟唱（推荐）</option>');
+    expect(html).toContain('<option value="source-chant">源谱吟唱</option>');
   });
 
   it('keeps melody-only, monophonic accompaniment, or audio-derived projects on the general harmony path', () => {
@@ -126,12 +144,17 @@ it.runIf(Boolean(bundle))('recommends piano staves and the lower-staff bass in a
   const voice = source.parts.find(part => part.name === '人声')!;
   const piano = source.parts.find(part => part.name === '钢琴')!;
   const options = initial(source);
-  expect(options).toMatchObject({
-    engine: 'source-chant', leadPartId: voice.id, sourceInterludes: 'compact',
+  const backing = {
+    leadPartId: voice.id, sourceInterludes: 'compact',
     accompanimentIds: [`${piano.id}::staff-1`, `${piano.id}::staff-2`], bassPartId: `${piano.id}::staff-2`,
-  });
-  expect(dialog(source)).toContain('<option value="source-chant" selected="">源谱吟唱（推荐）</option>');
+  };
+  expect(options).toMatchObject({ ...backing, engine: 'source-chant' });
   expect(generateArrangementVersion(source, options).project.arrangement?.options).toMatchObject(options);
+  const recommended = recommendDraft(source, voice, smallChoir);
+  expect(recommended).toMatchObject(backing);
+  const label = recommended.engine === 'open-chant' ? '舒展吟唱' : '源谱吟唱';
+  expect(dialog(source)).toContain(`<option value="${recommended.engine}" selected="">${label}（推荐）</option>`);
+  expect(generateRecommendedVersion(source, recommended).project.arrangement?.options).toMatchObject(backing);
 });
 
 it('a new groove draft is the full texture, and an explicit choice is kept', async () => {
