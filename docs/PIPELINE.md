@@ -8,6 +8,22 @@ acceptance. Bobby's ear and the human reference score are.
 Legend: solid = runs in production; dashed = in progress on a branch;
 `(eval)` = evaluation only, never feeds inference.
 
+## 2026-12-16 · 录音与乐谱入口的整合范围
+
+以下是截至 #114（`6d514d4`）的工作台路径。复测时请记下实际使用的入口与输入来源，区分重新生成和回读已有工程。分支关系见[工作电脑交接](WORK_COMPUTER_HANDOFF.md)。
+
+```mermaid
+flowchart LR
+    A[录音转谱草稿] --> B[复听主唱归属与竞争声线]
+    B --> C[可分配的主唱音符]
+    D[导入乐谱或校对识谱结果] --> E[选择主旋律和伴奏]
+    C --> F[按歌手人数编配]
+    E --> F
+    F --> G[试听与局部调整]
+    H[已有编配与锁段] --> G
+    G --> I[分声部排练与导出]
+```
+
 ## 2026-12-11 · 团体接唱：跟的是旋律角色，不是固定成员
 
 《Attention》当前的整条自动主线**未通过排练试听**。这次检查的 178.02 秒正式作业中，GAME 真正读取的是 Demucs 的**总人声** `stem-vocals.wav`：原始 480 个事件，记谱后 478 音。另跑的 KARA2 主、伴两路分别写出 394、381 音，只供比较。三个原始文件的内容指纹均核对通过。程序没有五位成员的参考音色、成员标签或选人步骤；界面里的「主唱」是候选的编配用途，不是识别出某个成员的证明。开头效果层与第 28–30 小节的旧线仍不拿来当正确示范。

@@ -164,6 +164,21 @@ reports recovered same-pitch re-attacks. For keyboards it reports sustained-bass
 coverage, sub-beat low notes and arpeggio marks. These numbers support a review;
 they are not musical acceptance.
 
+## Keeping changes on a shared baseline
+
+Start independent work from a freshly fetched `origin/main` and target the PR
+at `main`. When a change needs an unmerged parent, name that dependency in
+the PR. Once the parent lands, check the child's base, remaining diff and CI
+against `main` before starting another dependent change.
+
+At handoff, record the tested SHA, the actual target branch and any local-only
+work. To verify an existing stack, fetch the refs and run
+`git merge-base --is-ancestor <head-sha> origin/main` for each PR. Exit 0
+confirms that commit is reachable. For a squash merge, trace the original
+head to the PR that superseded it and compare the two trees at that merge.
+Keep any unmatched work open. A green check on a feature branch only covers
+the base tested by that run.
+
 ## Parallel worktrees
 
 Several checkouts can each run a formal Coro without sharing a stale backend.
