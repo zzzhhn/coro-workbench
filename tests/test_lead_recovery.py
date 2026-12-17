@@ -84,6 +84,62 @@ def test_occupied_audio_or_printed_time_is_never_replaced():
         assert not any(r['noteId'] == 'game-12' for r in audit['events'])
 
 
+@pytest.mark.parametrize('shift', [-7, 0, 5])
+def test_a_response_cannot_be_its_own_proof_of_a_solo_reprise(shift):
+    # In register, on beat, as prominent as the lead, but this repeated call
+    # occurs only during a single break. Neither statement has a solo anchor.
+    args = fixture(transpose=shift, echo=[60, 64, 62, 65, 67, 62] * 2)
+    notes, timing, audit = recover_phrases(*args)
+    assert (notes, timing) == args[1]
+    assert not audit['events']
+
+
+def test_independent_answers_in_two_rests_are_not_solo_anchors():
+    args = fixture(echo=[60, 64, 62, 65, 67, 62, 60, 64, 62, 65])
+    # The same reply occurs across a breath, but only in the withheld path.
+    for idx in (16, 17):
+        args[2].remove(args[0][0][idx]['id'])
+    assert not recover_phrases(*args)[2]['events']
+
+
+def test_a_later_restatement_can_confirm_a_phrase_after_an_unverified_repeat():
+    args = fixture()
+    for line in args[1]:
+        del line[:12]
+    notes, timing, receipt = recover_phrases(*args)
+    assert len(receipt['events']) == 12
+    assert receipt['phrases'][0]['foregroundMotifs'] > 0
+    assert (notes, timing) == (args[0][0][12:], args[0][1][12:])
+
+
+def test_different_foreground_ids_work_but_a_single_matching_onset_is_not_proof():
+    args = fixture()
+    notes, clocks = deepcopy(args[1])
+    args[1] = (notes, clocks)
+    for i, (note, clock) in enumerate(zip(notes, clocks)):
+        note['id'] = clock['noteId'] = f'isolated-{i}'
+        clock['sourceIds'] = [note['id']]
+        clock['sourceStartSeconds'] += .02
+    assert len(recover_phrases(*args)[2]['events']) == 12
+    for i, clock in enumerate(clocks):
+        if i % 4:
+            clock['sourceStartSeconds'] += .08
+    assert not recover_phrases(*args)[2]['events']
+
+
+def test_an_unrepeated_phrase_can_still_rejoin_between_two_continuous_ends():
+    args = fixture(echo=[60, 64, 62, 65, 67, 62, 60, 64, 62, 65, 62, 60])
+    for idx in (12, 23):
+        where = 12 if idx == 12 else 13
+        for selected, complete in zip(args[1], args[0]):
+            selected.insert(where, complete[idx])
+        args[2].remove(args[0][0][idx]['id'])
+    notes, timing, receipt = recover_phrases(*args)
+    assert (notes, timing) == args[0]
+    assert receipt['phrases'][0]['connected']
+    assert not receipt['phrases'][0]['foregroundMotifs']
+
+
 def test_only_matching_recovered_notes_can_cross_the_automatic_ownership_gate():
     from server.lead_ownership import _listener_intervals, detect_ownership
     args = fixture()

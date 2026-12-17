@@ -34,10 +34,29 @@ def _rows(line):
     return rows
 
 
-def _returns(rows, beat):
-    """Find four-attack motifs at their actual register, allowing small timing variation."""
+def _returns(rows, beat, present):
+    """Distinguish a repeated pattern from a reprise of the existing solo."""
     cells = defaultdict(list)
     repeated = set()
+    supported = set()
+    # The foreground decode can use different event IDs. Require independent
+    # attacks at the same pitch and time, not merely a sustained common tone.
+    starts = [r['start'] for r in present]
+    anchors = []
+    for row in rows:
+        i = bisect_left(starts, row['start']-.04)
+        while i < len(present) and starts[i] <= row['start']+.04:
+            if (present[i]['midi'] == row['midi']
+                    and present[i]['note'].get('vocalDelivery') != 'spoken'):
+                anchors.append(i)
+                break
+            i += 1
+        else:
+            anchors.append(None)
+
+    def matches(a, offsets, t, other):
+        return abs(a-t) >= 6*beat and all(abs(x-y) <= .35*beat for x, y in zip(other, offsets))
+
     for i in range(len(rows)-3):
         cell = rows[i:i+4]
         if any(r['note'].get('vocalDelivery') == 'spoken' for r in cell):
@@ -49,13 +68,19 @@ def _returns(rows, beat):
         offsets = tuple(r['start']-a for r in cell[1:])
         if offsets[-1] > 5*beat:
             continue
-        for j, t, earlier in cells[pitches]:
-            if a-t >= 6*beat and all(abs(x-y) <= .35*beat for x, y in zip(earlier, offsets)):
+        for j, t, earlier, _ in cells[pitches]:
+            if matches(a, offsets, t, earlier):
                 repeated.update(range(j, j+4))
                 repeated.update(range(i, i+4))
                 break
-        cells[pitches].append((i, a, offsets))
-    return repeated
+        verified = len(set(anchors[i:i+4]) - {None}) >= 2
+        cells[pitches].append((i, a, offsets, verified))
+    for occurrences in cells.values():
+        witnesses = [(t, offsets) for _, t, offsets, verified in occurrences if verified]
+        for i, a, offsets, _ in occurrences:
+            if any(matches(a, offsets, t, other) for t, other in witnesses):
+                supported.add(i)
+    return repeated, supported
 
 
 def _rms(levels, start, end):
@@ -88,7 +113,7 @@ def _empty_runs(rows, present, absent, gap):
 
 def recover_phrases(mixed, selected, absent, contour, lead, vocal, recording, beat, *, stereo_path=None, check=lambda: None):
     """Copy only complete, supported spans of the original mixed GAME line."""
-    audit = dict(version=VERSION, events=[], phrases=[], referenceNotesUsed=False)
+    audit = dict(version=VERSION, motifPolicy='foreground-witness-1', events=[], phrases=[], referenceNotesUsed=False)
     unchanged = (*selected, audit)
     if len(absent) < 4 or not contour or not 0 < beat <= 3:
         return unchanged
@@ -112,7 +137,7 @@ def recover_phrases(mixed, selected, absent, contour, lead, vocal, recording, be
         return unchanged
     center, volume, share = np.median(anchors, axis=0)
     low, high = np.percentile(np.array(anchors)[:, 0], [5, 95])
-    repeated = _returns(rows, beat)
+    repeated, supported = _returns(rows, beat, present)
     starts = [r['start'] for r in present]
     accepted = []
     for run in _empty_runs(rows, present, absent, min(1.3, max(.75, 2*beat))):
@@ -128,6 +153,9 @@ def recover_phrases(mixed, selected, absent, contour, lead, vocal, recording, be
         # recurring, connected line or a short break inside the same utterance.
         neighbors = []
         motifs = len(repeated.intersection(run))
+        # A backing response can repeat inside one gap, or in many rests.
+        # At least one whole cell must also have a foreground witness elsewhere.
+        witnesses = sum(i in supported for i in run[:-3])
         boundary = bisect_left(starts, a)
         for j, edge, left in [(boundary-1, first, True), (boundary, last, False)]:
             if not 0 <= j < len(present):
@@ -140,7 +168,7 @@ def recover_phrases(mixed, selected, absent, contour, lead, vocal, recording, be
             if partner['note'].get('vocalDelivery') != 'spoken' and (leap <= 5 or pickup and leap <= 12):
                 neighbors.append(gap)
         connected = len(neighbors) == 2 and max(neighbors) <= .14
-        returning = motifs >= 4 and neighbors and min(neighbors) <= min(.90, 1.5*beat)
+        returning = witnesses and motifs >= 4 and neighbors and min(neighbors) <= min(.90, 1.5*beat)
         if not (connected or returning):
             continue
         # A separator switch inside a word group is not a new phrase. Include
@@ -171,7 +199,8 @@ def recover_phrases(mixed, selected, absent, contour, lead, vocal, recording, be
             continue
         accepted.extend(rows[i] for i in run)
         audit['phrases'].append(dict(startSeconds=a, endSeconds=b, noteCount=len(run),
-            returningNotes=motifs, connected=connected, contextNotes=len(context), pitchSupport=round(on/total, 4),
+            returningNotes=motifs, foregroundMotifs=witnesses, connected=connected,
+            contextNotes=len(context), pitchSupport=round(on/total, 4),
             relativeLevel=round(float(level/volume), 4), vocalShare=round(ratio, 4)))
     if stereo_path is not None:
         from .stereo_vocal import stereo_returns
