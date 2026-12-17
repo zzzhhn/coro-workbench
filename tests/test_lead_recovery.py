@@ -130,3 +130,42 @@ def test_missing_or_invalid_clock_never_manufactures_a_phrase():
         notes, timing, audit = recover_phrases(*args)
         assert (notes, timing) == args[1]
         assert not audit['events']
+
+
+@pytest.mark.parametrize('scenario', ['return', 'mono', 'only-one', 'no-foreground', 'low-level', 'off-register', 'unpitched'])
+def test_stereo_phrase_requires_periodicity_a_second_statement_and_a_known_entrance(tmp_path, scenario):
+    import soundfile as sf
+    from server.lead_recovery import _rows
+    from server.stereo_vocal import stereo_returns
+    sample_rate = 12000
+    path = tmp_path / 'singing.wav'
+    time = np.arange(sample_rate * 18) / sample_rate
+    side = np.zeros(len(time))
+    mono = np.zeros_like(side)
+    notes, clock = [], []
+    for phrase in range(2):
+        for j, midi in enumerate([60, 62, 60, 64, 65, 64]):
+            start = 1 + phrase * 8 + j / 2
+            mask = (time >= start) & (time < start+.5)
+            tone = np.sin(time[mask] * 2 * np.pi * 440 * 2 ** ((midi-69)/12))
+            mono[mask] = .12 * tone
+            if not (scenario == 'only-one' and phrase):
+                side[mask] = .24 * tone
+            i = f'game-{len(notes)}'
+            notes.append(dict(id=i, midi=midi, start=start*2, duration=1, origin='transcribed'))
+            clock.append(dict(noteId=i, sourceIds=[i], sourceStartSeconds=start,
+                              sourceEndSeconds=start+.5, fallback=False))
+    if scenario == 'unpitched':
+        side = np.random.default_rng(1).normal(0, .21, len(side))
+    elif scenario == 'low-level':
+        side *= .01
+    sf.write(path, mono if scenario == 'mono' else np.stack([mono+side, mono-side], axis=1), sample_rate)
+    anchors = set() if scenario == 'no-foreground' else {'game-0'}
+    low = 72 if scenario == 'off-register' else 56
+    results = stereo_returns(path, _rows((notes,clock)), anchors, set(range(6,12)),
+                             np.ones(1800)*.25, .1, low, low+12, .5, lambda: None)
+    if scenario == 'return':
+        assert len(results) == 1
+        assert [r['note'] for r in results[0][0]] == notes[6:]
+    else:
+        assert not results

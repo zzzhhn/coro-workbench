@@ -477,7 +477,8 @@ def resolve_foreground(directory, project, request, status):
                 try:
                     notes, clock, recovery = recover_phrases(
                         (lead['notes'], score['details']['timing']), before, missing, mixed_contour,
-                        levels[0][0], inputs[0][0], inputs[1][0], 60 / info['rhythm']['bpm'])
+                        levels[0][0], inputs[0][0], inputs[1][0], 60 / info['rhythm']['bpm'],
+                        stereo_path=directory / 'stem-vocals.wav', check=status.check_cancelled)
                 except (ValueError, KeyError, TypeError, IndexError):
                     logging.exception('Insufficient evidence to restore phrases')
                 else:

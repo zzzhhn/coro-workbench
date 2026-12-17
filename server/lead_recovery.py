@@ -11,7 +11,7 @@ from collections import defaultdict
 
 import numpy as np
 
-VERSION = 'lead-phrase-return-1'
+VERSION = 'lead-phrase-return-2'
 
 
 def _rows(line):
@@ -86,7 +86,7 @@ def _empty_runs(rows, present, absent, gap):
         yield run
 
 
-def recover_phrases(mixed, selected, absent, contour, lead, vocal, recording, beat):
+def recover_phrases(mixed, selected, absent, contour, lead, vocal, recording, beat, *, stereo_path=None, check=lambda: None):
     """Copy only complete, supported spans of the original mixed GAME line."""
     audit = dict(version=VERSION, events=[], phrases=[], referenceNotesUsed=False)
     unchanged = (*selected, audit)
@@ -173,6 +173,17 @@ def recover_phrases(mixed, selected, absent, contour, lead, vocal, recording, be
         audit['phrases'].append(dict(startSeconds=a, endSeconds=b, noteCount=len(run),
             returningNotes=motifs, connected=connected, contextNotes=len(context), pitchSupport=round(on/total, 4),
             relativeLevel=round(float(level/volume), 4), vocalShare=round(ratio, 4)))
+    if stereo_path is not None:
+        from .stereo_vocal import stereo_returns
+        printed = {row['note']['id'] for row in present}
+        chosen = {row['note']['id'] for row in accepted}
+        eligible = {i for run in _empty_runs(rows, present, absent-chosen, beat) for i in run}
+        for more, passage in stereo_returns(stereo_path, rows, printed, eligible, recording,
+                                           volume, low, high, beat, check):
+            accepted.extend(more)
+            audit['phrases'].append(passage)
+        audit['phrases'].sort(key=lambda x: x['startSeconds'])
+        accepted.sort(key=lambda x: x['start'])
     if not accepted:
         return unchanged
     combined = sorted(present + accepted, key=lambda r: r['start'])
