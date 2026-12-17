@@ -1,0 +1,132 @@
+"""Synthetic vocal parts only. The second statement falls out of the lead stem."""
+from copy import deepcopy
+
+import numpy as np
+import pytest
+
+from server.lead_recovery import recover_phrases
+
+
+def fixture(transpose=0, offset=0, echo=None):
+    melody = [60, 62, 62, 65, 64, 62, 60, 62, 64, 67, 65, 64]
+    echo = melody if echo is None else echo
+    notes, timing = [], []
+    t = np.arange(2400) / 100
+    lead, vocal, mix, f0 = [np.zeros_like(t) for _ in range(4)]
+    for k, line in enumerate([melody, echo, melody]):
+        for j, key in enumerate(line):
+            a = 1 + k * 6.5 + j / 2 + offset
+            b = a + (.26 if j == 5 else .5)
+            p = key + transpose
+            mask = (t >= a) & (t < b)
+            vocal[mask], mix[mask] = .1, .25
+            f0[mask] = 440 * 2 ** ((p-69)/12)
+            if k != 1:
+                lead[mask] = .1
+            key = f'game-{len(notes)}'
+            notes.append(dict(id=key, start=2*a, duration=2*(b-a), midi=p, origin='transcribed', velocity=.7))
+            timing.append(dict(noteId=key, sourceIds=[key], sourceStartSeconds=a, sourceEndSeconds=b, fallback=False))
+    kept = list(range(12)) + list(range(12+len(echo), len(notes)))
+    before = ([notes[i] for i in kept], [timing[i] for i in kept])
+    absent = {n['id'] for n in notes[12:-12]}
+    contour = dict(time=t, f0=f0, activation=(f0>0).astype(float))
+    return [(notes, timing), before, absent, contour, lead, vocal, mix, .5]
+
+
+@pytest.mark.parametrize('shift,offset', [(0, 0.), (-8, .35), (7, 1.2)])
+def test_repeated_sung_phrase_only_rejoins_in_the_gap(shift, offset):
+    args = fixture(shift, offset)
+    original = deepcopy(args[:3])
+    notes, timing, receipt = recover_phrases(*args)
+    assert (notes, timing) == args[0]
+    assert args[:3] == original
+    assert {x['noteId'] for x in receipt['events']} == args[2]
+    assert notes[13]['midi'] == notes[14]['midi']
+    assert notes[17]['duration'] < 1
+
+
+@pytest.mark.parametrize('problem', ['echo', 'harmony', 'quiet', 'leak', 'unvoiced', 'missing', 'detached', 'spoken', 'manual'])
+def test_no_automatic_promotion_from_a_separate_part(problem):
+    echo = {'echo': [60,62,62], 'harmony': [65,67,67,70,69,67,65,67,69,72,70,69]}.get(problem)
+    args = fixture(echo=echo)
+    mask = (args[3]['time'] >= 7.5) & (args[3]['time'] < 13.5)
+    if problem == 'quiet':
+        args[5][mask] *= .08
+    if problem == 'leak':
+        args[6][mask] *= 8
+    if problem == 'unvoiced':
+        args[3]['activation'][mask] = .1
+    if problem == 'missing':
+        args[3] = None
+    if problem == 'detached':
+        args[4][:] = 0
+    if problem == 'spoken':
+        for n in args[0][0][12:-12]:
+            n['vocalDelivery'] = 'spoken'
+    if problem == 'manual':
+        args[0][0][13]['origin'] = 'manual'
+    notes, timing, audit = recover_phrases(*args)
+    assert (notes, timing) == args[1]
+    assert not audit['events']
+
+
+def test_occupied_audio_or_printed_time_is_never_replaced():
+    for k in (0, 1):
+        args = fixture()
+        notes, clock = args[1]
+        if k:
+            notes[11]['duration'] += 2
+        else:
+            clock[11]['sourceEndSeconds'] += 1
+        after, after_clock, audit = recover_phrases(*args)
+        assert all(n in after for n in notes)
+        assert all(r in after_clock for r in clock)
+        assert not any(r['noteId'] == 'game-12' for r in audit['events'])
+
+
+def test_only_matching_recovered_notes_can_cross_the_automatic_ownership_gate():
+    from server.lead_ownership import _listener_intervals, detect_ownership
+    args = fixture()
+    notes, clock, receipt = recover_phrases(*args)
+    part = {'id': 'game-vocals', 'role': 'lead', 'notes': notes}
+    manual = [dict(reason=r, noteIds=['game-13']) for r in ('listener-track-held', 'listener-rejected',
+                                                          'reanalysis-changed', 'separator-disagreement')]
+    quality = dict(leadRecoveryVersion=receipt['version'], leadRecoveredNotes=len(receipt['events']))
+    project = dict(parts=[part], source=dict(analysis=dict(quality=quality, leadOwnership=dict(
+        version='lead-ownership-1', partId='game-vocals', intervals=manual))))
+    evidence = dict(timing=clock, envelopes=dict(lead=args[4], backing=args[5]-args[4], hop=.01),
+                    backingContour=args[3], phraseRecovery=receipt)
+    check = lambda: detect_ownership(project, evidence, lambda role, *_: dict(state='yes' if role == 'backing' else 'no'))
+    assert _listener_intervals(project) == manual
+    ownership, diagnostics = check()
+    assert not ownership
+    assert diagnostics['coverage']['recoveredNotes'] == 12
+    for obj, key in [(notes[13], 'start'), (notes[13], 'midi'), (clock[13], 'sourceStartSeconds')]:
+        obj[key] += .01
+        ownership, diagnostics = check()
+        assert 'game-13' in ownership['intervals'][0]['noteIds']
+        assert not diagnostics['coverage']['recoveredNotes']
+        obj[key] -= .01
+    del evidence['phraseRecovery']
+    assert check()[0]['intervals']
+
+
+def test_missing_or_invalid_clock_never_manufactures_a_phrase():
+    for scenario in ('fallback', 'duplicate', 'unanchored', 'nan', 'short recording', 'orphan tie'):
+        args = fixture()
+        mixed, clock = args[0]
+        if scenario == 'fallback':
+            clock[15]['fallback'] = True
+        elif scenario == 'duplicate':
+            clock[15]['noteId'] = clock[16]['noteId']
+        elif scenario == 'unanchored':
+            clock[15]['sourceIds'] = []
+        elif scenario == 'nan':
+            args[5][3] = np.nan
+        elif scenario == 'short recording':
+            args[6] = args[6][:400]
+        else:
+            mixed[15]['tieTo'] = 'other-song-15'
+        notes, timing, audit = recover_phrases(*args)
+        assert (notes, timing) == args[1]
+        assert not audit['events']

@@ -1,0 +1,187 @@
+"""Recover a dropped vocal phrase from unchanged mixed-vocal notation.
+
+Only a fresh dual decode has both clocks. Neither a backing score nor a song
+identifier is an input. A separator can move a whole refrain to the other
+output, so look for returning pitch/rhythm cells and continuity with the tune.
+"""
+from __future__ import annotations
+
+from bisect import bisect_left
+from collections import defaultdict
+
+import numpy as np
+
+VERSION = 'lead-phrase-return-1'
+
+
+def _rows(line):
+    notes, timing = line
+    clocks = {r['noteId']: r for r in timing}
+    if len(notes) != len(clocks) or len(timing) != len(notes) or len({n['id'] for n in notes}) != len(notes):
+        return []
+    rows = []
+    for n in notes:
+        clock = clocks.get(n['id'])
+        if (not clock or clock.get('fallback') is not False or not clock.get('sourceIds')
+                or n.get('origin') != 'transcribed' or n.get('lyric') or type(n['midi']) is not int):
+            return []
+        a, b = clock['sourceStartSeconds'], clock['sourceEndSeconds']
+        if (not 0 <= a < b or not np.isfinite(b) or not n['duration'] > 0 or not n['start'] >= 0
+                or not np.isfinite(n['start'] + n['duration'])
+                or rows and (a < rows[-1]['end'] - .001 or n['start'] < rows[-1]['stop'] - 1e-6)):
+            return []
+        rows.append(dict(note=n, clock=clock, start=a, end=b, stop=n['start']+n['duration'], midi=n['midi']))
+    return rows
+
+
+def _returns(rows, beat):
+    """Find four-attack motifs at their actual register, allowing small timing variation."""
+    cells = defaultdict(list)
+    repeated = set()
+    for i in range(len(rows)-3):
+        cell = rows[i:i+4]
+        if any(r['note'].get('vocalDelivery') == 'spoken' for r in cell):
+            continue
+        pitches = tuple(r['midi'] for r in cell)
+        if len(set(pitches)) < 3:
+            continue
+        a = cell[0]['start']
+        offsets = tuple(r['start']-a for r in cell[1:])
+        if offsets[-1] > 5*beat:
+            continue
+        for j, t, earlier in cells[pitches]:
+            if a-t >= 6*beat and all(abs(x-y) <= .35*beat for x, y in zip(earlier, offsets)):
+                repeated.update(range(j, j+4))
+                repeated.update(range(i, i+4))
+                break
+        cells[pitches].append((i, a, offsets))
+    return repeated
+
+
+def _rms(levels, start, end):
+    values = levels[round(start*100):round(end*100)]
+    return float(np.sqrt(np.mean(values**2))) if len(values) else 0.
+
+
+def _empty_runs(rows, present, absent, gap):
+    """Check occupancy independently in seconds and in beats, including held notes."""
+    ends = [r['end'] for r in present]
+    stops = [r['stop'] for r in present]
+    used = {s for r in present for s in r['clock']['sourceIds']}
+    run = []
+    for index, row in enumerate(rows):
+        note = row['note']
+        pos = bisect_left(ends, row['start']+.001)
+        pos_beat = bisect_left(stops, note['start']+1e-6)
+        free = (note['id'] in absent and note.get('vocalDelivery') != 'spoken'
+                and not used.intersection(row['clock']['sourceIds']) and pos == pos_beat
+                and (pos == len(present) or (row['end'] <= present[pos]['start']+.001
+                     and row['stop'] <= present[pos]['note']['start']+1e-6)))
+        if run and (not free or row['start']-rows[run[-1]]['end'] > gap):
+            yield run
+            run = []
+        if free:
+            run.append(index)
+    if run:
+        yield run
+
+
+def recover_phrases(mixed, selected, absent, contour, lead, vocal, recording, beat):
+    """Copy only complete, supported spans of the original mixed GAME line."""
+    audit = dict(version=VERSION, events=[], phrases=[], referenceNotesUsed=False)
+    unchanged = (*selected, audit)
+    if len(absent) < 4 or not contour or not 0 < beat <= 3:
+        return unchanged
+    rows, present = _rows(mixed), _rows(selected)
+    if not rows or not present:
+        return unchanged
+    t, hz, act = (contour[k] for k in ('time', 'f0', 'activation'))
+    if (len(t) < 8 or t.shape != hz.shape or t.shape != act.shape or np.any(np.diff(t) <= 0)
+            or min(len(lead)/100, len(vocal)/100, len(recording)/100, t[-1])+.08 < rows[-1]['end']
+            or any(not np.all(np.isfinite(x)) for x in (lead, vocal, recording, t, act, hz))):
+        return unchanged
+    curve = np.where((hz > 55) & (act >= .5), 69 + 12*np.log2(np.maximum(1, hz)/440), np.nan)
+    anchors = []
+    for row in present:
+        a, b = row['start'], row['end']
+        level = _rms(vocal, a, b)
+        if (row['note'].get('vocalDelivery') != 'spoken' and level > 1e-4
+                and _rms(lead, a, b) >= .55*level):
+            anchors.append((row['midi'], level, level/max(1e-5, _rms(recording, a, b))))
+    if len(anchors) < 8:
+        return unchanged
+    center, volume, share = np.median(anchors, axis=0)
+    low, high = np.percentile(np.array(anchors)[:, 0], [5, 95])
+    repeated = _returns(rows, beat)
+    starts = [r['start'] for r in present]
+    accepted = []
+    for run in _empty_runs(rows, present, absent, min(1.3, max(.75, 2*beat))):
+        if len(run) < 4:
+            continue
+        first, last = rows[run[0]], rows[run[-1]]
+        a, b = first['start'], last['end']
+        lengths = [rows[i]['end']-rows[i]['start'] for i in run]
+        pitches = [rows[i]['midi'] for i in run]
+        if sum(lengths) < 2*beat or sum(lengths) < .55*(b-a) or len(set(pitches)) < 2:
+            continue
+        # An independent response can occupy an entire rest. Require either a
+        # recurring, connected line or a short break inside the same utterance.
+        neighbors = []
+        motifs = len(repeated.intersection(run))
+        boundary = bisect_left(starts, a)
+        for j, edge, left in [(boundary-1, first, True), (boundary, last, False)]:
+            if not 0 <= j < len(present):
+                continue
+            partner = present[j]
+            gap = a-partner['end'] if left else partner['start']-b
+            leap = abs(partner['midi']-edge['midi'])
+            pickup = (left and gap < .1 and partner['end']-partner['start'] <= .65*beat
+                      and motifs >= 8 and run[0] in repeated)
+            if partner['note'].get('vocalDelivery') != 'spoken' and (leap <= 5 or pickup and leap <= 12):
+                neighbors.append(gap)
+        connected = len(neighbors) == 2 and max(neighbors) <= .14
+        returning = motifs >= 4 and neighbors and min(neighbors) <= min(.90, 1.5*beat)
+        if not (connected or returning):
+            continue
+        # A separator switch inside a word group is not a new phrase. Include
+        # up to two beats of its already printed pickup in the pitch check.
+        context = []
+        if motifs == len(run):
+            for prior in reversed(present[max(0, boundary-4):boundary]):
+                next_start = context[-1]['start'] if context else a
+                if (next_start-prior['end'] > .075 or a-prior['start'] > 2*beat
+                        or prior['note'].get('vocalDelivery') == 'spoken'):
+                    break
+                context.append(prior)
+        on, voiced, total = 0, 0, 0
+        for row in [rows[i] for i in run] + context:
+            lo, hi = np.searchsorted(t, (row['start'], row['end']))
+            body = curve[lo:hi]
+            on += int(np.sum(np.abs(body-row['midi']) <= .8))
+            voiced += int(np.isfinite(body).sum())
+            total += len(body)
+            if row is last and (total < 8 or on < .4*total or voiced < .6*total):
+                break
+        level = _rms(vocal, a, b)
+        ratio = level/max(1e-5, _rms(recording, a, b))
+        if (total < 8 or on < .55*total or voiced < .66*total
+                or level < .48*volume or ratio < max(.12, .5*share)
+                or abs(np.median(pitches)-center) > 4
+                or sum(low-2 <= p <= high+2 for p in pitches) < .8*len(run)):
+            continue
+        accepted.extend(rows[i] for i in run)
+        audit['phrases'].append(dict(startSeconds=a, endSeconds=b, noteCount=len(run),
+            returningNotes=motifs, connected=connected, contextNotes=len(context), pitchSupport=round(on/total, 4),
+            relativeLevel=round(float(level/volume), 4), vocalShare=round(ratio, 4)))
+    if not accepted:
+        return unchanged
+    combined = sorted(present + accepted, key=lambda r: r['start'])
+    # Do not create a tie or a slur into an unrelated take.
+    ids = {r['note']['id'] for r in combined}
+    if len(ids) != len(combined) or any(r['note'][k] not in ids for r in accepted
+                                       for k in ('tieTo', 'slurTo') if k in r['note']):
+        return unchanged
+    audit['events'] = [dict(noteId=r['note']['id'], midi=r['midi'], startBeat=r['note']['start'],
+                            endBeat=r['stop'], startSeconds=r['start'], endSeconds=r['end'],
+                            sourceIds=r['clock']['sourceIds']) for r in accepted]
+    return [r['note'] for r in combined], [r['clock'] for r in combined], audit

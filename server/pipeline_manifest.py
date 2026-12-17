@@ -157,6 +157,11 @@ def build_manifest(directory: Path, request: dict, project: dict | None, runtime
             'parts': {p['id']: len(p['notes']) for p in (project or {}).get('parts', [])},
             'decoderProfile': quality.get('decoderProfile'),
             'scoreQuantizerVersion': quality.get('scoreQuantizerVersion'),
+            **({'arrangementDraft': {
+                'version': quality['arrangementDraftVersion'],
+                'drumProposalVersion': quality.get('drumProposalVersion'),
+                'instrumentalCueStatus': quality.get('instrumentalCueStatus'),
+            }} if quality.get('arrangementDraftVersion') else {}),
             'sourceRefinementVersion': quality.get('sourceRefinementVersion'),
             'leadNotationVersion': game.get('notationVersion'),
             'leadRawEvents': game.get('rawEvents'),

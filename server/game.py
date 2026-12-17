@@ -161,6 +161,9 @@ def replace_lead(project, notes, audit, job_id, *, raw=False):
         '原始 GAME 人声事件，仅按总谱单位换算起止。' if raw else
         '已按逐句歌词对齐人声；歌词边界与转音仍需试听。' if audit['lyricsProvided'] else
         '本次未提供歌词，使用 GAME 音频识别及记谱推断；没有启用依赖歌词的音节归纳。')
+    if not raw and audit.get('spokenNotes'):
+        result['source']['warnings'].append(
+            f"有 {audit['spokenNotes']} 个字头按节奏念白记谱，符头为叉形。选中后可在「属性 → 唱法」切回按音高唱。")
     result['measures'] = max(result['measures'], math.ceil(max((n['start']+n['duration'] for n in notes),default=0)/4))
     return result
 
@@ -205,10 +208,12 @@ def transcribe_lead(directory, project, request, status):
         inputs = destination/'inputs.json'
         atomic_json(inputs, {'vocals':str(stem.resolve())})
         status.update(96,'game','正在独立计算人声音高轮廓，辅助判断滑音与真实转音。')
-        run_helper([str(config.MODELS_DIR/'audio-quality/.venv/bin/python'),
+        contour_command = [str(config.MODELS_DIR/'audio-quality/.venv/bin/python'),
             str(config.ROOT/'server/quality_runner.py'),'--input',str(inputs),
-            '--models',str(config.MODELS_DIR/'audio-quality'),'--output',str(destination)],
-            destination/'contour.log',status)
+            '--models',str(config.MODELS_DIR/'audio-quality'),'--output',str(destination)]
+        if request.get('mode') == 'arrangement':
+            contour_command.append('--skip-voice-verification')
+        run_helper(contour_command, destination/'contour.log', status)
         contour = destination/'vocals-fcpe.npz'
     words, nucleus = [], None
     if audit['lyricsProvided']:
@@ -239,8 +244,15 @@ def transcribe_lead(directory, project, request, status):
     notes, details = build_singing_notes(events,words,grid,project['key'],signals,nucleus,
         segments=None if audit['lyricsProvided'] else raw.get('segments'))
     audit.update(scoreNotes=len(notes),notationVersion=details['version'])
+    if details.get('vocalDelivery'):
+        audit['spokenNotes'] = details['vocalDelivery']['spoken']
     # Evidence only, after notation: the score above cannot depend on it.
-    audit['vocalEvidence'] = save_vocal_evidence(directory, stem, raw, audit['lyricsProvided'], status)
+    if request.get('mode') == 'arrangement' and not audit['lyricsProvided']:
+        audit['vocalEvidence'] = {'usedByNotation': False, 'referenceNotesUsed': False,
+                                  'syllableBoundary': {'status': 'skipped', 'reason': 'arrangement-draft'},
+                                  'align': {'status': 'skipped', 'reason': 'no-lyrics'}}
+    else:
+        audit['vocalEvidence'] = save_vocal_evidence(directory, stem, raw, audit['lyricsProvided'], status)
     atomic_json(destination/'score-evidence.json', {'summary':audit,'details':details})
     evidence_path = directory/'quality-evidence.json'
     evidence = read_json(evidence_path) if evidence_path.is_file() else {}

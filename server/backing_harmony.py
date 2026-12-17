@@ -2,9 +2,9 @@
 
 The Demucs vocal stem is split into lead and backing with KARA2 (lead/backing
 hypotheses, not singer identity). GAME Medium, 8 steps, transcribes the backing
-stem; the shared singing notation builds one readable line. On Kong Er this
-line follows the dominant backing voice; a second simultaneous harmony is not
-recovered, and is not invented. The lead, piano and strings are untouched.
+stem; the shared singing notation builds one readable line. Independent
+pitch observations inform the arranger without adding a second audible part.
+The lead, piano and strings are untouched.
 
 Any failure keeps the score without this part and records a warning: the
 backing line is an addition and must never block or replace the lead.
@@ -47,7 +47,7 @@ def transcribe_backing_line(directory: Path, project: dict, request: dict, statu
     from .singing_pipeline import build_singing_notes
 
     audit = {'version': VERSION, 'referenceNotesUsed': False, 'manualNoteEdits': 0,
-             'claims': 'dominant backing line only; not singer identity; second harmony not recovered'}
+             'claims': 'one audible backing guide; optional phrase evidence is not singer identity'}
     model = config.MODELS_DIR / 'lead-separation/kara2.onnx'
     stem = directory / 'stem-vocals.wav'
     grid = project['source'].get('analysis', {}).get('rhythm')
@@ -99,14 +99,67 @@ def transcribe_backing_line(directory: Path, project: dict, request: dict, statu
     return _record(directory, result, audit)
 
 
+def finish_phrases(directory: Path, project: dict, status) -> dict:
+    """Wait for the selected lead before collecting arrangement evidence."""
+    analysis = project['source'].get('analysis', {})
+    audit = dict(analysis.get('backingHarmony') or {})
+    if audit.get('status') != 'complete':
+        return project
+    result = attach_phrases(directory, project, audit, status)
+    return _record(directory, result, audit)
+
+
+def attach_phrases(directory: Path, project: dict, audit: dict, status) -> dict:
+    """Failure of optional counterline analysis must not discard the GAME line."""
+    mix = directory / 'analysis.wav'
+    if not mix.is_file():
+        mix = directory / 'original.wav'
+    lead = directory / 'stem-lead.wav'
+    guitar = directory / 'stem-guitar.wav'
+    bass = directory / 'stem-bass.wav'
+    drums = directory / 'stem-drums.wav'
+    if not mix.is_file() or not lead.is_file() or project.get('timeSignature') != [4, 4]:
+        return project
+    try:
+        from .backing_phrases import VERSION as phrase_version, analyze
+        grid = project['source']['analysis']['rhythm']
+        seconds = min(config.MAX_DURATION_SECONDS, grid['offsetSeconds'] + project['measures'] * 240 / grid['bpm'])
+        status.update(99, 'score', '正在核对原声、主唱与伴唱中的连续和声。')
+        data = analyze(project, original=mix, lead=lead, vocals=directory / 'stem-vocals.wav',
+                       backing=directory / 'stem-backing.wav', instrument=guitar if guitar.is_file() else None,
+                       bass=bass if bass.is_file() else None, drums=drums if drums.is_file() else None,
+                       seconds=seconds, check=status.check_cancelled)
+        phrases = data['phrases'] if data else []
+        audit['sungPhrases'] = {
+            'version': phrase_version, 'count': len(phrases),
+            'inferred': sum(not n['observed'] for p in phrases for n in p['notes']),
+            'instrumentalCues': len(data.get('figures', [])) if data else 0}
+        result = copy.deepcopy(project)
+        analysis = result['source']['analysis']
+        analysis.pop('backingPhrases', None)
+        if data:
+            analysis['backingPhrases'] = data
+        return result
+    except Cancelled:
+        raise
+    except Exception as exc:  # Optional evidence must not invalidate a successful score.
+        audit['sungPhrases'] = {'status': 'failed', 'reason': str(exc)[:300]}
+        return project
+
+
 def _record(directory: Path, project: dict, audit: dict) -> dict:
     result = copy.deepcopy(project)
     analysis = result['source'].setdefault('analysis', {})
     analysis['backingHarmony'] = audit
     analysis.setdefault('quality', {})['backingHarmonyVersion'] = VERSION
     if audit.get('status') == 'complete':
-        analysis.setdefault('transforms', []).append(
-            '伴唱：KARA2 从同一人声 stem 分出伴唱，GAME Medium 8 步识别伴唱主导线并用跟唱谱记谱推断；只有一条线，第二条和声未识别，不凭空补写。')
+        if 'sungPhrases' not in audit and 'backingHarmony' not in project['source'].get('analysis', {}):
+            analysis.setdefault('transforms', []).append(
+                'KARA2 分离主唱与伴唱，GAME Medium 8 步识别一条伴唱主导线。')
+        report = audit.get('sungPhrases', {})
+        if report.get('count'):
+            analysis['transforms'].append(
+                f"另外核对到 {report['count']} 组和声线索，含 {report['inferred']} 个推断音，仅供编配参考。")
     else:
         result['source'].setdefault('warnings', []).append(f"伴唱主导线未生成（{audit.get('reason', '未知原因')}）；主唱与其他声部不受影响。")
     evidence_path = directory / 'quality-evidence.json'

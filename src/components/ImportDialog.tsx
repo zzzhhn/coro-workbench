@@ -22,6 +22,7 @@ import {
   recognizeScore,
   getOmrJob,
   cancelOmrJob,
+  type AudioAnalysisMode,
   type EngineHealth,
   type OmrEngine,
 } from '../lib/api';
@@ -38,7 +39,6 @@ interface Props {
   onDemo: () => void;
   onWorkspace: (workspace: WorkspaceState) => Promise<boolean>;
 }
-type AudioMode = 'quick' | 'separate' | 'multi';
 type VocalDecoder = 'standard' | 'legato' | 'acoustic' | 'rosvot' | 'phoneme' | 'game';
 
 export const PENDING_ANALYSIS_KEY = 'coro.pending-analysis.v1';
@@ -69,7 +69,7 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
   const parsedFile = useRef<{ workspace: WorkspaceState } | { project: ScoreProject } | undefined>(undefined);
   const [file, setFile] = useState<File>();
   const [dragging, setDragging] = useState(false);
-  const [mode, setMode] = useState<AudioMode>('multi');
+  const [mode, setMode] = useState<AudioAnalysisMode>('multi');
   const [quality, setQuality] = useState<'auto' | 'raw'>('auto');
   const [chosenDecoder, setChosenDecoder] = useState<VocalDecoder>();
   const [verification, setVerification] = useState<'full' | 'sampled'>('full');
@@ -132,20 +132,24 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
   const phonemeReady = ready('phonemeNotes') && ready('quality');
   const rosvotReady = ready('vocalNotes') && ready('quality');
   const gameReady = ready('game') && ready('demucs') && ready('quality');
-  const decoder = mode === 'multi' ? 'game' : (chosenDecoder ?? 'game');
-  const separateAuto = mode === 'separate' && quality === 'auto';
-  const requestDecoder = quality === 'auto' && mode !== 'quick' ? decoder : 'standard';
+  const isArrangementDraft = mode === 'arrangement';
+  const decoder = mode === 'multi' || isArrangementDraft ? 'game' : (chosenDecoder ?? 'game');
+  const requestQuality = isArrangementDraft ? 'auto' : quality;
+  const separateAuto = mode === 'separate' && requestQuality === 'auto';
+  const requestDecoder = requestQuality === 'auto' && mode !== 'quick' ? decoder : 'standard';
   const sourceReady =
     ready('ffmpeg') &&
-    (mode === 'multi' ? ready('yourMT3') : ready('basicPitch') && (mode !== 'separate' || ready('demucs'))) &&
+    (isArrangementDraft
+      ? ready('arrangementDraft')
+      : mode === 'multi' ? ready('yourMT3') : ready('basicPitch') && (mode !== 'separate' || ready('demucs'))) &&
     (requestDecoder !== 'game' || gameReady) &&
     (requestDecoder !== 'phoneme' || phonemeReady) &&
     (requestDecoder !== 'rosvot' || rosvotReady);
 
-  const chooseMode = (next: AudioMode) => {
+  const chooseMode = (next: AudioAnalysisMode) => {
     if (next === mode) return;
     setMode(next);
-    setMaxSeconds((value) => (next === 'multi' ? 600 : Math.min(value, 300)));
+    setMaxSeconds((value) => (next === 'multi' || next === 'arrangement' ? 600 : Math.min(value, 300)));
   };
 
   const checkHealth = () => {
@@ -348,7 +352,7 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
             mode,
             tempo: tempo ? Number(tempo) : undefined,
             maxSeconds,
-            quality,
+            quality: requestQuality,
             decoder: requestDecoder,
             lyricsLrc: requestDecoder === 'game' ? lyricsLrc : undefined,
             verification: separateAuto ? verification : 'full',
@@ -412,7 +416,7 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
     : jobState === 'failed' ? '未取得可用结果' : jobState === 'cancelled' ? '已取消' : (omr ? omrStages[job.stage] : undefined) ?? stageLabels[job.stage] ?? job.stage;
   const showFile = !processing && !completedJob;
   const showAudioOptions = showFile && file && !scoreFile && !imageScore;
-  const audioSummary = mode === 'multi' ? '多声部总谱' : mode === 'separate' ? '分轨转谱' : '直接转谱';
+  const audioSummary = { arrangement: '编配底稿', multi: '多声部总谱', separate: '分轨转谱', quick: '直接转谱' }[mode];
   const lengthSummary =
     maxSeconds === 600
       ? '完整歌曲（最长 10 分钟）'
@@ -484,6 +488,20 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
           <summary>转谱设置</summary>
           <div className="mode-options" role="radiogroup" aria-label="转谱方式">
             <button
+              className={`mode-option ${isArrangementDraft ? 'selected' : ''}`}
+              role="radio"
+              aria-checked={isArrangementDraft}
+              onClick={() => chooseMode('arrangement')}
+              disabled={busy}
+            >
+              <FileAudio size={21} />
+              <div>
+                <strong>编配底稿</strong>
+                <p>提取主旋律、有依据的和弦、低音、鼓点及伴唱线索，供整曲编配。</p>
+              </div>
+              <i>{isArrangementDraft && <Check size={13} weight="bold" />}</i>
+            </button>
+            <button
               className={`mode-option multi-option ${mode === 'multi' ? 'selected' : ''}`}
               role="radio"
               aria-checked={mode === 'multi'}
@@ -544,7 +562,7 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
                 <option value={90}>前 90 秒</option>
                 <option value={180}>前 3 分钟</option>
                 <option value={300}>前 5 分钟</option>
-                {mode === 'multi' && <option value={600}>完整歌曲 · 最长 10 分钟</option>}
+                {(mode === 'multi' || isArrangementDraft) && <option value={600}>完整歌曲 · 最长 10 分钟</option>}
               </FieldSelect>
             </label>
             <label>
@@ -561,7 +579,7 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
             </label>
           </div>
           <p className="subtle-note">首轮按恒定速度和 4/4 拍生成草稿。可在谱面调整，原音频也会保留。</p>
-          <label className="field-label">
+          {!isArrangementDraft && <label className="field-label">
             转写版本
             <FieldSelect
               aria-label="转写整理版本"
@@ -576,7 +594,7 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
               </option>
               <option value="raw">旧引擎原始转写（不使用 GAME）</option>
             </FieldSelect>
-          </label>
+          </label>}
           {separateAuto && (
             <>
               <label className="field-label">
@@ -633,7 +651,9 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
           )}
           {mode==='multi' && requestDecoder==='game' && <label className="check-option">
             <input type="checkbox" checked={branchScores} disabled={busy} onChange={e=>setBranchScores(e.target.checked)}/>
-            <span>分别识谱：主唱分轨与伴唱分轨<br/><small>多跑一次人声识别，可按小节对照两份无词谱，不改当前 Solo。</small></span>
+            <span>保留主唱与伴唱分谱对照<br/><small>{lyricsLrc.trim()
+              ? '保留歌词对齐结果，另外识别两份无词谱供听校。'
+              : '分轨可用时会自动和总人声核对主旋律。勾选后可按小节查看两份无词谱。'}</small></span>
           </label>}
           {mode==='multi' && requestDecoder==='game' && ready('separatorCrosscheck') && <label className="check-option">
             <input type="checkbox" checked={vocalCrosscheck} disabled={busy} onChange={e=>setVocalCrosscheck(e.target.checked)}/>
@@ -665,7 +685,11 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
             ? '本地引擎未连接。请在项目目录执行 npm start；乐谱导入仍可用。'
             : !health
               ? '检查本地音频引擎…'
-              : sourceReady
+              : isArrangementDraft
+                ? sourceReady
+                  ? '编配底稿引擎就绪 · Demucs + Beat This! + GAME Medium（8 步）'
+                  : '编配底稿需要本机 Demucs、Beat This!、GAME Medium 与 FFmpeg。'
+                : sourceReady
                 ? mode === 'multi'
                   ? requestDecoder === 'game'
                     ? 'GAME Medium 人声 + YourMT3+ 伴奏 · 本机运行'
@@ -890,7 +914,7 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
                 onClick={() => void begin()}
                 disabled={imageScore ? !ready('omr') : !scoreFile && !sourceReady}
               >
-                {scoreFile ? '导入乐谱' : imageScore ? '识别并生成乐谱' : '开始转谱'} <ArrowRight size={18} />
+                {scoreFile ? '导入乐谱' : imageScore ? '识别并生成乐谱' : isArrangementDraft ? '生成编配底稿' : '开始转谱'} <ArrowRight size={18} />
               </button>
             )}
           </>
