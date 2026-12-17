@@ -119,3 +119,17 @@ def run(root):
 
 def test_independent_vocal_evaluation(tmp_path):
     run(tmp_path)
+
+
+def test_same_waveform_in_different_containers_is_not_a_second_role(tmp_path):
+    lead, other = tmp_path / 'lead.wav', tmp_path / 'guitar.flac'
+    synthetic(lead, LEAD)
+    subprocess.run(['ffmpeg', '-loglevel', 'error', '-i', str(lead), str(other)], check=True)
+    assert scorer.digest(lead) != scorer.digest(other)
+    output = tmp_path / 'invalid.json'
+    project = score_file(tmp_path / 'input.json', LEAD, BACKING)
+    result = subprocess.run([sys.executable, str(Path(scorer.__file__)), '--lead-stem', str(lead),
+                             '--instrument-stem', str(other), '--score', f'input={project}',
+                             '--output', str(output)], capture_output=True, text=True)
+    assert result.returncode == 2 and 'Duplicate decoded audio' in result.stderr
+    assert not output.exists()

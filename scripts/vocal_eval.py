@@ -128,6 +128,7 @@ def read_stem(path, offset, length, use_pitch):
 
     return Stem(active, silent, valid, stable, midi, db, {
         "path": str(path.resolve()), "sha256": digest(path), "offsetSeconds": offset,
+        "decodedMonoSha256": hashlib.sha256(data.tobytes()).hexdigest(),
         "fileSeconds": round(len(data) / SR, 6), "validSeconds": seconds(int(valid.sum())),
         "rmsReference": reference,
     })
@@ -476,6 +477,17 @@ def main():
         backing = read_stem(args.backing_stem, args.backing_offset, size, True)
         args.instrument_refs = [read_stem(path, offset, size, False)
                                 for path, offset in zip(args.instrument_stem, offsets)]
+        # Distinct tags and filenames can hide duplicate audio. A shared
+        # waveform cannot independently establish two different roles.
+        seen = {}
+        for role, stems in (("lead", [lead]), ("backing", [backing]), ("instrument", args.instrument_refs)):
+            for stem in stems:
+                key = stem.receipt.get("decodedMonoSha256")
+                if not key or not stem.active.any():
+                    continue
+                if seen.setdefault(key, role) != role:
+                    raise ValueError(f"Duplicate decoded audio for {seen[key]} and {role}. "
+                                     "Independent stems required, no score written.")
         instrument = missing_stem(size)
         for ref in args.instrument_refs:
             instrument.active |= ref.active
