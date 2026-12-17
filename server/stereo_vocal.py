@@ -8,7 +8,7 @@ import soundfile as sf
 from scipy.signal import resample_poly
 
 
-def stereo_witness(path, check):
+def stereo_witness(path, check, min_width=1.05):
     """Measure stereo width in streaming blocks before running any pitch estimation."""
     if not path.is_file() or path.is_symlink():
         return None
@@ -26,7 +26,7 @@ def stereo_witness(path, check):
         if not side:
             return None
         m, s = np.concatenate(middle), np.concatenate(side)
-        if np.count_nonzero((s > np.maximum(1e-4, 1.05*m))) < 150:
+        if np.count_nonzero((s > np.maximum(1e-4, min_width*m))) < 150:
             return None
     return m, s
 

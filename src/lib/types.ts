@@ -307,6 +307,8 @@ export interface SourceInfo {
     leadOnsetPreview?: LeadOnsetPreviewData;
     notationPairReview?: { version:'vocal-pair-review-1'; partId:'game-vocals'; uploadSha256:string;
       sourceVocalSha256:string; pairs:VocalNotationPair[] };
+    groupResponses?: Array<{ events: Array<{id:string; midi:number; start:number; duration:number}>;
+      width:number; contrast:number }>;
     leadOwnership?: LeadOwnership;
     separatorConflictReview?: SeparatorConflictReview;
     branchScoreReview?: BranchScoreReview;
@@ -426,6 +428,7 @@ export interface ArrangementOptions {
   transpose: number;
   leadPartId?: string;
   /** Permission to sing model-flagged notes. Listener-rejected notes still stay unassigned. */
+  assignGroupResponse?: boolean;
   leadOwnershipPolicy?: 'include-unverified';
   /** Solo + SATB only. Unset keeps the default arrangeV2 path. */
   engine?: ArrangementEngine;

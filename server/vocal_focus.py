@@ -495,6 +495,18 @@ def resolve_foreground(directory, project, request, status):
                             f"从总人声找回 {len(recovery['phrases'])} 段主唱候选，共 {len(recovered)} 个音。"
                             "保留原起止与音高，分轨归属仍可按句校对。")
         status.check_cancelled()
+        if request.get('mode') == 'arrangement':
+            from .group_response import group_entries
+            harmony = next((p['notes'] for p in result['parts'] if p['id'] == 'harmony-backing'), [])
+            try:
+                groups = group_entries(notes, clock, harmony, directory/'stem-vocals.wav', levels[1][0],
+                                       60/info['rhythm']['bpm'], status.check_cancelled)
+            except (ValueError, OSError, RuntimeError, KeyError, TypeError):
+                logging.exception('Group response evidence unavailable')
+            else:
+                if groups:
+                    analysis['groupResponses'] = groups
+                    report['groupResponses'] = groups
         # Keep the mixed notation, original events, and both stems. All
         # subsequent anchors and review queues must reference the winning path.
         evidence = read_json(directory/'quality-evidence.json')
