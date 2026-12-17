@@ -111,6 +111,67 @@ def _empty_runs(rows, present, absent, gap):
         yield run
 
 
+def _interior(rows, present, run, boundary, absent, time, curve, vocal, recording,
+              beat, low, high, volume, share):
+    """Look for an intact line between two anchors when the full run failed."""
+    if not 0 < boundary < len(present) or len(run) < 4:
+        return None
+    left, right = present[boundary-1:boundary+1]
+    if any(p['note'].get('vocalDelivery') == 'spoken' for p in (left, right)):
+        return None
+    first, last = rows[run[0]], rows[run[-1]]
+    chain = [left]
+    blocked = first['start'] - left['end'] > .075
+    if blocked:
+        # A short neighbour can bridge the sung line even when its printed
+        # onset overlaps the existing note. Never insert that neighbour.
+        if not run[0]:
+            return None
+        prior = rows[run[0]-1]
+        if (prior['note']['id'] not in absent or prior['note'].get('vocalDelivery') == 'spoken'
+                or prior['start'] < left['end']-.001 or prior['note']['start'] >= left['stop']-1e-6
+                or prior['end']-prior['start'] > beat or abs(left['midi']-prior['midi']) > 2
+                or abs(first['midi']-prior['midi']) > 2 or abs(right['midi']-last['midi']) > 5):
+            return None
+        chain.append(prior)
+    chain.extend(rows[i] for i in run)
+    chain.append(right)
+    if any(abs(b['start']-a['end']) > .075 for a, b in zip(chain, chain[1:])):
+        return None
+
+    core = []
+    hits = total = 0
+    previous = left['midi']
+    for i in run:
+        row = rows[i]
+        lo, hi = np.searchsorted(time, (row['start'], row['end']))
+        body = curve[lo:hi]
+        pitch = row['midi']
+        fit = int(np.count_nonzero(np.abs(body-pitch) <= .8))
+        if (len(body) < 6 or fit < .40*len(body) or not low-2 <= pitch <= high+2
+                or abs(pitch-previous) > 5):
+            break
+        core.append(row)
+        hits += fit
+        total += len(body)
+        previous = pitch
+    # Only one kind of boundary can be ambiguous. A blocked neighbour needs
+    # support all the way through. A weak tail stays in the raw evidence.
+    remaining = len(run)-len(core)
+    if (blocked and remaining) or (not blocked and remaining < 2):
+        return None
+    if len(core) < 3 or hits < .65*total or len({row['midi'] for row in core}) < 2:
+        return None
+    a, b = first['start'], core[-1]['end']
+    level = _rms(vocal, a, b)
+    fraction = level/max(1e-5, _rms(recording, a, b))
+    if b-a < 3*beat or level < .70*volume or fraction < max(.20, .7*share):
+        return None
+    return core, dict(method='blocked-attack' if blocked else 'supported-prefix',
+                      startSeconds=a, endSeconds=b, noteCount=len(core), pitchSupport=round(hits/total, 4),
+                      relativeLevel=round(float(level/volume), 4), vocalShare=round(fraction, 4))
+
+
 def recover_phrases(mixed, selected, absent, contour, lead, vocal, recording, beat, *, stereo_path=None, check=lambda: None):
     """Copy only complete, supported spans of the original mixed GAME line."""
     audit = dict(version=VERSION, motifPolicy='foreground-witness-1', events=[], phrases=[], referenceNotesUsed=False)
@@ -140,7 +201,8 @@ def recover_phrases(mixed, selected, absent, contour, lead, vocal, recording, be
     repeated, supported = _returns(rows, beat, present)
     starts = [r['start'] for r in present]
     accepted = []
-    for run in _empty_runs(rows, present, absent, min(1.3, max(.75, 2*beat))):
+    runs = list(_empty_runs(rows, present, absent, min(1.3, max(.75, 2*beat))))
+    for run in runs:
         if len(run) < 4:
             continue
         first, last = rows[run[0]], rows[run[-1]]
@@ -211,10 +273,21 @@ def recover_phrases(mixed, selected, absent, contour, lead, vocal, recording, be
                                            volume, low, high, beat, check):
             accepted.extend(more)
             audit['phrases'].append(passage)
-        audit['phrases'].sort(key=lambda x: x['startSeconds'])
-        accepted.sort(key=lambda x: x['start'])
+    chosen = {r['note']['id'] for r in accepted}
+    for run in runs:
+        if len(run) < 4 or any(rows[i]['note']['id'] in chosen for i in run):
+            continue
+        boundary = bisect_left(starts, rows[run[0]]['start'])
+        result = _interior(rows, present, run, boundary, absent, t, curve, vocal, recording,
+                           beat, low, high, volume, share)
+        if result:
+            core, passage = result
+            accepted.extend(core)
+            audit['phrases'].append(passage)
     if not accepted:
         return unchanged
+    audit['phrases'].sort(key=lambda x: x['startSeconds'])
+    accepted.sort(key=lambda x: x['start'])
     combined = sorted(present + accepted, key=lambda r: r['start'])
     # Do not create a tie or a slur into an unrelated take.
     ids = {r['note']['id'] for r in combined}

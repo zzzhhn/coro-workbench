@@ -225,3 +225,59 @@ def test_stereo_phrase_requires_periodicity_a_second_statement_and_a_known_entra
         assert [r['note'] for r in results[0][0]] == notes[6:]
     else:
         assert not results
+
+
+def joined_gap():
+    args = fixture(echo=[60, 61, 63, 65, 62, 61] * 2)
+    # One continuous line through both joins, without a rest in the middle.
+    notes, times = args[0]
+    notes[17]['duration'] = 1.
+    times[17]['sourceEndSeconds'] = times[18]['sourceStartSeconds']
+    for index in (12, 23):
+        at = 12 if index == 12 else 13
+        args[1][0].insert(at, notes[index])
+        args[1][1].insert(at, times[index])
+        args[2].remove(notes[index]['id'])
+    return args
+
+
+@pytest.mark.parametrize('problem', ['none', 'real-rest', 'spoken', 'pitch-conflict', 'weak', 'occupied'])
+def test_an_overlapping_printed_pickup_is_evidence_only(problem):
+    args = joined_gap()
+    notes, times = args[0]
+    # Only the foreground decision changed this duration. Its audio ends
+    # exactly at the onset of the withheld neighbour tone.
+    args[1][0][12] = {**notes[12], 'duration': 1.125}
+    if problem == 'real-rest':
+        times[13]['sourceStartSeconds'] += .15
+    elif problem == 'spoken':
+        notes[13]['vocalDelivery'] = 'spoken'
+    elif problem == 'pitch-conflict':
+        notes[13]['midi'] += 8
+    elif problem == 'weak':
+        args[5][800:1300] *= .1
+    elif problem == 'occupied':
+        args[1][0][12]['duration'] = 2.125
+    before = deepcopy(args[1])
+    result, clock, report = recover_phrases(*args)
+    assert args[1] == before
+    if problem == 'none':
+        assert report['phrases'][0]['method'] == 'blocked-attack'
+        assert [n['id'] for n in result] == [n['id'] for n in notes if n is not notes[13]]
+        assert clock == times[:13] + times[14:]
+    else:
+        assert (result, clock) == before
+
+
+def test_only_the_well_supported_beginning_of_a_joined_gap_can_return():
+    args = joined_gap()
+    notes, timing = args[0]
+    # Keep an uninterrupted three-attack beginning. The remainder has no
+    # reliable pitch. Neither shortening the tail nor filling it is justified.
+    timing[15]['sourceEndSeconds'] = timing[16]['sourceStartSeconds']
+    args[3]['activation'][950:1300] = 0.
+    result, _, report = recover_phrases(*args)
+    assert report['phrases'][0]['method'] == 'supported-prefix'
+    assert result == notes[:16] + notes[23:]
+    args[3]['activation'][900:950] = 0.
+    assert not recover_phrases(*args)[2]['events']
