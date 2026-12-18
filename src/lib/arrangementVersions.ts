@@ -1,3 +1,4 @@
+import { assignGroupResponse, groupMelody } from './groupResponse';
 import { writtenChoirAnswer } from './writtenChoir';
 import { arrangeForVoices, inspectArrangement, recommendLeadPart } from './arrange';
 import { applyFormCuts, remapFormSections, sourceMeasureNumbers } from './arrangementForm';
@@ -185,6 +186,15 @@ export function generateArrangementVersion(source: ScoreProject, options: Arrang
     }
     if (previous.decision) meta.decision = structuredClone(previous.decision);
   }
+  if (options.assignGroupResponse && !locks.length && !previous?.feedback?.length &&
+      !current?.parts.some(p=>p.notes.some(n=>n.origin==='manual'))) {
+    const notice = assignGroupResponse(source, next);
+    if (notice) {
+      const changes = meta.report.changes.filter(line=>!line.startsWith('Solo 保留已选主旋律'));
+      meta.report = { ...inspectArrangement(next), changes:[...changes, notice] };
+    }
+    else meta.report.warnings.push('群唱接句缺少适合的完整声部，保留 Solo。');
+  }
   const identical = !!current && musicalContent(next) === musicalContent(current) &&
     next.tempo === current.tempo && next.key === current.key && next.measures === current.measures &&
     JSON.stringify(sourceMeasureNumbers(next)) === JSON.stringify(sourceMeasureNumbers(current)) &&
@@ -237,7 +247,7 @@ function verifyDraft(source: ScoreProject, project: ScoreProject, current?: Scor
     expected = restoreEvents(projectEvents(accepted, align(current, project)), expected, meta.locks.map(rangeOf));
   }
   expected = expected.filter(sounding).sort((a,b)=>a.start-b.start);
-  const actual = solo.notes.filter(sounding).sort((a,b)=>a.start-b.start);
+  const actual = [...solo.notes, ...groupMelody(source, project)].filter(sounding).sort((a,b)=>a.start-b.start);
   if (expected.length !== actual.length || expected.some((n,i) => n.midi !== actual[i].midi ||
       Math.abs(n.start-actual[i].start)>1e-5 || Math.abs(n.duration-actual[i].duration)>1e-5 ||
       (n.lyric ?? '') !== (actual[i].lyric ?? ''))) throw Error('主旋律与原谱未对齐，请先确认主旋律声部。');

@@ -229,18 +229,26 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         ready = engines["basicPitch"]["ready"] and engines["ffmpeg"]["ready"]
         from .separator_conflict import runtime_health as separator_crosscheck_health
         engines['separatorCrosscheck']=separator_crosscheck_health()
+        engines['arrangementDraft'] = {
+            'ready': all(engines.get(name, {}).get('ready') for name in ('ffmpeg', 'demucs', 'game', 'quality')),
+            'kara2Installed': (config.MODELS_DIR/'lead-separation/kara2.onnx').is_file(),
+        }
         return {"status": "ok" if ready else "setup_required", "runtime": runtime, "engines": engines, "localOnly": True, "activeJobs": manager.active_count(), "limits": {"maxUploadMB": 100, "maxDurationSeconds": config.MAX_DURATION_SECONDS, "maxAnalysisSeconds": config.MAX_ANALYSIS_SECONDS, "maxMultiAnalysisSeconds": config.MAX_MULTI_ANALYSIS_SECONDS, "maxPendingJobs": config.MAX_PENDING_JOBS}, "privacy": "文件只保存在本机，分析不调用云端 API。"}
 
     @app.post("/api/analyze", status_code=202)
-    async def analyze(file: UploadFile = File(...), mode: str = Form("quick"), tempo: float | None = Form(None), max_seconds: float = Form(90), quality: str = Form("auto"), decoder: str = Form("standard"), verification: str = Form("full"), lyrics_lrc: str = Form(""), vocal_crosscheck: bool = Form(False), branch_scores: bool = Form(False)):
-        if mode not in {"quick", "separate", "multi"}:
-            raise HTTPException(422, "mode 必须是 quick、separate 或 multi。")
+    async def analyze(file: UploadFile = File(...), mode: str = Form("quick"), tempo: float | None = Form(None), max_seconds: float = Form(90), quality: str = Form("auto"), decoder: str | None = Form(None), verification: str = Form("full"), lyrics_lrc: str = Form(""), vocal_crosscheck: bool = Form(False), branch_scores: bool = Form(False)):
+        if mode not in {"quick", "separate", "multi", "arrangement"}:
+            raise HTTPException(422, "mode 必须是 quick、separate、multi 或 arrangement。")
+        if decoder is None:
+            decoder = 'game' if mode == 'arrangement' else 'standard'
+        if mode == 'arrangement' and (decoder, quality, verification) != ('game', 'auto', 'full'):
+            raise HTTPException(422, '编配底稿固定使用 GAME Medium 与底稿整理流程。')
         if quality not in {"auto", "raw"}:
             raise HTTPException(422, "quality 必须是 auto 或 raw。")
         if decoder not in {"standard", "legato", "acoustic", "rosvot", "phoneme", "game"}:
             raise HTTPException(422, "decoder 必须是 standard、legato、acoustic、rosvot、phoneme 或 game。")
         if decoder == 'game' and (mode == 'quick' or quality != 'auto'):
-            raise HTTPException(422, 'GAME 需要选择多声部或分轨转谱，以及整理版本。')
+            raise HTTPException(422, 'GAME 需要选择编配底稿、多声部总谱或分轨转谱，以及整理版本。')
         if branch_scores:
             if (mode, decoder, quality, verification) != ('multi', 'game', 'auto', 'full'):
                 raise HTTPException(422, '双分支谱面只支持 GAME 的完整多声部整理版。')
@@ -266,7 +274,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             raise HTTPException(422, "verification 必须是 full 或 sampled。")
         if tempo is not None and not (30 <= tempo <= 240):
             raise HTTPException(422, "速度必须在 30–240 BPM 之间。")
-        analysis_limit = config.MAX_MULTI_ANALYSIS_SECONDS if mode == 'multi' else config.MAX_ANALYSIS_SECONDS
+        analysis_limit = config.MAX_MULTI_ANALYSIS_SECONDS if mode in {'multi', 'arrangement'} else config.MAX_ANALYSIS_SECONDS
         if not (1 <= max_seconds <= analysis_limit):
             raise HTTPException(422, f"分析时长必须在 1 至 {analysis_limit} 秒之间。")
         filename = Path((file.filename or "audio").replace("\\", "/")).name[:240]
@@ -279,7 +287,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
                 raise HTTPException(503, 'GAME Medium、分轨或节拍模型未就绪。请安装本地模型；没有开始旧版转写。')
             if lyrics_lrc.strip() and not engines['game'].get('lyricsReady'):
                 raise HTTPException(503, '中文歌词对齐模型未就绪，可先清空歌词运行 GAME 音频转谱。')
-        if (mode != "multi" and not engines["basicPitch"]["ready"]) or not engines["ffmpeg"]["ready"]:
+        if (mode in {"quick", "separate"} and not engines["basicPitch"]["ready"]) or not engines["ffmpeg"]["ready"]:
             raise HTTPException(503, "本地转写引擎未就绪，请运行 scripts/setup-audio.sh。")
         if mode == "separate" and not engines["demucs"]["ready"]:
             raise HTTPException(503, "分轨模型未就绪，请运行 scripts/setup-audio.sh --models。")

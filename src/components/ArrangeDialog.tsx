@@ -465,6 +465,14 @@ export default function ArrangeDialog({
             原曲需要至少一个可选的有音高声部，才能生成合唱谱。
           </p>
         )}
+        {project.source.kind === 'audio' && lead?.id === 'game-vocals' && options.preset === 'solo-satb' &&
+          project.source.analysis?.groupResponses?.length === 1 && !ownership?.intervals.length && (
+          <section className="choir-confirm"><label><input type="checkbox" disabled={locked}
+            checked={!!options.assignGroupResponse} onChange={e=>{ stopPreview.current?.();
+              setOptions({...options,assignGroupResponse:e.target.checked}); }}/>
+            群唱接句 · 实验</label>
+            <p>检测到一段独立群唱。按音域和换气分给和声歌手，调整相应段落的自动伴奏。无法完整接唱时保留 Solo。</p></section>
+        )}
         {ownership?.choiceError && <p role="alert">{ownership.choiceError}</p>}
         {ownership && (ownership.intervals.length>0 || ownership.branchPhrases.length>0) && <section className="choir-confirm" aria-label="主唱归属处理">
           <strong>哪些音交给主唱唱？</strong>

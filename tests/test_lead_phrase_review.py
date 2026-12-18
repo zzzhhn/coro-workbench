@@ -315,11 +315,19 @@ def test_cancellation_is_not_swallowed(tmp_path, monkeypatch):
 
 
 def test_the_upload_runs_the_review_after_the_lead_and_backing_are_final():
-    from server import pipeline
-    source = inspect.getsource(pipeline.analyze_audio)
-    hook = source.index('attach_lead_phrase_review(directory, project, status)')
-    assert source.index('transcribe_lead(directory, project, request, status)') < hook
-    assert source.index('transcribe_backing_line(directory, project, request, status)') < hook
-    assert hook < source.index('atomic_json(directory / "project.json", project)')
+    from server import arrangement_draft, pipeline
+    full = inspect.getsource(pipeline.analyze_audio)
+    draft = inspect.getsource(arrangement_draft.transcribe_arrangement_draft)
+    review = 'attach_lead_phrase_review(directory, project, status)'
+    for source in (full, draft):
+        hook = source.index(review)
+        assert source.index('transcribe_lead(directory, project, request, status)') < hook
+        assert source.index('transcribe_backing_line(directory, project, request, status)') < hook
+        assert source.index('resolve_foreground(directory, project, request, status)') < hook
+        assert source.index('finish_phrases(directory, project, status)') < hook
+    save = '_save_audio_analysis(directory, request, project'
+    assert full.index('transcribe_arrangement_draft(directory, project, request') < full.index(save)
+    assert full.index(review) < full.rindex(save)
+    assert "atomic_json(directory/'project.json', project)" in inspect.getsource(pipeline._save_audio_analysis)
     # The detector itself never imports the acceptance-only reference scorer.
     assert 'score_eval' not in inspect.getsource(review_module)

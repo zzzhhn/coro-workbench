@@ -79,6 +79,8 @@ def _line(notes, timing, prefix, total_beats, seconds):
             raise ValueError('Cannot locate the event in the original recording')
         line.append({'id': note['id'], 'midi': p, 'start': float(a), 'duration': float(d),
                      'sourceStartMs': lo, 'sourceEndMs': hi})
+        if note.get('vocalDelivery') == 'spoken':
+            line[-1]['vocalDelivery'] = 'spoken'
         previous_end = a + d
     return line
 
@@ -86,6 +88,11 @@ def _line(notes, timing, prefix, total_beats, seconds):
 def attach(directory, project, request, status):
     if request.get('branch_scores') is not True or project.get('source', {}).get('kind') != 'audio':
         return project
+    return recognize(directory, project, request, status)
+
+
+def recognize(directory, project, request, status):
+    """Decode and validate once. This function never selects or edits a Solo."""
     status.check_cancelled()
     source = project['source']
     analysis = source.get('analysis') or {}
@@ -126,7 +133,7 @@ def attach(directory, project, request, status):
         back = _line(back_notes, back_details['timing'], 'backing-', total, seconds)
         folder = directory/'branch-scores'
         folder.mkdir(exist_ok=False)
-        status.update(99, 'vocal-branch-scores', '正在识别分离主唱，供两条分轨同拍看谱、单听；不更换 Solo。')
+        status.update(99, 'vocal-branch-scores', '正在用同一模型核对分离主唱、总人声与伴唱的音高和起音。')
         notes, details, raw = transcribe_branch_file(paths['lead'], folder, status, grid, project['key'], hashes['lead'], 'lead')
         _check_raw(raw, paths['lead'], hashes['lead'], seconds, weights)
         if details['version'] != back_details['version'] or stem_hashes(paths) != hashes:

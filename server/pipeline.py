@@ -263,6 +263,38 @@ def infer_chords(parts: list[dict], total_beats: float) -> list[dict]:
     return chords
 
 
+def _new_audio_project(request, original_duration, tempo, key, measures, parts, chords, candidates,
+                       warnings, engine):
+    now = utc_now()
+    filename = request['filename']
+    return {
+        'version': 1, 'id': request['id'], 'title': Path(filename).stem, 'composer': '音频转写 · 待校对',
+        'tempo': tempo, 'timeSignature': [4, 4], 'key': key, 'measures': measures,
+        'parts': parts, 'chords': chords,
+        'source': {'kind': 'audio', 'filename': filename, 'engine': engine, 'warnings': warnings,
+                   'detectedInstruments': candidates},
+        'originalAudio': {'name': filename, 'url': f"/api/audio/{request['id']}/original.wav",
+                          'duration': original_duration, 'offsetSeconds': 0, 'tempo': tempo},
+        'createdAt': now, 'updatedAt': now,
+    }
+
+
+def _save_audio_analysis(directory, request, project, started, original_duration, analyzed_duration,
+                         key, raw_events):
+    atomic_json(directory/'project.json', project)
+    atomic_json(directory/'analysis-evidence.json', {
+        'engine': project['source']['engine'], 'decoderRequested': request.get('decoder', 'standard'),
+        'game': project['source'].get('analysis', {}).get('game'),
+        'runtimeSeconds': round(time.monotonic() - started, 3), 'mode': request['mode'],
+        'originalDurationSeconds': original_duration, 'analyzedDurationSeconds': analyzed_duration,
+        'tempoOverride': request['tempo'], 'tempo': project['tempo'], 'key': key,
+        'noteCounts': {p['id']: len(p['notes']) for p in project['parts']},
+        'rawNoteEventsSeconds': raw_events, 'modelVersions': config.engine_health(),
+        'warnings': project['source']['warnings'],
+    })
+    return project
+
+
 def analyze_audio(directory: Path, request: dict, status: JobStatus) -> dict:
     import librosa
     import soundfile as sf
@@ -276,9 +308,20 @@ def analyze_audio(directory: Path, request: dict, status: JobStatus) -> dict:
     y = librosa.resample(mono, orig_sr=sr, target_sr=22050)
     status.update(10, "rhythm", "正在估计速度与调性。")
     tempo, key, warnings = detect_tempo_and_key(y, 22050, request["tempo"])
+    if request["mode"] == "arrangement":
+        warnings = [f"调性 {key} 来自色度模板的整段估计，转调尚未识别。"]
     if original_duration > analyzed_duration + 0.1:
         warnings.insert(0, f"原音频 {original_duration:.1f} 秒，本次只分析前 {analyzed_duration:.1f} 秒；完整原音频仍可播放。")
     warnings.append("模型激活值只用于排序，不是准确率。自动结果必须与原音频逐段核对。")
+    if request["mode"] == "arrangement":
+        from .arrangement_draft import transcribe_arrangement_draft
+        warnings.append("编配底稿保留主旋律和有分轨证据的伴奏线索。可用「多声部总谱」另行识别逐件乐器。")
+        project = _new_audio_project(request, original_duration, tempo, key, 1, [], [], [], warnings,
+                                     "Arrangement draft / Beat This! final0")
+        project, evidence = transcribe_arrangement_draft(directory, project, request, status, analyzed_duration,
+                                                         float(np.sqrt(np.mean(audio ** 2))))
+        return _save_audio_analysis(directory, request, project, started, original_duration,
+                                    analyzed_duration, key, {"arrangementDraft": evidence})
     if request["mode"] != "multi":
         warnings.append("同音高短尾音若能量衰减且无再次起音，会并入前音；重复音仍需听辨核对。")
     candidates = []
@@ -303,7 +346,7 @@ def analyze_audio(directory: Path, request: dict, status: JobStatus) -> dict:
         paths = {}
         warnings.append("YourMT3+ 联合预测初步音符与乐器类别；完整校对在本机模型可用时增加声源分离及独立音符检查。")
         warnings.append("保留模型可区分的小提琴、中提琴、大提琴等类别；同类乐器的多位演奏者可能共用一个复音谱表，候选名称不等于已核实身份。")
-        warnings.append("多乐器模型未提供校准置信度或力度，回放力度设为统一值；低音乐器可能出现高低八度错误。")
+        warnings.append("多乐器模型未提供校准置信度或力度。未经分轨核对的音符使用默认力度，低音可能出现八度错误。")
         warnings.append("YourMT3+ 作为单独可选研究组件安装，发布或商用前需核对源码与模型许可。")
     else:
         paths = {"mix": directory / "analysis.wav"}
@@ -352,13 +395,14 @@ def analyze_audio(directory: Path, request: dict, status: JobStatus) -> dict:
     chords = infer_chords(parts, measures * 4)
     if chords:
         warnings.append("和弦按每小节已转写音符的音级匹配生成，不是人工确认的原曲和声。")
-    now = utc_now()
     engine = "Basic Pitch 0.4.0 (ONNX)"
     if request["mode"] == "separate":
         engine = "Demucs 4.0.1 / htdemucs_6s + " + engine
     elif request["mode"] == "multi":
         engine = "YourMT3+ YPTF.MoE+Multi noPS (local CPU, experimental)"
-    project = {"version": 1, "id": request["id"], "title": Path(request["filename"]).stem, "composer": "音频转写 · 待校对", "tempo": tempo, "timeSignature": [4, 4], "key": key, "measures": measures, "parts": parts, "chords": chords, "source": {"kind": "audio", "filename": request["filename"], "engine": engine, "warnings": warnings, "detectedInstruments": candidates}, "originalAudio": {"name": request["filename"], "url": f"/api/audio/{request['id']}/original.wav", "duration": original_duration, "offsetSeconds": 0, "tempo": tempo}, "createdAt": now, "updatedAt": now}
+
+    project = _new_audio_project(request, original_duration, tempo, key, measures, parts, chords,
+                                 candidates, warnings, engine)
     import copy
     raw_project = copy.deepcopy(project)
     raw_project["source"]["warnings"].append("这是整理前的基础模型工程；若运行了独立钢琴整理模型，其新增/分歧候选应查看单独的模型分歧证据，不在本原始工程内。")
@@ -395,12 +439,13 @@ def analyze_audio(directory: Path, request: dict, status: JobStatus) -> dict:
         from .game import transcribe_lead
         project = transcribe_lead(directory, project, request, status)
         if request.get('mode') == 'multi':
-            # Optional addition after the lead is final; failures only warn.
-            from .backing_harmony import transcribe_backing_line
+            from .backing_harmony import transcribe_backing_line, finish_phrases
+            from .vocal_focus import resolve_foreground
+            from .rhythm_section import set_draft_levels
             project = transcribe_backing_line(directory, project, request, status)
-            if request.get('branch_scores') is True:
-                from .branch_score_review import attach as attach_branch_scores
-                project = attach_branch_scores(directory, project, request, status)
+            project = resolve_foreground(directory, project, request, status)
+            project = finish_phrases(directory, project, status)
+            set_draft_levels(project)
             if request.get('vocal_crosscheck') is True:
                 from .separator_conflict import attach as attach_separator_crosscheck
                 project = attach_separator_crosscheck(directory, project, request, status)
@@ -418,6 +463,5 @@ def analyze_audio(directory: Path, request: dict, status: JobStatus) -> dict:
             project = attach_separator_ownership(project, request)
     if not any(part["notes"] for part in project["parts"]):
         raise ValueError("基础模型和主唱模型均未检出可用音符，请换用更清晰的片段；未生成空谱或示例音符。")
-    atomic_json(directory / "project.json", project)
-    atomic_json(directory / "analysis-evidence.json", {"engine": project['source']['engine'], "decoderRequested":request.get('decoder','standard'), "game":project['source'].get('analysis',{}).get('game'), "runtimeSeconds": round(time.monotonic() - started, 3), "mode": request["mode"], "originalDurationSeconds": original_duration, "analyzedDurationSeconds": analyzed_duration, "tempoOverride": request["tempo"], "tempo": project['tempo'], "key": key, "noteCounts": {p["id"]: len(p["notes"]) for p in project['parts']}, "rawNoteEventsSeconds": raw_events, "modelVersions": config.engine_health(), "warnings": project['source']['warnings']})
-    return project
+    return _save_audio_analysis(directory, request, project, started, original_duration,
+                                analyzed_duration, key, raw_events)

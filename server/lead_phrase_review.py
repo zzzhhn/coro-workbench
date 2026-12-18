@@ -507,6 +507,15 @@ def _arrays(path: Path, fields: tuple[str, ...]) -> dict | None:
         return None
 
 
+def mixed_vocal_contour(directory: Path) -> dict | None:
+    """Use the FCPE track for this job's mixed vocals, never the lead branch."""
+    for folder in ('multi-source-models', 'quality-models', 'game'):
+        contour = _arrays(directory / folder / 'vocals-fcpe.npz', ('time', 'f0', 'activation'))
+        if contour:
+            return contour
+    return None
+
+
 def _envelope(path: Path) -> tuple[np.ndarray, float] | None:
     """10 ms RMS of a stem, streamed so a long recording is never held in memory."""
     try:
@@ -540,18 +549,23 @@ def load_evidence(directory: Path) -> dict:
             details = None
         if isinstance(details, dict) and isinstance(details.get('timing'), list):
             evidence.update(timing=details['timing'], chunkSeams=details.get('chunkSeams') or [])
+            recovery = (details.get('foregroundPath') or {}).get('phraseRecovery')
+            if isinstance(recovery, dict):
+                evidence['phraseRecovery'] = recovery
             break
     try:
         raw = read_json(directory / 'game/raw.json')
         evidence['events'] = [dict(event, id=f'game-{index}') for index, event in enumerate(raw['events'])]
+        if (directory / 'branch-scores/raw.json').is_file() and any(
+                r.get('noteId', '').startswith('lead-') for r in evidence.get('timing', []) if isinstance(r, dict)):
+            solo = read_json(directory / 'branch-scores/raw.json')
+            evidence['events'].extend(dict(e, id=f'lead-{i}') for i, e in enumerate(solo['events']))
     except (OSError, ValueError, KeyError, TypeError):
         pass
     fields = ('time', 'f0', 'activation')
-    for name in ('multi-source-models/vocals-fcpe.npz', 'quality-models/vocals-fcpe.npz', 'game/vocals-fcpe.npz'):
-        contour = _arrays(directory / name, fields)
-        if contour:
-            evidence['contour'] = contour
-            break
+    contour = mixed_vocal_contour(directory)
+    if contour:
+        evidence['contour'] = contour
     evidence['backingContour'] = _arrays(directory / 'backing/vocals-fcpe.npz', fields)
     evidence['boundary'] = _arrays(directory / 'game/syllable-boundary.npz', ('time', 'edge'))
     envelopes = {}

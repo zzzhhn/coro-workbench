@@ -12,7 +12,7 @@ from collections import Counter
 import numpy as np
 from .vocal_notation import value_cost
 
-VERSION = 'syllable-phrasing-5-seam-1'
+VERSION = 'syllable-phrasing-6-joint-attacks'
 
 
 def _same_window_attack(a, b, segments):
@@ -406,8 +406,17 @@ def infer_score_rhythm(events, grid, words):
                 onset=(origin+a/ticks*spb-anchor)/.10
                 release=(origin+b/ticks*spb-e['end'])/.12
                 structural=(e['end']-e['start']>=.75*spb)
-                metrical=metric(a)*(12 if structural and a%16 else 1)
+                # Long, strongly anchored notes may actually start off the
+                # beat. Don't let a preference for half beats outweigh both
+                # vocal tracks. Keep the old prior for single-source drafts.
+                strength=6 if e.get('confirmedAttack') else 12
+                metrical=metric(a)*(strength if structural and a%16 else 1)
                 cost=(.05 if weak_boundary(e) else .65)*onset**2+.15*release**2+metrical+.25*metric(b)+value(b-a)
+                # When the same attack survives two different vocal mixtures,
+                # prefer keeping its subdivision to rounding it to a strong beat.
+                # A soft cost leaves the joint solver free to preserve real rests.
+                if e.get('confirmedAttack') and not weak_boundary(e):
+                    cost += (max(0., abs(onset)*.10-.05)/.02)**2
                 choices.append((a,b,cost))
         if not choices:
             choices=[((e['start']-origin)/spb*ticks,(e['end']-origin)/spb*ticks,50.)]
