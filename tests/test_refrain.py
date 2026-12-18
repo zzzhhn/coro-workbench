@@ -167,3 +167,25 @@ def test_dense_handoff_only_in_explicit_trial_and_never_through_a_hold():
     assert proposal({k: v for k, v in blocks.items() if k >= 18}, before, set()) is None
     blocks[22]['fg'].clear()
     assert proposal(blocks, before, set()) is None
+
+
+@pytest.mark.parametrize('case', ['protected', 'reordered', 'manual', 'transpose', 'confirmed', 'rejected'])
+def test_trial_refuses_protected_or_mismatched_drafts_before_opening_audio(case, tmp_path):
+    from scripts.rehearse_repeated_line import detect
+    meta = dict(revision=1, measureMap=[1, 2], options={})
+    analysis = {}
+    source = dict(source=dict(analysis=analysis), timeSignature=[4, 4], tempo=90, measures=2)
+    draft = dict(source, arrangement=meta, parts=[dict(notes=[])])
+    if case == 'protected':
+        meta['locks'] = [dict(start=1, end=2)]
+    if case == 'reordered':
+        meta['measureMap'].reverse()
+    if case == 'manual':
+        draft['parts'][0]['notes'].append(dict(origin='manual'))
+    if case == 'transpose':
+        meta['options']['transpose'] = 12
+    if case == 'confirmed':
+        analysis['confirmedBranchPhrases'] = ['saved']
+    if case == 'rejected':
+        analysis['leadOwnership'] = dict(intervals=[dict(reason='listener-rejected')])
+    assert detect(tmp_path, source, draft) is None

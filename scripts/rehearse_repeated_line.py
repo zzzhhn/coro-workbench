@@ -62,9 +62,13 @@ def proposal(blocks, printed, protected, intervals=()):
 def detect(job, source, draft):
     analysis = source['source']['analysis']
     intervals = analysis.get('leadOwnership', {}).get('intervals', [])
+    meta = draft['arrangement']
     if (source['timeSignature'] != [4, 4] or draft['tempo'] != source['tempo']
             or draft['timeSignature'] != source['timeSignature'] or draft['measures'] != source['measures']
-            or draft['arrangement']['revision'] != 1 or analysis.get('confirmedBranchPhrases')
+            or meta.get('revision') != 1 or meta.get('locks') or meta['options'].get('transpose')
+            or meta.get('measureMap') != list(range(1, source['measures']+1))
+            or any(n.get('origin') == 'manual' for part in draft['parts'] for n in part['notes'])
+            or analysis.get('confirmedBranchPhrases')
             or any(i['reason'] == 'listener-rejected' for i in intervals)):
         return None
     held = {key for i in intervals for key in i['noteIds']}
