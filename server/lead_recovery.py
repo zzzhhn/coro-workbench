@@ -22,7 +22,11 @@ def _rows(line):
     rows = []
     for n in notes:
         clock = clocks.get(n['id'])
-        if (not clock or clock.get('fallback') is not False or not clock.get('sourceIds')
+        # A contour-only spoken cue has a valid clock but no GAME attack.
+        # It still occupies time and can never be a sung recovery candidate.
+        spoken = n.get('vocalDelivery') == 'spoken'
+        if (not clock or clock.get('fallback') is not False
+                or not (clock.get('sourceIds') or (spoken and clock.get('sourceIds') == []))
                 or n.get('origin') != 'transcribed' or n.get('lyric') or type(n['midi']) is not int):
             return []
         a, b = clock['sourceStartSeconds'], clock['sourceEndSeconds']

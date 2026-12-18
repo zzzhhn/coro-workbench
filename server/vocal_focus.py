@@ -16,10 +16,12 @@ import numpy as np
 from .singing_score import estimate_vocal_phase, infer_score_rhythm
 from .backing_spectrum import BASE, FPS, RATE, _spectrum
 from .lead_recovery import recover_phrases
+from .narration import mark_narration
+from .refrain import reconcile_refrain
 from .stem_signal import samples
 from .storage import Cancelled, atomic_json, read_json
 
-VERSION = 'foreground-path-4'
+VERSION = 'foreground-path-5'
 
 
 def _events(line):
@@ -423,6 +425,72 @@ def choose_line(mix, isolated, contour, lead, backing, grid, peaks=None, mixed_c
     return notes, clock, report
 
 
+def _restore_line(directory, status, meter, mixed, before, isolated, report, analysis, contour, lead, beat):
+    from .lead_phrase_review import _envelope
+
+    missing = {w['noteId'] for w in report['withheld'] if w['reason'] == 'foreground_absent'}
+    check_refrain = meter == [4, 4] and bool(report.get('replaced'))
+    if (len(missing) < 4 and not check_refrain) or not contour:
+        return before
+    status.check_cancelled()
+    recording = directory / 'analysis.wav'
+    if not recording.is_file():
+        recording = directory / 'original.wav'
+    inputs = [_envelope(path) for path in (directory / 'stem-vocals.wav', recording)]
+    if not all(item and item[1] == .01 for item in inputs):
+        return before
+    levels = (lead, inputs[0][0], inputs[1][0], beat)
+    try:
+        notes, clock, recovery = recover_phrases(
+            mixed, before, missing, contour, *levels, stereo_path=directory / 'stem-vocals.wav',
+            check=status.check_cancelled)
+    except (ValueError, KeyError, TypeError, IndexError):
+        logging.exception('Insufficient evidence to restore phrases')
+        return before
+    passages = []
+    if check_refrain:
+        status.check_cancelled()
+        try:
+            notes, clock, passages = reconcile_refrain(
+                mixed, (notes, clock), isolated, read_json(directory/'backing/raw.json')['events'],
+                contour, *levels, protected={e['noteId'] for e in recovery['events']})
+        except (ValueError, KeyError, TypeError, IndexError, OSError):
+            logging.exception('Unable to corroborate repeated vocal passages')
+    if passages:
+        report['refrainSwitches'] = passages
+        verified = {e['noteId']: e for e in recovery['events']}
+        verified.update((e['noteId'], e) for row in passages for e in row['events'])
+        recovery['events'] = [verified[n['id']] for n in notes if n['id'] in verified]
+        recovery['phrases'].extend({k: v for k, v in row.items() if k not in ('events', 'displaced')}
+                                   | {'noteCount': len(row['events'])} for row in passages)
+        recovery['phrases'].sort(key=lambda row: row['startSeconds'])
+    report['phraseRecovery'] = recovery
+    recovered = {row['noteId'] for row in recovery['events']}
+    if recovered:
+        report['withheldBeforeRecovery'] = report['withheld']
+        report['withheld'] = [w for w in report['withheld'] if w['noteId'] not in recovered]
+        report['scoreNotes'] = len(notes)
+        quality = analysis['quality']
+        quality.update(leadRecoveryVersion=recovery['version'], leadRecoveredNotes=len(recovered),
+                       leadRecoveredPhrases=len(recovery['phrases']))
+        if passages:
+            old_ids = {n['id'] for n in before[0]}
+            new_ids = {n['id'] for n in notes}
+            quality.update(leadAddedNotes=len(new_ids-old_ids), leadRemovedNotes=len(old_ids-new_ids),
+                           leadRevalidatedNotes=len(recovered & old_ids))
+            report['foregroundUsedBeforeRecovery'] = report['foregroundUsed']
+            report['foregroundUsed'] = sum(n['id'] in new_ids for n in isolated[0])
+            report['replaced'] = [key for key in report['replaced'] if key not in new_ids]
+            analysis['transforms'].append(
+                f"根据前后重复乐句重新选择主线，核对 {len(recovered)} 个音。"
+                f"换入 {len(new_ids-old_ids)} 个起音，换出 {len(old_ids-new_ids)} 个。分轨归属仍可按句校对。")
+        else:
+            analysis['transforms'].append(
+                f"从总人声找回 {len(recovery['phrases'])} 段主唱候选，共 {len(recovered)} 个音。"
+                "保留原起止与音高，分轨归属仍可按句校对。")
+    return notes, clock
+
+
 def resolve_foreground(directory, project, request, status):
     """Use the same checked branch decode for recognition and opt-in comparison."""
     from . import branch_score_review as branch
@@ -465,35 +533,20 @@ def resolve_foreground(directory, project, request, status):
             analysis['quality']['foregroundStatus'] = 'insufficient'
             result['source']['warnings'].append('分离主唱的音高依据不足，沿用总人声主旋律。')
             return result
-        missing = {w['noteId'] for w in report['withheld'] if w['reason'] == 'foreground_absent'}
-        if len(missing) >= 4 and mixed_contour:
-            status.check_cancelled()
-            recording = directory / 'analysis.wav'
-            if not recording.is_file():
-                recording = directory / 'original.wav'
-            inputs = [_envelope(path) for path in (directory / 'stem-vocals.wav', recording)]
-            if all(item and item[1] == .01 for item in inputs):
-                before = (notes, clock)
-                try:
-                    notes, clock, recovery = recover_phrases(
-                        (lead['notes'], score['details']['timing']), before, missing, mixed_contour,
-                        levels[0][0], inputs[0][0], inputs[1][0], 60 / info['rhythm']['bpm'],
-                        stereo_path=directory / 'stem-vocals.wav', check=status.check_cancelled)
-                except (ValueError, KeyError, TypeError, IndexError):
-                    logging.exception('Insufficient evidence to restore phrases')
-                else:
-                    report['phraseRecovery'] = recovery
-                    recovered = {row['noteId'] for row in recovery['events']}
-                    if recovered:
-                        report['withheldBeforeRecovery'] = report['withheld']
-                        report['withheld'] = [w for w in report['withheld'] if w['noteId'] not in recovered]
-                        report['scoreNotes'] = len(notes)
-                        analysis['quality'].update(leadRecoveryVersion=recovery['version'],
-                                                   leadRecoveredNotes=len(recovered),
-                                                   leadRecoveredPhrases=len(recovery['phrases']))
-                        analysis['transforms'].append(
-                            f"从总人声找回 {len(recovery['phrases'])} 段主唱候选，共 {len(recovered)} 个音。"
-                            "保留原起止与音高，分轨归属仍可按句校对。")
+        notes, clock = _restore_line(directory, status, project.get('timeSignature'),
+                                     (lead['notes'], score['details']['timing']), (notes, clock),
+                                     (alt['notes'], alt['details']['timing']), report, analysis,
+                                     mixed_contour, levels[0][0], 60/info['rhythm']['bpm'])
+        restored = {e['noteId'] for e in report.get('phraseRecovery', {}).get('events', [])}
+        notes, narration = mark_narration(notes, clock, 60/info['rhythm']['bpm'], directory,
+                                          status.check_cancelled, mixed_contour,
+                                          protected=restored)
+        if narration:
+            report['narration'] = narration
+            count = sum(len(row['noteIds']) for row in narration)
+            analysis['transforms'].append(
+                f"识别到 {len(narration)} 段独立口播，另有 {count} 个音改记为念白。"
+                "保留原音高和时值，可在属性中切回按音高唱。")
         status.check_cancelled()
         if request.get('mode') == 'arrangement':
             from .group_response import group_entries
@@ -513,6 +566,8 @@ def resolve_foreground(directory, project, request, status):
         evidence['foregroundPath'] = {**report, 'mixedNotesBefore': lead['notes']}
         evidence['mixedSingingScore'] = score
         summary = {**score['summary'], 'scoreNotes': len(notes), 'foregroundVersion': VERSION}
+        if narration:
+            summary['spokenNotes'] = sum(n.get('vocalDelivery') == 'spoken' for n in notes)
         updated = {'summary': summary, 'details': {**score['details'], 'timing': clock,
                    'vocalPhase': {'applied': bool(report['phaseSeconds']), 'method': VERSION,
                                   'phaseSeconds': report['phaseSeconds']}, 'foregroundPath': report}}

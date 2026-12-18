@@ -45,6 +45,20 @@ def test_repeated_sung_phrase_only_rejoins_in_the_gap(shift, offset):
     assert notes[17]['duration'] < 1
 
 
+def test_contour_only_spoken_count_in_does_not_disable_a_later_phrase():
+    args = fixture()
+    for line in args[:2]:
+        line[0][0]['vocalDelivery'] = 'spoken'
+        line[1][0]['sourceIds'] = []
+    notes, clock, report = recover_phrases(*args)
+    assert (notes, clock) == args[0]
+    assert {x['noteId'] for x in report['events']} == args[2]
+    assert all(x['sourceIds'] for x in report['events'])
+    # Missing evidence for an ordinary sung attack must still fail closed.
+    args[0][1][14]['sourceIds'] = []
+    assert not recover_phrases(*args)[2]['events']
+
+
 @pytest.mark.parametrize('problem', ['echo', 'harmony', 'quiet', 'leak', 'unvoiced', 'missing', 'detached', 'spoken', 'manual'])
 def test_no_automatic_promotion_from_a_separate_part(problem):
     echo = {'echo': [60,62,62], 'harmony': [65,67,67,70,69,67,65,67,69,72,70,69]}.get(problem)

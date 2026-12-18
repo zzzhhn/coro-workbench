@@ -62,7 +62,7 @@ def transcribe_backing_line(directory: Path, project: dict, request: dict, statu
         if not backing.is_file():
             # Optional ONNX runtime: a missing package must only skip this part.
             from .lead_separation import separate_lead_backing
-            status.update(98, 'vocal-identity', '正在从人声中分出伴唱（KARA2），主唱不受影响。')
+            status.update(98, 'vocal-identity', '正在分离人声（KARA2），再对照总人声判断主唱和伴唱。')
             separation = separate_lead_backing(stem, model, destination / 'kara2', status.check_cancelled)
             for name in ('lead', 'backing'):
                 target = directory / f'stem-{name}.wav'
