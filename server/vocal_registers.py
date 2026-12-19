@@ -564,3 +564,80 @@ def reconcile(notes, clock, grid, regions, backing):
                     n['midi'] = region['main']
     audit['holds'] = list(_independent_holds(regions, backing, origin, beat, ordered, timing, linked, used))
     return answer, audit
+
+
+def _heard_earlier(region, t, u):
+    """A duet later in a vowel is not proof of two singers at the attack."""
+    frames = region['frames']
+    centre = [j+2 for j in region['centre'] if t*FPS <= j+2 < u*FPS]
+    return (u-t >= .32 and len(centre) >= .7*(u-t)*FPS
+            and centre[0]-t*FPS <= 2 and u*FPS-centre[-1] <= 2
+            and all(j-i <= 5 for i, j in zip(centre, centre[1:]))
+            and _in_span(frames['pairedFrames'], t, u) >= .2*FPS
+            and _in_span(frames['distinctFrames'], t, u) >= 2)
+
+
+def align_entrances(notes, clock, grid, regions, backing, mixed, report):
+    """A separator can give the first half of a held lead to its backing
+    output. Recover the mix attack only in an already accepted duet. The
+    second voice must still enter at its own independently supported time.
+    """
+    resolved, audit = reconcile(notes, clock, grid, regions, backing)
+    replaced = set(report.get('replaced', ()))
+    if not audit['pairs'] or not replaced:
+        return resolved, clock, audit
+    origin, beat = grid['offsetSeconds'], 60/grid['bpm']
+    rows = {r['noteId']: r for r in clock}
+    source = {r['noteId']: r for r in mixed[1]}
+    guides = {n['id']: n for n in backing}
+    protected = {e['noteId'] for e in report.get('phraseRecovery', {}).get('events', ())}
+    linked = {n.get(k) for line in (notes, mixed[0]) for n in line for k in ('tieTo', 'slurTo')}
+    ordered = sorted(notes, key=lambda n: n['start'])
+    previous = {n['id']: prior for prior, n in zip(ordered, ordered[1:])}
+    targets = {n['id']: n for n in notes}
+    entries = []
+    for pair in audit['pairs']:
+        key = pair['anchors'][0]
+        n, row = targets[key], rows[key]
+        pad = guides[pair['guide']['id']]
+        start = pad['start']
+        if (key in protected or not _plain(n, linked) or n['midi'] != pair['main']
+                or n['start']-start < .5 or pair['guide']['start'] != n['start']
+                or row.get('wordId') is not None or row.get('consonantGapCandidate')):
+            continue
+        matches = [m for m in mixed[0] if m['id'] in replaced and m['start'] == start
+                   and m['midi'] == pair['support'] and _plain(m, linked)
+                   and (m['start']+m['duration']-n['start'])*beat >= .2]
+        if len(matches) != 1:
+            continue
+        mix = matches[0]
+        raw = source[mix['id']]
+        t, u = raw['sourceStartSeconds'], row['sourceStartSeconds']
+        s, e = origin+start*beat, origin+n['start']*beat
+        prior = previous.get(key)
+        if (raw.get('fallback') is not False or raw.get('wordId') is not None
+                or raw.get('consonantGapCandidate') or abs(t-pad['sourceStartMs']/1000) > .06
+                or abs(t-s) > .25*beat or abs(u-e) > .25*beat or raw['sourceEndSeconds'] < u+.2
+                or (prior and (prior['start']+prior['duration'] > start+1e-6
+                               or rows[prior['id']]['sourceEndSeconds'] > t+1e-6))):
+            continue
+        region = next((r for r in regions if r['main'] == pair['main'] and r['support'] == pair['support']
+                       and r['start'] <= pair['start'] and r['end'] >= pair['end']), None)
+        if not region or not (_heard_earlier(region, t, u) and _heard_earlier(region, s, e)):
+            continue
+        entries.append(dict(noteId=key, mixedId=mix['id'], guideId=pad['id'], beforeBeat=n['start'],
+                            beforeSourceSeconds=u, startBeat=start, sourceSeconds=t))
+        targets[key] = dict(n, start=start, duration=n['start']+n['duration']-start)
+        ids = dict.fromkeys([*raw['sourceIds'], *row['sourceIds']])
+        rows[key] = dict(row, sourceStartSeconds=t, scoreStartSeconds=s, sourceIds=list(ids))
+    if not entries:
+        return resolved, clock, audit
+    # Re-intersect both clocks, including evidence counts and anchor ids.
+    # A timing correction may not displace a different singer or a hold.
+    timeline = [rows[row['noteId']] for row in clock]
+    updated, check = reconcile(list(targets.values()), timeline, grid, regions, backing)
+    def identities(result):
+        return [(p['guide']['id'], p['main'], p['anchors']) for p in result['pairs']]
+    if identities(check) != identities(audit) or check['changes'] != audit['changes'] or check['holds'] != audit['holds']:
+        return resolved, clock, audit
+    return updated, timeline, {**check, 'entrances': entries}

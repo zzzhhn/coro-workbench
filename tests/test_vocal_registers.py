@@ -14,7 +14,7 @@ BACKING = [{'id': 'pad', 'midi': 57, 'start': 2., 'duration': 3., 'origin': 'tra
             'sourceStartMs': 500, 'sourceEndMs': 2000}]
 
 
-def fixture(tmp_path, *, front=69, issue='', lower=57):
+def fixture(tmp_path, *, front=69, issue='', lower=57, front_start=.5, pad_start=.72):
     rate = 16000
     t = np.arange(3 * rate) / rate
     frequency = 440 * 2 ** ((lower-69) / 12)
@@ -24,8 +24,8 @@ def fixture(tmp_path, *, front=69, issue='', lower=57):
         phase = np.cumsum(f * 2*np.pi/rate * (1 + .008*np.sin(2*np.pi*vibrato*t)))
         return gate * sum(np.sin(k*phase+.12*k) * gain for k, gain in enumerate(width, 1))
 
-    fg = singer(frequency*(2 if front > lower else 1), .5, 2, 5, [.18, .115, .08, .05, .014, .012])
-    low = singer(frequency*(1 if front > lower else 2), .72, 1.85, 3.5, [.11, .035, .064, .01, .015])
+    fg = singer(frequency*(2 if front > lower else 1), front_start, 2, 5, [.18, .115, .08, .05, .014, .012])
+    low = singer(frequency*(1 if front > lower else 2), pad_start, 1.85, 3.5, [.11, .035, .064, .01, .015])
     a = np.stack([fg, fg*.95], axis=1)
     b = np.stack([low, -.42*low], axis=1)
     if issue == 'bright unison':
@@ -436,3 +436,95 @@ def test_contour_observations_are_local_and_never_interpolated():
     assert samples[[0, 5]].tolist() == [57, 57]
     assert np.isnan(samples[[1, 3, 4]]).all()
     assert samples[2] == pytest.approx(64, abs=.03)
+
+
+def delayed_entry(tmp_path, front=69, *, sounding=.5, issue='', lower=57):
+    pad = 2*lower+12-front
+    melody = [dict(id='word', start=1., duration=1., origin='transcribed', midi=pad),
+              dict(id='late', start=3., duration=2., origin='transcribed', midi=front)]
+    def event(key, a, b):
+        return dict(noteId=key, sourceIds=[key], sourceStartSeconds=a, sourceEndSeconds=b,
+                    scoreStartSeconds=a, scoreEndSeconds=b, fallback=False)
+    clock = [event('word', 0., .5), event('late', 1., 2.)]
+    mixed = ([dict(id='heard', start=2., duration=2.5, origin='transcribed', midi=pad)],
+             [event('heard', .5, 1.75)])
+    guide = [{**BACKING[0], 'midi': pad, 'sourceEndMs': 1850}]
+    audio = fixture(tmp_path, front=front, lower=lower, front_start=sounding, pad_start=.5, issue=issue)
+    regions = measure(*audio, melody+guide, GRID)
+    return melody, clock, GRID.copy(), regions, guide, mixed, {'replaced': ['heard']}
+
+
+@pytest.mark.parametrize('front,lower', [(69, 57), (57, 57), (63, 51), (54, 54)])
+def test_restore_earlier_centre_when_the_separator_kept_only_its_tail(tmp_path, front, lower):
+    from server.vocal_registers import align_entrances
+    args = delayed_entry(tmp_path, front, lower=lower)
+    before = deepcopy(args)
+    melody, timing, trace = align_entrances(*args)
+    assert args == before
+    assert melody == [args[0][0], {**args[0][1], 'start': 2., 'duration': 3.}]
+    assert timing[1] == {**args[1][1], 'sourceStartSeconds': .5, 'scoreStartSeconds': .5,
+                         'sourceIds': ['heard', 'late']}
+    assert trace['entrances'][0]['noteId'] == 'late'
+    assert trace['entrances'][0]['beforeSourceSeconds'] == 1.
+    duet, = trace['pairs']
+    assert duet['main'] == front and duet['support'] == args[4][0]['midi']
+    assert duet['start'] >= args[3][0]['start'] and duet['start'] < 1.
+    assert duet['guide']['start']+duet['guide']['duration'] <= 5.
+    json.dumps(trace, allow_nan=False)
+
+
+@pytest.mark.parametrize('barrier', ['later singer', 'later after pad', 'mono', 'partial', 'mixed off grid',
+                                    'heard earlier', 'protected', 'withheld', 'word', 'ornament', 'score overlap',
+                                    'source overlap', 'spoken', 'manual pad', 'pad off grid', 'different centre',
+                                    'missing beginning', 'breath', 'no simultaneous voices', 'no independent tuning',
+                                    'fallback', 'no common vowel', 'duplicate', 'no guide'])
+def test_never_pull_a_real_late_singer_forward(tmp_path, barrier):
+    from server.vocal_registers import align_entrances
+    args = delayed_entry(tmp_path, sounding={'later singer': 1., 'later after pad': .78}.get(barrier, .5),
+                         issue=barrier)
+    notes, timing, grid, regions, backing, (mixed, actual), report = args
+    if barrier == 'mixed off grid':
+        mixed[0]['start'] -= .25
+    if barrier == 'heard earlier':
+        actual[0]['sourceStartSeconds'] -= .14
+    if barrier == 'protected':
+        report['phraseRecovery'] = {'events': [{'noteId': 'late'}]}
+    if barrier == 'withheld':
+        report['replaced'] = []
+    if barrier == 'word':
+        notes[1]['lyric'] = 'hah'
+    if barrier == 'ornament':
+        notes[0]['slurTo'] = 'late'
+    if barrier == 'score overlap':
+        notes[0]['duration'] += .25
+    if barrier == 'source overlap':
+        timing[0]['sourceEndSeconds'] += .12
+    if barrier == 'spoken':
+        mixed[0]['vocalDelivery'] = 'spoken'
+    if barrier == 'manual pad':
+        backing[0]['origin'] = 'manual'
+    if barrier == 'pad off grid':
+        backing[0]['start'] += .25
+    if barrier == 'different centre':
+        mixed[0]['midi'] -= 2
+    if barrier == 'missing beginning':
+        regions[0]['centre'] = [j for j in regions[0]['centre'] if j >= 14]
+    if barrier == 'breath':
+        regions[0]['centre'] = [j for j in regions[0]['centre'] if not 15 <= j < 20]
+    if barrier == 'no simultaneous voices':
+        regions[0]['frames']['pairedFrames'] = [j for j in regions[0]['frames']['pairedFrames'] if j >= 23]
+    if barrier == 'no independent tuning':
+        regions[0]['frames']['distinctFrames'] = [j for j in regions[0]['frames']['distinctFrames'] if j >= 23]
+    if barrier == 'fallback':
+        actual[0]['fallback'] = True
+    if barrier == 'no common vowel':
+        actual[0]['sourceEndSeconds'] = 1.01
+    if barrier == 'duplicate':
+        mixed.append({**mixed[0], 'id': 'another'})
+        actual.append({**actual[0], 'noteId': 'another'})
+        report['replaced'].append('another')
+    if barrier == 'no guide':
+        backing.clear()
+    melody, clock, trace = align_entrances(*args)
+    assert melody == notes and clock == timing
+    assert not trace.get('entrances')

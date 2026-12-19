@@ -21,7 +21,7 @@ from .refrain import reconcile_refrain
 from .stem_signal import samples
 from .storage import Cancelled, atomic_json, read_json
 
-VERSION = 'foreground-path-7'
+VERSION = 'foreground-path-8'
 
 
 def _events(line):
@@ -585,9 +585,13 @@ def resolve_foreground(directory, project, request, status):
                 regions = vocal_registers.measure(directory/'stem-vocals.wav', directory/'analysis.wav',
                                                   notes+backing, info['rhythm'], status.check_cancelled,
                                                   contour=contour)
-                notes, registers = vocal_registers.reconcile(notes, clock, info['rhythm'], regions, backing)
+                notes, clock, registers = vocal_registers.align_entrances(
+                    notes, clock, info['rhythm'], regions, backing, (lead['notes'], score['details']['timing']), report)
                 vocal_registers.record(report, registers)
                 analysis['quality']['stereoRegisterVersion'] = registers['version']
+                if registers.get('entrances'):
+                    analysis['transforms'].append(
+                        f"根据总人声、伴唱起点与原唱连续的主声，找回 {len(registers['entrances'])} 处被截掉的主唱字头。")
                 if registers['pairs']:
                     analysis['transforms'].append(
                         f"从立体声人声和伴唱分轨核对到 {len(registers['pairs'])} 处八度叠唱候选，"
