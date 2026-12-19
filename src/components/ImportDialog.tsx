@@ -149,7 +149,9 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
   const chooseMode = (next: AudioAnalysisMode) => {
     if (next === mode) return;
     setMode(next);
-    setMaxSeconds((value) => (next === 'multi' || next === 'arrangement' ? 600 : Math.min(value, 300)));
+    // Switching between full-length analyses must keep a deliberately selected excerpt.
+    if (next !== 'multi' && next !== 'arrangement') setMaxSeconds((value) => Math.min(value, 300));
+    else if (mode !== 'multi' && !isArrangementDraft) setMaxSeconds(600);
   };
 
   const checkHealth = () => {
@@ -481,6 +483,16 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
           <span>
             {lengthSummary} · {tempo ? `速度提示 ${tempo} BPM` : '自动估计速度'} · 本机转谱
           </span>
+          {(isArrangementDraft || (mode === 'multi' && ready('arrangementDraft') && gameReady)) && (
+            <button
+              type="button"
+              className="text-button"
+              disabled={busy}
+              onClick={() => chooseMode(isArrangementDraft ? 'multi' : 'arrangement')}
+            >
+              {isArrangementDraft ? '改为多声部总谱' : '用于阿卡贝拉'}
+            </button>
+          )}
         </div>
       )}
       {showAudioOptions && (

@@ -97,6 +97,12 @@ button.library-review-tag:hover { text-decoration: underline; }
   font-size: 13px;
 }
 
+.workflow-summary > .text-button {
+  color: var(--accent);
+  font-weight: 600;
+  margin-inline-start: auto;
+}
+
 .workflow-status {
   color: var(--muted);
   font-size: 12px;
