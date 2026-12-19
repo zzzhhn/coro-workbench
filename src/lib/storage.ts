@@ -15,6 +15,8 @@ export function registerLocalAssetUrl(url: string, key: string): void {
 
 export interface WorkspaceState {
   source: ScoreProject;
+  /** Audition default for this workspace, independent of the score's instruments. */
+  backgroundTimbre?: import('./auditionTimbre').BackgroundTimbre;
   arrangement?: ScoreProject;
   comparison?: ScoreProject;
   active: 'source' | 'arrangement';

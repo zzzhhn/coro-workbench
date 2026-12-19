@@ -1,10 +1,14 @@
+import { hasPitch } from './vocalDelivery';
 import { arrangementMethods } from './arrangementEngines';
 import { arrangeWrittenChoir } from './writtenChoir';
 import { arrangeGroove } from './arrangeGroove';
 import { arrangeJazzBallad } from './arrangeJazzBallad';
 import { arrangeLyrical } from './arrangeLyrical';
 import { arrangeDivisi } from './arrangeDivisi';
-import { vocalPercussionPart } from './arrangeVocalPercussion';
+import { fillSectionUnisons } from './sectionUnison';
+import { relayLead } from './leadRelay';
+import { sketchHarmony, vocalSketch } from './vocalSketch';
+import { ensembleVP, vocalPercussionPart } from './arrangeVocalPercussion';
 import type {
   ArrangementOptions,
   ArrangementReport,
@@ -23,7 +27,8 @@ import {
   transposeKey,
   validateProject,
 } from './music';
-import { MIN_BREATH_SECONDS, planVocalBreaths, vocalPhrases } from './vocalBreathing';
+import { awkwardVocalLeap, MIN_BREATH_SECONDS, phraseLimitSeconds, planVocalBreaths, vocalPhrases } from './vocalBreathing';
+import { scoreClock } from './scoreClock';
 import { arrangeV2 as arrangeSoloSatb } from './arrangeV2';
 import { arrangeSourceChant } from './arrangeSourceChant';
 import { compactSourceInterludes, type InterludeContext } from './arrangeSourceInterludes';
@@ -112,7 +117,7 @@ export function recommendLeadPart(project: ScoreProject): ScorePart | undefined 
       const humanLead =
         part.role === 'lead' &&
         (roleSource === 'manual' || (roleSource !== 'model' && project.source.kind !== 'audio'));
-      const pitches = notes.map((note) => note.midi!);
+      const pitches = notes.filter(hasPitch).map(note => note.midi);
       return {
         part,
         notes,
@@ -225,7 +230,7 @@ function pitchHistogram(project: ScoreProject, start: number, end: number): numb
   for (const part of project.parts) {
     if (part.role === 'percussion') continue;
     for (const note of part.notes) {
-      if (note.midi === null || !overlaps(note, start, end)) continue;
+      if (!hasPitch(note) || !overlaps(note, start, end)) continue;
       const duration = Math.min(end, note.start + note.duration) - Math.max(start, note.start);
       histogram[pitchClass(note.midi)] +=
         duration * (note.velocity || 0.6) * (part.role === 'bass' ? 1.5 : 1);
@@ -280,7 +285,7 @@ export function inferChords(project: ScoreProject): ChordEvent[] {
     const bassNotes = project.parts
       .filter((part) => part.role === 'bass')
       .flatMap((part) => part.notes)
-      .filter((note) => note.midi !== null && overlaps(note, start, start + barLength))
+      .filter((note) => hasPitch(note) && overlaps(note, start, start + barLength))
       .sort((a, b) => a.start - b.start || a.midi! - b.midi!);
     const bass = bassNotes[0]?.midi;
     const ranked: Array<{
@@ -491,6 +496,12 @@ function endAfterBar(draft: ScoreProject, last: number, context?: InterludeConte
 }
 
 export function arrangeForVoices(source: ScoreProject, options: ArrangementOptions, interludeContext?: InterludeContext): ScoreProject {
+  return applySectionUnison(arrangeIndependentParts(source, options, interludeContext), options);
+}
+
+/** Versioned drafts still need their locked phrases and singer ranges restored
+ * before the unison pass can judge the notes on either side of a rest. */
+export function arrangeIndependentParts(source: ScoreProject, options: ArrangementOptions, interludeContext?: InterludeContext): ScoreProject {
   if (options.engine !== undefined && !Object.hasOwn(arrangementMethods, options.engine))
     throw new Error('此工作台未安装该编配方法，请选择可用的方法。');
   const errors = validateProject(source);
@@ -524,6 +535,22 @@ export function arrangeForVoices(source: ScoreProject, options: ArrangementOptio
   } : interludeContext;
   const draft = arrangeMaterial(material, leadPartId === options.leadPartId ? options : { ...options, leadPartId },
     context, protectedSpans.length ? source : material);
+  if (options.ensemble?.Solo === 2 && options.preset === 'solo-satb' && options.engine !== 'written-choir') {
+    const prior = new Set(inspectArrangement(draft).warnings);
+    relayLead(draft);
+    const { report } = draft.arrangement!;
+    const inspection = inspectArrangement(draft);
+    draft.arrangement!.report = { ...report, ...inspection, changes: report.changes,
+      warnings: [...new Set([...report.warnings.filter(w => !prior.has(w)), ...inspection.warnings])] };
+  }
+  if (options.preset === 'solo-satb' && options.engine !== 'written-choir' &&
+      (options.vocalWriting || options.ensemble?.Solo === 2)) {
+    const lead = draft.parts.filter(p => p.role === 'lead').length > 1 ? 'Solo A/B' : 'Solo';
+    const choir = draft.parts.filter(p => p.role === 'harmony' || p.role === 'bass')
+      .map(p => p.shortName[0]).join('');
+    const kit = draft.parts.some(p => p.role === 'percussion') ? '+VP' : '';
+    draft.title = draft.title.replace(/ · Solo\+[SATB]+(\+VP)?$/, ` · ${lead}+${choir}${kit}`);
+  }
   if (ownership && (ownership.intervals.length || ownership.branchPhrases.length)) {
     const report = draft.arrangement!.report;
     report.leadOwnership = {
@@ -536,6 +563,28 @@ export function arrangeForVoices(source: ScoreProject, options: ArrangementOptio
   return draft;
 }
 
+export function applySectionUnison(draft: ScoreProject, options: ArrangementOptions) {
+  if (options.engine !== 'written-choir' && options.divisi?.length && options.sectionUnison !== false)
+    return reuniteDivisi(draft).project;
+  return draft;
+}
+
+export function reuniteDivisi(input: ScoreProject) {
+  const result = fillSectionUnisons(input);
+  const { project, additions } = result;
+  if (!additions.length || !project.arrangement) return result;
+  const previous = project.arrangement.report;
+  const oldInspection = new Set(inspectArrangement(input).warnings);
+  const inspection = inspectArrangement(project);
+  const bars = additions.reduce((sum, item) => sum + item.last - item.first + 1, 0);
+  project.arrangement = { ...project.arrangement, report: {
+    ...previous, ...inspection,
+    warnings: [...new Set([...previous.warnings.filter(w => !oldInspection.has(w)), ...inspection.warnings])],
+    changes: [...previous.changes, `同部齐唱共补入 ${bars} 个声部小节，保留独立分句和领唱。`],
+  } };
+  return result;
+}
+
 function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, interludeContext: InterludeContext | undefined,
   formSource: ScoreProject): ScoreProject {
   if (options.engine === 'written-choir') {
@@ -546,13 +595,33 @@ function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, inte
   if (options.preset === 'solo-satb') {
     const engines = { 'source-chant': arrangeSourceChant, 'open-chant': arrangeSourceChant,
       'jazz-ballad': arrangeJazzBallad, groove: arrangeGroove, lyrical: arrangeLyrical, v2: arrangeSoloSatb };
-    const base = engines[options.engine ?? 'v2'](source, options);
+    const sketch = !!options.vocalWriting && !!options.leadPartId && vocalSketch(source,options.leadPartId);
+    const lead = sketch && source.parts.find(p => p.id === options.leadPartId);
+    const material = lead ? { ...source, chords:sketchHarmony(source,lead) } : source;
+    if (sketch && !material.chords.length)
+      throw Error('只有念白，无法推断和弦。请先提供旋律或和弦。');
+    const base = sketch && (options.engine ?? 'v2') === 'v2'
+      ? arrangeSoloSatb(material,options,undefined,'continuity')
+      : engines[options.engine ?? 'v2'](material, options);
+    if (sketch) {
+      base.arrangement!.report.changes.push('原稿没有伴奏，和弦与低音按人声旋律推断，念白只参与节奏。');
+      base.arrangement!.report.warnings.push('和弦和低音为编配建议，请核对原曲。');
+    }
     const project = arrangeDivisi(base, options.divisi ?? [], source);
-    if (options.vpSourceId) {
-      const vp = vocalPercussionPart(source, project, options.vpSourceId, options.difficulty);
+    const vp = options.vocalWriting ? ensembleVP(source,project,options,sketch)
+      : options.vpSourceId ? vocalPercussionPart(source,project,options.vpSourceId,options.difficulty) : undefined;
+    if (vp) {
       project.parts.push(vp);
       project.arrangement!.options.percussion = true;
-      project.arrangement!.report.changes.push('VP 从所选鼓谱保留底鼓、反拍和镲片重音，同时出现的鼓件简化为一个可发出的音节。');
+      project.arrangement!.report.changes.push(options.vpSourceId
+        ? 'VP 从所选鼓谱保留底鼓、反拍和镲片重音，同时出现的鼓件简化为一个可发出的音节。'
+        : '没有鼓轨，VP 是根据低音和人声起音补写的节奏建议。');
+    }
+    if (options.vocalWriting) {
+      for (const part of project.parts) if (part.role!=='percussion') {
+        part.program=54;
+        part.instrument='pop_voice';
+      }
     }
     if (options.engine === 'groove' && options.vocalSplit === 'upper' && project.parts.some(p => p.id === 'voice-s2')) {
       const choir = project.parts.filter(p => p.role === 'harmony' || p.role === 'bass')
@@ -618,10 +687,10 @@ function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, inte
     range: [...(options.difficulty === 'easy' ? definition.easyRange : definition.range)],
   }));
   const leadRange = parts[0].range!;
-  const melodyPitches = melody.notes.map((note) => note.midi!);
+  const melodyPitches = melody.notes.filter(hasPitch).map(note => note.midi);
   const octaveShifts = [-36, -24, -12, 0, 12, 24, 36];
   const scoreOctave = (shift: number) =>
-    melody.notes.reduce(
+    melody.notes.filter(hasPitch).reduce(
       (sum, note) =>
         sum +
         (Math.max(0, leadRange[0] - note.midi! - shift) + Math.max(0, note.midi! + shift - leadRange[1])) *
@@ -635,8 +704,8 @@ function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, inte
   let folded = 0;
   const sourceIdByCopy = new Map<string, string>();
   parts[0].notes = melody.notes.map((note) => {
-    const intended = note.midi! + octave;
-    const midi = clampRegister(intended, leadRange);
+    const intended = note.midi! + (note.vocalDelivery ? 0 : octave);
+    const midi = note.vocalDelivery ? intended : clampRegister(intended, leadRange);
     if (midi !== intended) folded++;
     const { staff: _staff, voice: _voice, dynamicScope: _scope, ...musicalNote } = note;
     const id = newId('lead');
@@ -697,7 +766,7 @@ function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, inte
     if (end <= start + EPSILON) continue;
     const chord = sourceChordAt(project.chords, start, end);
     if (!chord) continue;
-    const leadNotes = parts[0].notes.filter((note) => overlaps(note, start, end));
+    const leadNotes = parts[0].notes.filter((note) => hasPitch(note) && overlaps(note, start, end));
     const leadFloor = leadNotes.length
       ? Math.min(...leadNotes.map((note) => note.midi!))
       : median(melodyPitches) + octave;
@@ -741,7 +810,7 @@ function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, inte
     mergedSustains += count - part.notes.length;
   });
   if (mergedSustains) changes.push(`连接 ${mergedSustains} 个无间隙的同音伴唱片段，保留连续元音，不机械重复起音。`);
-  const targetPhraseSeconds = options.difficulty === 'easy' ? 8 : options.difficulty === 'advanced' ? 12 : 10;
+  const targetPhraseSeconds = phraseLimitSeconds(options.difficulty);
   const breathing = parts.map((part) => {
     const planned = planVocalBreaths(part.notes, project.tempo, barLength, targetPhraseSeconds, () =>
       newId('breath'), part.role === 'lead' ? 0 : minimumHarmonySeconds(options),
@@ -840,16 +909,13 @@ export function inspectArrangement(project: ScoreProject): ArrangementReport {
   const ownership = meta?.report.leadOwnership;
   if (ownership) warnings.add(leadOwnershipWarning(ownership, !!meta.locks?.length));
   const parts = project.parts.filter((part) => part.role !== 'percussion');
-  const targetSeconds =
-    project.arrangement?.options.difficulty === 'easy'
-      ? 8
-      : project.arrangement?.options.difficulty === 'advanced'
-        ? 12
-        : 10;
+  const targetSeconds = phraseLimitSeconds(project.arrangement?.options.difficulty);
+  const { seconds } = scoreClock(project);
+  const bar = beatsPerBar(project);
   const breathing: NonNullable<ArrangementReport['breathing']> = [];
   const ranges = parts.map((part) => {
     const notes = part.notes.filter((note) => note.midi !== null);
-    const pitches = notes.map((note) => note.midi!);
+    const pitches = notes.filter(hasPitch).map(note => note.midi);
     const range = part.range;
     const violations = range ? pitches.filter((pitch) => pitch < range[0] || pitch > range[1]).length : 0;
     if (violations)
@@ -858,15 +924,14 @@ export function inspectArrangement(project: ScoreProject): ArrangementReport {
       );
     let largeLeaps = 0;
     for (let index = 1; index < notes.length; index++) {
-      if (Math.abs(notes[index].midi! - notes[index - 1].midi!) > (part.role === 'bass' ? 12 : 9))
-        largeLeaps++;
-      if (notes[index].start < notes[index - 1].start + notes[index - 1].duration - EPSILON)
+      const previous = notes[index - 1], next = notes[index];
+      const release = previous.start + previous.duration;
+      if (awkwardVocalLeap(part, previous, next, next.start - release, seconds(next.start) - seconds(release), bar)) largeLeaps++;
+      if (next.start < release - EPSILON)
         warnings.add(`${part.shortName} 存在重叠音，一个歌手无法同时唱两个音。`);
     }
     if (largeLeaps) warnings.add(`${part.shortName} 有 ${largeLeaps} 次较大跳进，建议排练时复核。`);
-    const durations = vocalPhrases(part.notes, project.tempo).map(
-      (phrase) => ((phrase.end - phrase.start) * 60) / project.tempo,
-    );
+    const durations = vocalPhrases(part.notes, seconds).map(phrase => seconds(phrase.end) - seconds(phrase.start));
     const phrasesOverTarget = durations.filter((seconds) => seconds > targetSeconds + EPSILON).length;
     if (phrasesOverTarget)
       warnings.add(
@@ -893,11 +958,11 @@ export function inspectArrangement(project: ScoreProject): ArrangementReport {
     const lower = backing[index];
     let crossings = 0;
     for (const note of lower.notes) {
-      if (note.midi === null) continue;
+      if (!hasPitch(note)) continue;
       if (
         upper.notes.some(
           (other) =>
-            other.midi !== null &&
+            hasPitch(other) &&
             overlaps(other, note.start, note.start + note.duration) &&
             other.midi < note.midi!,
         )

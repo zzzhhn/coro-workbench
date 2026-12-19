@@ -1,4 +1,6 @@
 import { beatsPerBar } from './music';
+import { metronomeGrid } from './audio';
+import { singleVP } from './singleVP';
 import type { ArrangementOptions, NoteEvent, ScorePart, ScoreProject } from './types';
 
 // One mouth can articulate one onset at a time. Preserve the stronger drum
@@ -33,7 +35,7 @@ export function vocalPercussionPart(source: ScoreProject, arrangement: ScoreProj
     if (!attacks.has(bar)) attacks.set(bar, new Set());
     attacks.get(bar)!.add(Math.round(note.start * 96));
   }
-  const solo = arrangement.parts.find(part => part.role === 'lead')?.notes.filter(n => n.midi !== null && n.velocity > 0) ?? [];
+  const solo = arrangement.parts.filter(part => part.role === 'lead').flatMap(v=>v.notes).filter(n => n.midi !== null && n.velocity > 0);
   const candidates = sourcePart.notes.flatMap(note => {
     const gesture = byKey.get(note.midi ?? -1);
     return gesture && note.velocity > 0 && note.start >= 0 && note.start < total ? [{ note, gesture }] : [];
@@ -72,4 +74,87 @@ export function vocalPercussionPart(source: ScoreProject, arrangement: ScoreProj
   return { id: 'voice-vp', sourceId, name: 'Vocal Percussion', shortName: 'VP', role: 'percussion',
     clef: 'percussion', instrument: 'vocal_percussion', program: 0, volume: 0.64, pan: 0,
     muted: false, solo: false, color: '#847083', notes };
+}
+
+/** A real drum stem owns the attacks. For an explicitly requested VP on
+ * a vocal-only sketch, propose a line from the choir's own pulse instead. */
+export function ensembleVP(
+  source: ScoreProject,
+  p: ScoreProject,
+  options: ArrangementOptions,
+  sketch: boolean,
+) {
+  const { step, measure } = metronomeGrid(p);
+  const performance = options.vpSourceId
+    ? vocalPercussionPart(source, p, options.vpSourceId, options.difficulty)
+    : undefined;
+  const strokes: NoteEvent[] = [];
+  if (!performance && (!sketch || !options.percussion || !options.ensemble?.VP)) return;
+  if (!performance) {
+    const bass = p.parts.find((v) => v.role === 'bass')?.notes ?? [];
+    const voice = source.parts
+      .filter((v) => v.role === 'lead' || v.role === 'harmony')
+      .flatMap((v) => v.notes)
+      .filter((n) => n.midi !== null && n.velocity > 0);
+    const slots = measure / step;
+    const unit = step === 1.5 ? 0.5 : step / 2;
+    const strike = (start: number, midi: number, velocity: number) => {
+      strokes.push({
+        id: 'stroke-' + strokes.length,
+        start,
+        duration: unit,
+        midi,
+        origin: 'arranged',
+        velocity,
+        lyric: byKey.get(midi)!.lyric,
+      });
+    };
+    for (let i = 0; i < p.measures; i++) {
+      const t = i * measure;
+      const attacks = voice.filter((n) => n.start >= t && n.start < t + measure);
+      const anchors = bass.filter((n) => n.midi !== null && n.start >= t && n.start < t + measure);
+      if (!attacks.length && !anchors.length) continue;
+      const section = p.arrangement?.plan?.sections.find(
+        (s) => s.startBar <= i + 1 && i + 1 < s.startBar + s.bars,
+      );
+      const light = section?.kind === 'intro' || section?.kind === 'outro' || attacks.length < 2;
+      const density = Math.min(1, attacks.length / (slots * 2));
+      for (let j = 0; j < measure / unit; j++) {
+        const at = t + j * unit;
+        const onBass = anchors.some((n) => Math.abs(n.start - at) < 0.04);
+        const consonant = attacks.some((n) => Math.abs(n.start - at) < 0.04);
+        const pulse = (j * unit) / step;
+        if (!onBass && !consonant && !attacks.some((n) => n.start <= at && n.start + n.duration > at))
+          continue;
+        if (onBass || (pulse === 0 && !light)) strike(at, 36, light ? 0.54 : 0.73);
+        else if (Number.isInteger(pulse) && pulse % 2 === 1 && (!light || consonant))
+          strike(at, 38, light ? 0.45 : 0.57 + density * 0.12);
+        else if (consonant && (Number.isInteger(pulse) || (!light && density > 0.4)))
+          strike(at, 42, 0.33 + density * 0.1);
+      }
+    }
+    if (!strokes.length) return;
+  }
+  const vp: ScorePart = performance ?? {
+    id: 'voice-vp',
+    name: 'Vocal Percussion',
+    shortName: 'VP',
+    role: 'percussion',
+    clef: 'percussion',
+    instrument: 'pop_vp',
+    program: 0,
+    volume: 0.64,
+    pan: 0,
+    muted: false,
+    solo: false,
+    color: '#847083',
+    notes: strokes,
+  };
+  const ornament = (n: NoteEvent) => n.midi === 42 || n.midi === 46;
+  const core = vp.notes.filter((n) => !ornament(n));
+  const colour = vp.notes.filter(ornament);
+  const min = { easy: 210, medium: 165, advanced: 115 }[options.difficulty];
+  vp.notes = singleVP(core, colour, p.tempo, min);
+  vp.instrument = 'pop_vp';
+  return vp;
 }

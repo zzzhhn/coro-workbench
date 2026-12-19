@@ -1,5 +1,6 @@
 """The same singing-score inference used in review and production imports."""
 from .lyric_score import interpret, infer_shared_vowel_words
+from .vocal_delivery import apply_delivery
 from .singing_score import (VERSION, abstract_syllables, infer_score_rhythm,
     resolve_pitch_edges, restore_contour_tails, recover_short_syllable_anchors,
     mark_legato_transitions, resolve_chunk_seams, abstract_unworded_approaches,
@@ -55,7 +56,11 @@ def build_singing_notes(events, words, grid, key, signals, nucleus_support=None,
     for row, event, correction in zip(timing, resolved, corrections):
         row.update(sourceStartSeconds=event['start'], sourceEndSeconds=event['end'],
                    vocalPhaseCorrectionSeconds=correction)
+    delivery = signals['vocal_delivery'](timing, grid) if 'vocal_delivery' in signals else None
+    if delivery:
+        apply_delivery(notes, timing, delivery, grid)
     return notes, {'version':VERSION, 'interpretation':audit, 'initialInterpretation':initial_audit,
+        'vocalDelivery':delivery,
         'perception':perception+unworded, 'contourRecovery':tail_audit, 'alignmentRepair':short_audit+alignment,
         'pitchInference':pitches, 'transitionTiming':transitions, 'alignedWords':repaired,
         'chunkSeams':seams, 'vocalPhase':phase_audit, 'timing':timing}

@@ -3,7 +3,7 @@ import type { ArrangementSectionPlan, EnsembleProfile } from './types';
 export const sectionsSATB = ['S', 'A', 'T', 'B'] as const;
 export function validEnsemble(value: unknown): value is EnsembleProfile {
   const p = value as EnsembleProfile;
-  return !!p && p.Solo === 1 && (p.VP === 1 || p.VP === 0)
+  return !!p && (p.Solo === 1 || p.Solo === 2) && (p.VP === 1 || p.VP === 0)
     && sectionsSATB.every(v => Number.isSafeInteger(p[v]) && p[v] >= 1 && p[v] <= 99)
     && (p.ranges === undefined || (!!p.ranges && typeof p.ranges === 'object' && !Array.isArray(p.ranges)
       && Object.entries(p.ranges).every(([key, range]) => ['Solo', ...sectionsSATB].includes(key)

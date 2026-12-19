@@ -54,7 +54,8 @@ def pair_review(project, raw, details, upload, vocal):
         host = '~'.join(ids)
         n, t, anchor = notes.get(host), timing.get(host), bound.get(host)
         (i, first), (j, last) = (events[s] for s in ids)
-        if (not n or not t or not anchor or n.get('origin') != 'transcribed' or t.get('fallback') is not False
+        if (not n or not t or not anchor or n.get('vocalDelivery') == 'spoken'
+                or n.get('origin') != 'transcribed' or t.get('fallback') is not False
                 or t.get('sourceIds') != ids or j != i + 1 or type(first.get('segment')) is not int
                 or first['segment'] != last.get('segment') or not 1 <= last['midi'] - first['midi'] <= 3
                 or decision.get('sourcePitches') != [first['midi'], last['midi']]

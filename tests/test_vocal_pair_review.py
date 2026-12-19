@@ -24,6 +24,12 @@ def fixture():
     return project, raw, details, upload, vocal
 
 
+def test_no_pitch_pair_on_a_spoken_event():
+    project, raw, details, upload, vocal = fixture()
+    project['parts'][0]['notes'][0]['vocalDelivery'] = 'spoken'
+    assert pair_review(project, raw, details, upload, vocal) is None
+
+
 def test_shows_two_original_attacks_on_their_recording_clock_without_changing_the_score():
     p, raw, details, upload, vocal = fixture(); before = deepcopy(p)
     value = pair_review(p, raw, details, upload, vocal)

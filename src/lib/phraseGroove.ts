@@ -1,3 +1,4 @@
+import { hasPitch } from './vocalDelivery';
 import { vocalPhrases } from './vocalBreathing';
 import type { NoteEvent, ScoreProject } from './types';
 
@@ -7,15 +8,20 @@ export type GroupPlan = {
   task: 'hold' | 'answer' | 'pulse';
   anchor: 'A' | 'T';
   lowHits?: number[];
+  /** A low stroke on the strumming instrument, distinct from the bass track. */
+  lastPluck?: number;
 };
 const bar = (t: number) => Math.floor(t / 4);
 const distinct = (notes: number[]) => new Set(notes.map((n) => n % 12)).size;
 
 // Keep attacks separate by instrument. Two unrelated single notes are not a strum.
-export function readPhraseGroove(source: ScoreProject, leadId: string) {
+export function readPhraseGroove(source: ScoreProject, leadId: string, layered = false) {
   if (source.timeSignature[0] !== 4 || source.timeSignature[1] !== 4) return;
   const chords = new Map<number, number[]>(),
     drums = new Set<number>();
+  const bassLengths = new Map<number, number>();
+  const strummer = new Map<number, string>();
+  const plucks = new Map<string, Set<number>>();
   const low: Pulse[] = [],
     implied: Pulse[] = [];
   const downbeats = new Set(
@@ -23,7 +29,10 @@ export function readPhraseGroove(source: ScoreProject, leadId: string) {
       .filter((p) => p.id !== leadId && p.role === 'bass')
       .flatMap((p) =>
         p.notes
-          .filter((n) => n.midi !== null && n.velocity > 0 && Number.isInteger(n.start))
+          .filter(
+            (n) =>
+              n.midi !== null && (!layered || hasPitch(n)) && n.velocity > 0 && Number.isInteger(n.start),
+          )
           .map((n) => n.start),
       ),
   );
@@ -35,8 +44,9 @@ export function readPhraseGroove(source: ScoreProject, leadId: string) {
     if (part.id === leadId || !['instrument', 'bass', 'percussion'].includes(part.role)) continue;
     const tied = new Set(part.notes.map((n) => n.tieTo).filter(Boolean));
     const attacks = new Map<number, number[]>();
+    const lengths = new Map<number, number>();
     for (const n of part.notes) {
-      if (n.midi === null || n.velocity <= 0 || tied.has(n.id)) continue;
+      if (n.midi === null || (layered && !hasPitch(n)) || n.velocity <= 0 || tied.has(n.id)) continue;
       const t = n.start;
       if (part.role === 'percussion') {
         if ([35, 36, 38, 40].includes(n.midi)) drums.add(t);
@@ -45,6 +55,7 @@ export function readPhraseGroove(source: ScoreProject, leadId: string) {
       const group = attacks.get(t) ?? [];
       group.push(n.midi);
       attacks.set(t, group);
+      if (part.role === 'bass') lengths.set(t, Math.max(n.duration, lengths.get(t) ?? 0));
     }
     // A whole strummed track may consistently trail the beat. Only learn a
     // phase from chord attacks, and require independent downbeat support below.
@@ -63,19 +74,38 @@ export function readPhraseGroove(source: ScoreProject, leadId: string) {
       const beat = Math.round(adjusted * 4) / 4;
       if (Math.abs(adjusted - beat) > 0.055) continue;
       const bottom = Math.min(...pitches);
-      if (part.role === 'bass') low.push({ beat, pitches: [bottom] });
-      else if (distinct(pitches) >= 2) {
-        if (distinct(chords.get(beat) ?? []) < distinct(pitches)) chords.set(beat, pitches);
-      } else if (bottom <= 55) implied.push({ beat, pitches: [bottom] });
+      if (part.role === 'bass') {
+        low.push({ beat, pitches: [bottom] });
+        bassLengths.set(beat, Math.max(bassLengths.get(beat) ?? 0, lengths.get(raw) ?? 0));
+      } else if (distinct(pitches) >= 2) {
+        if (distinct(chords.get(beat) ?? []) < distinct(pitches)) {
+          chords.set(beat, pitches);
+          strummer.set(beat, part.id);
+        }
+      } else if (bottom <= 55) {
+        implied.push({ beat, pitches: [bottom] });
+        const times = plucks.get(part.id) ?? new Set<number>();
+        times.add(beat);
+        plucks.set(part.id, times);
+      }
     }
   }
-  const bass = (low.length ? low : implied).sort((a, b) => a.beat - b.beat);
+  // A separate bass can wait until the refrain. Keep the guitar's low
+  // string in other bars, without doubling a written bass attack.
+  const bassBars = new Set(low.map((p) => bar(p.beat)));
+  const bass = (
+    layered ? [...low, ...implied.filter((p) => !bassBars.has(bar(p.beat)))] : low.length ? low : implied
+  ).sort((a, b) => a.beat - b.beat);
   const beats = [...chords.keys()].sort((a, b) => a - b);
   if (new Set(beats.map(bar)).size < 2) return;
   const support = new Set([...drums, ...bass.map((p) => p.beat)]);
   return {
     bass,
-    plan(start: number, end: number, lead: NoteEvent[], easy: boolean, lo: number, hi: number): GroupPlan {
+    chords,
+    bassBars,
+    tempo: source.tempo,
+    bassLengths,
+    plan(start: number, end: number, lead: NoteEvent[], easy: boolean, lo: number, hi: number, pedal = false): GroupPlan {
       const active = lead.filter((n) => n.start < end && n.start + n.duration > start);
       const space = (t: number) => !active.some((n) => n.start <= t && n.start + n.duration > t);
       const sectionStart = lo,
@@ -122,10 +152,16 @@ export function readPhraseGroove(source: ScoreProject, leadId: string) {
         const repeats = [-8, -4, 4, 8].some((delta) =>
           off.every((t) => t + delta >= sectionStart && t + delta < sectionEnd && chords.has(t + delta)),
         );
+        // The rhythm can continue over a held bass at a section boundary.
+        // Require the same player on both sides, including the next bar.
+        const player = strummer.get(off[0]);
+        const through = layered && pedal && end - start === 4 && lowHits.length === 1 &&
+          bassBars.has(bar(start)) && player !== undefined &&
+          off.every((t) => [-4, 0, 4].every((d) => strummer.get(t + d) === player));
         if (
           off.length >= 3 &&
           off[0] - start <= 1 &&
-          lowHits.length >= 2 &&
+          (lowHits.length >= 2 || through) &&
           sameStack &&
           repeats &&
           off.every((t, i) => !i || t - off[i - 1] >= 0.5)
@@ -136,7 +172,13 @@ export function readPhraseGroove(source: ScoreProject, leadId: string) {
             if (t - hits[hits.length - 1] === 0.5 && off[i + 1] - t === 0.5) continue;
             hits.push(t);
           }
-          return { hits, task: 'pulse', anchor: 'T', lowHits };
+          const plan: GroupPlan = { hits, task: 'pulse', anchor: 'T', lowHits };
+          if (through) {
+            const pickup = Math.floor(hits.at(-1)!);
+            if (pickup > lowHits[0] && pickup > hits.at(-2)! && hits.at(-1)! - pickup >= 0.5 &&
+              plucks.get(player)?.has(pickup)) plan.lastPluck = pickup;
+          }
+          return plan;
         }
       }
       const straight = phrase.every(Number.isInteger);

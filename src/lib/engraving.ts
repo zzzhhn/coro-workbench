@@ -116,6 +116,9 @@ export function createEngravingPlan(
       part.role !== 'percussion' &&
       part.role !== 'lead' &&
       part.role !== 'bass' &&
+      // A choir part can use a piano sample for rehearsal. That changes
+      // the sound, not the singer's staff or the octave of a tenor clef.
+      !(part.role === 'harmony' && (project.arrangement || part.clef === 'treble8')) &&
       low < 55 &&
       high >= 64 &&
       (keyboard || laneCount > 2);
@@ -609,10 +612,67 @@ export function expandedViewBox(view: EngravingBox, ink: EngravingBox, sharedRig
   return { x, y, width: right - x, height: bottom - y };
 }
 
+// Keep the centre of a crowded run in place. Splitting a single collision
+// equally and moving on would push a middle syllable back into its neighbour.
+export function syllableOffsets(boxes: Pick<EngravingBox, 'x' | 'width'>[], em: number) {
+  const gap = em * 0.32;
+  const runs: { left: number; right: number; count: number }[] = [];
+  for (const box of boxes) {
+    const run = { left: box.x, right: box.x + box.width, count: 1 };
+    while (runs.length && runs.at(-1)!.right + gap > run.left) {
+      const prev = runs.pop()!;
+      const overlap = prev.right + gap - run.left;
+      const shift = (overlap * run.count) / (prev.count + run.count);
+      run.left = prev.left - shift;
+      run.right += overlap - shift;
+      run.count += prev.count;
+    }
+    runs.push(run);
+  }
+  let index = 0;
+  return runs.flatMap(({ left, count }) => Array.from({ length: count }, () => {
+    const box = boxes[index++], dx = left - box.x;
+    left += box.width + gap;
+    // Never move the word far enough to suggest a different note.
+    return Math.max(-em * 0.42, Math.min(em * 0.42, dx));
+  }));
+}
+
+function spaceLyrics(svg: SVGSVGElement) {
+  const rows = new Map<number, { text: SVGTextElement; box: DOMRect }[]>();
+  for (const text of svg.querySelectorAll<SVGTextElement>('text[data-name="lyric"]')) {
+    if (!text.textContent?.trim() || text.hasAttribute('transform')) continue;
+    const box = text.getBBox();
+    const y = Math.round(box.y);
+    if (!rows.has(y)) rows.set(y, []);
+    rows.get(y)!.push({ text, box });
+  }
+  for (const row of rows.values()) {
+    row.sort((a, b) => a.box.x + a.box.width / 2 - (b.box.x + b.box.width / 2));
+    const offsets = syllableOffsets(row.map(({ box }) => box),
+      parseFloat(row[0].text.getAttribute('font-size') ?? '') || 16);
+    offsets.forEach((dx, index) => {
+      if (Math.abs(dx) > 0.01) row[index].text.setAttribute('transform', 'translate(' + dx + ' 0)');
+    });
+  }
+}
+
 // abcjs oneSvgPerLine uses absolute, non-zero Y view boxes. Dense lyrics may
 // exceed its nominal width; expand to actual ink without resetting system Y.
 export function fitEngravingSystems(systems: SVGSVGElement[]): EngravingBox[] {
   const geometry = systems.map((svg) => {
+    // Resolve the reading in the same SVG units as its syllable. svg2pdf
+    // evaluates an em relative to the PDF point size, which may be 2.83x
+    // the score's units on a millimetre page, clipping the entire second row.
+    for (const line of svg.querySelectorAll<SVGTSpanElement>('text[data-name="lyric"] > tspan:nth-child(2)')) {
+      if (!line.textContent?.trim()) continue;
+      const size = parseFloat(line.parentElement?.getAttribute('font-size') ?? '') || 16;
+      const guideSize = size * .82;
+      line.setAttribute('font-size', String(guideSize));
+      line.setAttribute('dy', String(guideSize * 1.24));
+      line.setAttribute('fill-opacity', '0.84');
+    }
+    spaceLyrics(svg);
     const box = svg.getBBox();
     const view = svg.viewBox.baseVal;
     return {

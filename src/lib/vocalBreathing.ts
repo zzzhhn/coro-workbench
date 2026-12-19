@@ -1,7 +1,22 @@
-import type { NoteEvent } from './types';
+import type { ArrangementOptions, NoteEvent, ScorePart } from './types';
+import { hasPitch } from './vocalDelivery';
 
 const EPS = 1e-7;
 export const MIN_BREATH_SECONDS = 0.3;
+
+export function phraseLimitSeconds(difficulty?: ArrangementOptions['difficulty']) {
+  return difficulty === 'easy' ? 8 : difficulty === 'advanced' ? 12 : 10;
+}
+
+/** A rest large enough for a breath allows a fresh octave. After a bar
+ * off, the singer is taking a new cue rather than connecting two pitches. */
+export function awkwardVocalLeap(part: ScorePart, left: NoteEvent, right: NoteEvent,
+  restBeats: number, restSeconds: number, barLength: number) {
+  if (!hasPitch(left) || !hasPitch(right)) return false;
+  const reset = restSeconds >= MIN_BREATH_SECONDS - EPS;
+  if (reset && restBeats >= barLength - EPS) return false;
+  return Math.abs(right.midi - left.midi) > (reset || part.role === 'bass' ? 12 : 9);
+}
 
 export interface BreathCut {
   startBeat: number;
@@ -17,16 +32,16 @@ export interface VocalPhrase {
   end: number;
 }
 
-export function vocalPhrases(notes: NoteEvent[], tempo: number): VocalPhrase[] {
+export function vocalPhrases(notes: NoteEvent[], tempo: number | ((beat: number) => number)): VocalPhrase[] {
   const sounding = notes
     .map((note, index) => ({ note, index }))
     .filter(({ note }) => note.midi !== null && note.velocity > 0)
     .sort((a, b) => a.note.start - b.note.start);
-  const minimumGap = (MIN_BREATH_SECONDS * tempo) / 60;
+  const seconds = typeof tempo === 'number' ? (beat: number) => beat * 60 / tempo : tempo;
   const result: VocalPhrase[] = [];
   for (const { note, index } of sounding) {
     const previous = result.at(-1);
-    if (previous && note.start - previous.end < minimumGap - EPS) {
+    if (previous && seconds(note.start) - seconds(previous.end) < MIN_BREATH_SECONDS - EPS) {
       previous.last = index;
       previous.end = Math.max(previous.end, note.start + note.duration);
     } else {

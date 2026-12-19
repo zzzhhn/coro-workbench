@@ -6,7 +6,7 @@ export const sameNoteLane = (a: NoteEvent, b: NoteEvent): boolean =>
   (a.staff ?? 1) === (b.staff ?? 1) && (a.voice ?? '1') === (b.voice ?? '1');
 
 export function canConnectTie(from: NoteEvent, to: NoteEvent): boolean {
-  return from.midi !== null && from.midi === to.midi && sameNoteLane(from, to)
+  return from.midi !== null && from.midi === to.midi && from.vocalDelivery === to.vocalDelivery && sameNoteLane(from, to)
     && from.velocity > 0 && to.velocity > 0 && to.start > from.start + EPSILON
     && Math.abs(from.start + from.duration - to.start) <= EPSILON;
 }

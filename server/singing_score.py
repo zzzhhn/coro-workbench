@@ -12,7 +12,7 @@ from collections import Counter
 import numpy as np
 from .vocal_notation import value_cost
 
-VERSION = 'syllable-phrasing-6-joint-attacks'
+VERSION = 'syllable-phrasing-7-joint-delivery'
 
 
 def _same_window_attack(a, b, segments):

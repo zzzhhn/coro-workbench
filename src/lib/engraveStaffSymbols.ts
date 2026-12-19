@@ -25,7 +25,9 @@ function line(g: SVGElement, x1: number, y1: number, x2: number, y2: number, das
   });
 }
 function label(g: SVGElement, x: number, y: number, value: string, style = '') {
-  element(g, 'text', { x, y, fill: 'currentColor', 'font-size': 13, style }).textContent = value;
+  // svg2pdf otherwise inherits the staff's pen and outlines even tiny tempo text.
+  element(g, 'text', { x, y, fill: 'currentColor', stroke: 'none', 'font-size': 13, style }).textContent =
+    value;
 }
 function drawFrets(g: SVGElement, x: number, y: number, frets: number[]) {
   const positive = frets.filter((n) => n > 0);
@@ -155,6 +157,7 @@ export function engraveStaffSymbols(
     svg.querySelector('.coro-staff-symbols')?.remove();
     const group = element(svg, 'g', { class: 'coro-staff-symbols', 'pointer-events': 'none' });
     const staffs = [...svg.querySelectorAll<SVGGElement>('.abcjs-staff')];
+    let lyrics: DOMRect[] | undefined;
     const start = (system.firstBar - 1) * length,
       stop = system.lastBar * length;
     systemStaffMap(tune, result, index).forEach((map, i) => {
@@ -194,7 +197,18 @@ export function engraveStaffSymbols(
         const below = ['dynamics', 'pedal-lines'].includes(tool.group);
         const lane = below ? 'below' : 'above';
         const previous = seen.get(lane + beat) ?? 0;
-        const y = below ? box.y + box.height + 24 + previous * 17 : box.y - 14 - previous * 19;
+        let y = below ? box.y + box.height + 24 + previous * 17 : box.y - 14 - previous * 19;
+        if (!previous && (m.tool === 'crescendo' || m.tool === 'diminuendo')) {
+          // ABC puts each lyric at a different depth to clear the lowest notes.
+          // Reserve the aperture plus a little air above syllables in this span.
+          lyrics ??= [...svg.querySelectorAll<SVGTextElement>('text[data-name="lyric"]')].map(
+            (text) => text.getBBox(),
+          );
+          for (const word of lyrics) {
+            if (word.x > end || word.x + word.width < x || word.y < box.y + box.height) continue;
+            y = Math.max(box.y + box.height + 10, Math.min(y, word.y - 6.5));
+          }
+        }
         seen.set(lane + beat, previous + 1);
         const g = element(group, 'g', {
           'data-coro-symbol': tool.id,

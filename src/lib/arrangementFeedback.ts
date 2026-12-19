@@ -1,4 +1,5 @@
 import { inspectArrangement } from './arrange';
+import { hasPitch } from './vocalDelivery';
 import { listeningWindow, sounding } from './arrangementAdvisor';
 import { beatsPerBar, newId, validateProject } from './music';
 import type { ArrangementFeedback, ChoirVoice, NoteEvent, ScorePart, ScoreProject } from './types';
@@ -32,7 +33,7 @@ function allowed(project: ScoreProject, part: ScorePart, start: number, stop: nu
     .filter((p) => p !== part && p.role !== 'percussion')
     .flatMap((p) =>
       p.notes
-        .filter((n) => sounding(n) && overlaps(n, start, stop))
+        .filter((n) => hasPitch(n) && sounding(n) && overlaps(n, start, stop))
         .map((n) => ({ at: choir.indexOf(p), pitch: n.midi! })),
     );
   return Array.from({ length: hi - lo + 1 }, (_, i) => lo + i).filter(
@@ -50,7 +51,7 @@ export function fitRanges(project: ScoreProject) {
   const bar = beatsPerBar(project);
   for (const part of project.parts) {
     const key =
-      part.id === 'solo' ? 'Solo' : (part.id.match(/^voice-([satb])2?$/)?.[1].toUpperCase() as ChoirVoice);
+      part.role === 'lead' ? 'Solo' : (part.id.match(/^voice-([satb])2?$/)?.[1].toUpperCase() as ChoirVoice);
     const range = meta.options.ensemble.ranges[key];
     if (!range) continue;
     part.range = [...range];
@@ -58,7 +59,7 @@ export function fitRanges(project: ScoreProject) {
     const tied = stable(part);
     for (const note of part.notes) {
       if (
-        !sounding(note) ||
+        !hasPitch(note) || !sounding(note) ||
         (note.midi >= range[0] && note.midi <= range[1]) ||
         tied.has(note.id) ||
         note.tieTo ||
@@ -115,7 +116,7 @@ export function reviseInPlace(project: ScoreProject, feedback: ArrangementFeedba
     !meta.locks?.some((l) => overlaps(n, (l.first - 1) * bar, l.last * bar));
   const choir = parts(project);
   const targets = choir.filter((p) => (partId ? p.id === partId : p.role !== 'bass'));
-  const solo = project.parts.find((p) => p.role === 'lead')!;
+  const solo = project.parts.filter((p) => p.role === 'lead').flatMap(p => p.notes);
   let changed = 0;
   for (const p of targets) {
     const tied = stable(p);
@@ -140,7 +141,7 @@ export function reviseInPlace(project: ScoreProject, feedback: ArrangementFeedba
           to - from < 1 ||
           !free({ start: from, duration: to - from } as NoteEvent) ||
           p.notes.some((n) => overlaps(n, from - breath, to + breath)) ||
-          solo.notes.filter((n) => sounding(n) && overlaps(n, from, to)).length > 3
+          solo.filter((n) => sounding(n) && overlaps(n, from, to)).length > 3
         )
           continue;
         const active = choir.filter((q) => q.notes.some((n) => sounding(n) && overlaps(n, from, to)));
@@ -197,7 +198,7 @@ export function reviseInPlace(project: ScoreProject, feedback: ArrangementFeedba
         choir.filter(
           (q) => q !== p && q.notes.some((t) => sounding(t) && t.start <= n.start && end(t) >= end(n)),
         ).length >= 2 &&
-        solo.notes.some((t) => sounding(t) && overlaps(t, n.start, end(n))) &&
+        solo.some((t) => sounding(t) && overlaps(t, n.start, end(n))) &&
         choir.some(
           (q) =>
             q !== p &&

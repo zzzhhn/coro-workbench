@@ -1,4 +1,6 @@
 import { FieldSelect } from './rehearsal/GlideSelect';
+import { canSpeak, hasPitch, isVocalStaff } from '../lib/vocalDelivery';
+import { lyricReadings } from '../lib/lyricReadings';
 import {
   CaretDown,
   CaretUp,
@@ -19,7 +21,7 @@ import { beatsPerBar, pitchName } from '../lib/music';
 import { inspectArrangement } from '../lib/arrange';
 import { isRecognizedLeadEvent } from '../lib/leadEventIdentity';
 import { ReviewNoteQueue } from './rehearsal/flow/ReviewNoteQueue';
-import { playbackInstruments } from '../lib/instruments';
+import { playbackMenu } from '../lib/instruments';
 
 export const durationOptions = [
   { value: 4, label: '全音符', symbol: '𝅝' },
@@ -55,12 +57,12 @@ interface Props {
   onChangePart: (patch: Partial<ScorePart>) => void;
   onDelete: () => void;
   onDuplicate: () => void;
-  onAudition: (midi: number) => void;
+  onAudition: (midi: number, delivery?: NoteEvent['vocalDelivery']) => void;
   onSelect: (selection: Selection) => void;
   reviewQueue: ReviewIssue[];
   reviewPosition: number;
   onReviewLocate: (issue: ReviewIssue) => void;
-  onReviewListen: (part: ScorePart, midi: number) => void;
+  onReviewListen: (part: ScorePart, midi: number, delivery?: NoteEvent['vocalDelivery']) => void;
   /** Commit the syllable and move to the next/previous sung note (lyric flow). */
   onLyricStep?: (text: string, direction: 1 | -1) => void;
 }
@@ -84,13 +86,16 @@ export default function Inspector({
   const note = selection ? part.notes.find((note) => note.id === selection.noteId) : undefined;
   const [lyric, setLyric] = useState(note?.lyric ?? '');
   useEffect(() => setLyric(note?.lyric ?? ''), [note?.id, note?.lyric]);
+  const [reading, setReading] = useState(note?.lyricReading ?? '');
+  useEffect(() => setReading(note?.lyricReading ?? ''), [note?.id, note?.lyricReading]);
+  const guide = useMemo(() => lyricReadings(part.notes), [part.notes]);
   const duration = note
     ? durationOptions.find((option) => Math.abs(option.value - note.duration) < 0.001)
     : undefined;
   const outOfRange = project.parts.flatMap((part) =>
     part.range
       ? part.notes
-          .filter((note) => note.midi !== null && (note.midi < part.range![0] || note.midi > part.range![1]))
+          .filter((note) => hasPitch(note) && (note.midi < part.range![0] || note.midi > part.range![1]))
           .map((note) => ({ part, note }))
       : [],
   );
@@ -107,7 +112,8 @@ export default function Inspector({
       ...project.source.warnings,
     ]),
   ];
-  const pitches = part.notes.map((note) => note.midi).filter((midi): midi is number => midi !== null);
+  const pitches = part.notes.filter(hasPitch).map(note => note.midi);
+  const sounds = playbackMenu(part);
   const keyBase = note?.midi !== null && note?.midi !== undefined ? Math.floor(note.midi / 12) * 12 : 60;
   return (
     <aside id="score-inspector" className="inspector" aria-label="乐谱检查器">
@@ -198,7 +204,7 @@ export default function Inspector({
               <>
                 <div className="selected-pitch">
                   <div>
-                    <h3>{note.midi === null ? '休止符' : pitchName(note.midi)}</h3>
+                    <h3>{note.midi === null ? '休止符' : note.vocalDelivery ? '念白' : pitchName(note.midi)}</h3>
                     <p>
                       {part.shortName} · 第 {Math.floor(note.start / beatsPerBar(project)) + 1} 小节 · 第{' '}
                       {+((note.start % beatsPerBar(project)) + 1).toFixed(3)} 拍
@@ -209,14 +215,24 @@ export default function Inspector({
                     aria-label="试听选中音符"
                     disabled={note.midi === null}
                     onClick={() => {
-                      if (note.midi !== null) onAudition(note.midi);
+                      if (note.midi !== null) onAudition(note.midi, note.vocalDelivery);
                     }}
                   >
                     <SpeakerHigh size={21} />
                   </button>
                 </div>
                 {graceEdit && <button className="secondary-button" type="button" onClick={graceEdit.onClick}>{graceEdit.label}</button>}
-                <div className="pitch-adjust">
+                {canSpeak(note) && isVocalStaff(part) && (
+                  <label className="field-label">
+                    唱法
+                    <FieldSelect aria-label="唱法" value={note.vocalDelivery ?? 'sung'}
+                      onChange={event => onChangeNote({vocalDelivery: event.target.value === 'spoken' ? 'spoken' : undefined})}>
+                      <option value="sung">按音高唱</option>
+                      <option value="spoken">节奏念白</option>
+                    </FieldSelect>
+                  </label>
+                )}
+                {!note.vocalDelivery && <div className="pitch-adjust">
                   <button
                     onClick={() => onChangeNote({ midi: (note.midi ?? 60) - 1 })}
                     title="降低半音 (↓)"
@@ -232,7 +248,7 @@ export default function Inspector({
                   >
                     <CaretUp size={17} />
                   </button>
-                </div>
+                </div>}
                 {part.notes.filter(
                   (other) => other.midi !== null && Math.abs(other.start - note.start) < 0.001,
                 ).length > 1 && (
@@ -246,9 +262,9 @@ export default function Inspector({
                             key={other.id}
                             className={other.id === note.id ? 'selected' : ''}
                             onClick={() => onSelect({ partId: part.id, noteId: other.id })}
-                            aria-label={`选择同拍音 ${pitchName(other.midi!)}`}
+                            aria-label={`选择同拍音 ${other.vocalDelivery ? '念白' : pitchName(other.midi!)}`}
                           >
-                            {pitchName(other.midi!)}
+                            {other.vocalDelivery ? '念白' : pitchName(other.midi!)}
                           </button>
                         ))}
                     </div>
@@ -306,6 +322,24 @@ export default function Inspector({
                     placeholder="例如：doo / 啦"
                   />
                 </label>
+                {note.lyric && (note.lyricReading || /[^\x00-\x7f]/.test(note.lyric)) && (
+                  <label className="field-label">
+                    歌词读音
+                    <input type="text" aria-label="歌词读音" maxLength={160} value={reading}
+                      placeholder={(!note.lyricReading && guide.get(note.id)) || '填写读音，留空恢复自动'}
+                      title="可按实际唱法调整，清空恢复自动读音"
+                      onChange={event => setReading(event.target.value)}
+                      onBlur={() => {
+                        const value = reading.trim() || undefined;
+                        if (value !== note.lyricReading) onChangeNote({ lyricReading: value });
+                      }}
+                      onKeyDown={event => {
+                        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                        if (event.key === 'Enter') event.currentTarget.blur();
+                        if (event.key === 'Escape') setReading(note.lyricReading ?? '');
+                      }} />
+                  </label>
+                )}
                 <div className="field-pair">
                   <label className="field-label">
                     力度
@@ -365,7 +399,7 @@ export default function Inspector({
                     <Trash size={17} />
                   </button>
                 </div>
-                <div className="piano-mini" aria-label="音高选择键盘">
+                {!note.vocalDelivery && <div className="piano-mini" aria-label="音高选择键盘">
                   {[0, 2, 4, 5, 7, 9, 11].map((pc, i) => (
                     <button
                       key={pc}
@@ -391,7 +425,7 @@ export default function Inspector({
                       aria-label={`设为 ${pitchName(keyBase + pc)}`}
                     />
                   ))}
-                </div>
+                </div>}
                 <div className="note-provenance">
                   <span>
                     {note.origin === 'transcribed'
@@ -445,24 +479,17 @@ export default function Inspector({
                   播放音色
                   <FieldSelect
                     aria-label="声部音色"
-                    value={part.program}
-                    onChange={(event) =>
-                      onChangePart({
-                        program: Number(event.target.value),
-                        instrument:
-                          playbackInstruments.find((item) => item.program === Number(event.target.value))
-                            ?.bank ?? 'instrument',
-                      })
-                    }
+                    value={sounds.current}
+                    onChange={(event) => {
+                      const patch = sounds.options.find(item => item.value === event.target.value);
+                      if (patch) onChangePart({ program: patch.program, instrument: patch.bank });
+                    }}
                   >
-                    {playbackInstruments.map((item) => (
-                      <option key={item.program} value={item.program}>
+                    {sounds.options.map((item) => (
+                      <option key={item.value} value={item.value}>
                         {item.label}
                       </option>
                     ))}
-                    {!playbackInstruments.some((item) => item.program === part.program) && (
-                      <option value={part.program}>GM {part.program + 1}</option>
-                    )}
                   </FieldSelect>
                 </label>
                 <label className="field-label">

@@ -1,3 +1,4 @@
+import { hasPitch, vocalPitchRange } from './vocalDelivery';
 import { inferChords, inspectArrangement, recommendLeadPart } from './arrange';
 import { validWrittenSections } from './arrangementEngines';
 import { breathLength, leadClearings, leadShelter, type BeatWindow } from './balladPhraseWindows';
@@ -6,6 +7,7 @@ import type { ArrangementOptions, ArrangementSectionPlan, ChordEvent, NoteEvent,
 import { planVocalBreaths, vocalPhrases } from './vocalBreathing';
 import { readPhraseGroove } from './phraseGroove';
 import { readComping, writeComping, type JazzSlot } from './jazzComping';
+import { distributeGroove, layerBacking } from './jazzVocalLayers';
 
 const epsilon = 1e-7;
 const voiceKeys = ['S', 'A', 'T', 'B'] as const;
@@ -38,7 +40,7 @@ function inferSections(measures: number, barLength: number, lead: NoteEvent[], c
   for (let i = 0; i + 4 <= bars.length; i++) {
     const phrase = bars.slice(i, i + 4);
     if (phrase.some(b => !b.active) || phrase.reduce((n, b) => n + b.attacks.length, 0) < 12) continue;
-    const signature = JSON.stringify(phrase.map(b => [b.harmony, b.attacks.map(n => [n.midi, Math.round((n.start - b.start) * 4)])]));
+    const signature = JSON.stringify(phrase.map(b => [b.harmony, b.attacks.map(n => [hasPitch(n) ? n.midi : null, Math.round((n.start - b.start) * 4)])]));
     const previous = signatures.get(signature) ?? [];
     for (const match of previous.filter(j => j + 4 <= i)) {
       for (let offset = 0; offset < 4; offset++) { refrainBars.add(i + offset); refrainBars.add(match + offset); }
@@ -128,7 +130,7 @@ function voicingOptions(slot: Slot, localLead: NoteEvent[], sourcePhrasing: bool
 }
 
 function voiceHarmony(slots: Slot[], lead: NoteEvent[], sourcePhrasing: boolean) {
-  const rows = slots.map(slot => voicingOptions(slot, lead.filter(n => n.start < slot.end && endOf(n) > slot.start), sourcePhrasing));
+  const rows = slots.map(slot => voicingOptions(slot, lead.filter(n => hasPitch(n) && n.start < slot.end && endOf(n) > slot.start), sourcePhrasing));
   const paths: Array<Array<{ cost: number; previous: number }>> = [];
   for (const [i, row] of rows.entries()) {
     if (!row.length) throw new Error(`和弦 ${slots[i].symbol} 无法安排在当前的 SATB 音域内。`);
@@ -241,7 +243,7 @@ function sourceJazzCues(slot: Slot, nextSlot: Slot | undefined, from: number, to
 }
 
 function chooseSopranoPitch(slot: Slot, voicing: Voicing, lead: NoteEvent[], start: number, end: number) {
-  const active = lead.filter(note => note.start < end - epsilon && endOf(note) > start + epsilon);
+  const active = lead.filter(note => hasPitch(note) && note.start < end - epsilon && endOf(note) > start + epsilon);
   const clear = (pitch: number) => active.every(note => Math.abs(note.midi! - pitch) !== 1);
   if (clear(voicing[0])) return voicing[0];
   const [low, high] = voices.S.range;
@@ -324,18 +326,22 @@ export function arrangeJazzBallad(source: ScoreProject, options: ArrangementOpti
     return [{ ...chord, root, end: chord.start + chord.duration, section: sectionAt(chord.start), bassPc: bass ? pitchClass(bass) : root }];
   });
   if (!slots.length) throw new Error('需要有音高的可用和弦。');
-  const grouped = options.balladPhrasing === 'phrase-groups';
-  const groove = grouped ? readPhraseGroove(source, original.id) : undefined;
+  const layered = options.balladPhrasing === 'vocal-layers';
+  const grouped = layered || options.balladPhrasing === 'phrase-groups';
+  const groove = grouped ? readPhraseGroove(source, original.id, layered) : undefined;
   const sourcePhrasing = options.balladPhrasing === 'source-phrases' || (grouped && !groove);
   const comping = options.balladPhrasing === 'comping' ? readComping(source, original.id) : undefined;
   if (options.balladPhrasing === 'comping' && !comping)
     throw new Error('原谱中没有足够的四拍子弱拍和弦，请改用随伴奏分句。');
-  const harmony = voiceHarmony(slots, lead, sourcePhrasing);
+  const pitched = layered ? lead.filter(hasPitch) : lead;
+  const harmony = voiceHarmony(slots, pitched, sourcePhrasing);
   const leadPhrases = vocalPhrases(lead, source.tempo);
   const available: Record<Voice, NoteEvent[]> = groove || comping
-    ? writeComping(slots, groove?.bass ?? comping!.pulses, lead, harmony.map(row => row[3]), options.difficulty === 'easy',
-      options.transpose, source.tempo, frames => voiceHarmony(frames, lead, false), groove)
+    ? writeComping(slots, groove?.bass ?? comping!.pulses, pitched, harmony.map(row => row[3]), options.difficulty === 'easy',
+      options.transpose, source.tempo, frames => voiceHarmony(frames, pitched, false), groove)
     : { S: [], A: [], T: [], B: [] };
+  const rhythm = layered && groove ? distributeGroove(groove, available, slots, lead, options,
+    source.parts.filter(p=>p.role==='harmony'&&p.id!==original.id).flatMap(p=>p.notes)) : undefined;
   const pulseUnit = barLength / 4;
   const grid = Math.min(0.25, pulseUnit / 4);
   const quantize = (beat: number) => Math.round(beat / grid) * grid;
@@ -357,7 +363,7 @@ export function arrangeJazzBallad(source: ScoreProject, options: ArrangementOpti
     for (const [si, slot] of slots.entries()) {
       if (slot.end <= start + epsilon || slot.start >= end - epsilon) continue;
       const picture = sourcePhrasing
-        ? sourceJazzCues(slot, slots[si + 1], start, end, barLength, grid, guitar, clearings, shelter, lead, breath, measure === source.measures - 1)
+        ? sourceJazzCues(slot, slots[si + 1], start, end, barLength, grid, guitar, clearings, shelter, pitched, breath, measure === source.measures - 1)
         : [...cues];
       // Every real harmonic change gets a bass arrival. A chord in the source
       // can be shorter than the pulse; it still gets exactly its own space.
@@ -372,7 +378,7 @@ export function arrangeJazzBallad(source: ScoreProject, options: ArrangementOpti
         const b = Math.min(release, slot.end);
         const minimum = Math.min(Math.max(grid, minGate), slot.duration * 0.65);
         if (b - a < minimum - epsilon) continue;
-        const octave = sourcePhrasing && cue.voice === 'S' ? chooseSopranoPitch(slot, harmony[si], lead, a, b)
+        const octave = sourcePhrasing && cue.voice === 'S' ? chooseSopranoPitch(slot, harmony[si], pitched, a, b)
           : harmony[si][voiceKeys.indexOf(cue.voice)];
         if (octave === undefined) continue;
         const velocity = Math.min(0.84, (0.37 + 0.075 * section.energy) * (cue.gain ?? 1));
@@ -392,7 +398,7 @@ export function arrangeJazzBallad(source: ScoreProject, options: ArrangementOpti
   };
   const solo: ScorePart = { ...structuredClone(original), id: 'solo', name: 'Solo · 主唱', shortName: 'Solo',
     instrument: 'choir_aahs', role: 'lead', roleSource: 'manual', program: 52, color: '#b35c42', notes: lead,
-    muted: false, solo: false, volume: 0.90, pan: 0, range: [Math.min(...lead.map(n => n.midi!)), Math.max(...lead.map(n => n.midi!))] };
+    muted: false, solo: false, volume: 0.90, pan: 0, range: vocalPitchRange(lead) };
   const breathStats: Record<string, ReturnType<typeof planVocalBreaths>> = {};
   const targetPhrase = options.difficulty === 'easy' ? 8 : options.difficulty === 'advanced' ? 11 : 9;
   const backing = voiceKeys.map((key): ScorePart => {
@@ -415,8 +421,10 @@ export function arrangeJazzBallad(source: ScoreProject, options: ArrangementOpti
       } else connected.push(note);
     }
     let cutIndex = 0;
-    const result = planVocalBreaths(connected, source.tempo, barLength, targetPhrase, () => `jazz-${key}-breath-${++cutIndex}`,
-      groove || comping ? 30 / source.tempo : 0.20);
+    // A split phrase changes who actually needs an intake. Plan once, on the final singers.
+    const id = `voice-${key.toLowerCase()}`;
+    const result = rhythm ? {notes:connected} : (breathStats[id]=planVocalBreaths(connected, source.tempo, barLength, targetPhrase, () => `jazz-${key}-breath-${++cutIndex}`,
+      groove || comping ? 30 / source.tempo : 0.20));
     let previousSection: string | undefined;
     for (const note of result.notes) {
       const section = sectionAt(note.start);
@@ -424,15 +432,15 @@ export function arrangeJazzBallad(source: ScoreProject, options: ArrangementOpti
       note.dynamic = (['pp', 'p', 'mp', 'mf', 'f'] as const)[section.energy - 1];
       previousSection = section.id;
     }
-    const id = `voice-${key.toLowerCase()}`;
-    breathStats[id] = result;
     return { id, name: definition.name, shortName: `${key}.`, range: definition.range, clef: definition.clef, instrument: 'choir_aahs',
       role: key === 'B' ? 'bass' : 'harmony', program: 52, color: definition.color, notes: result.notes,
       muted: false, solo: false, volume: definition.volume, pan: definition.pan };
   });
-  dry.parts = [solo, ...backing];
+  const layers = rhythm && layerBacking(source, options, original.id, solo, backing, slots, rhythm, breathStats);
+  dry.parts = [solo, ...(layers?.ordered ?? backing)];
   const changes = [
     `保留 Solo 的 ${lead.length} 个音头、时值和已有字位。`,
+    ...(layers?.changes ?? []),
     groove ? '用原谱伴奏的重复落点组织合唱，低音独立撑拍，内声保持共同音。'
     : grouped ? '可用伴奏落点不足，已回退到随伴奏分句。'
     : comping ? `从「${source.parts.find(p => p.id === comping.id)?.name}」选取切分，低音独立撑拍，上三部合唱和弦并轮流接句。`

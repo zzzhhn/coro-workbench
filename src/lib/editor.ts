@@ -6,6 +6,7 @@ import { copyNoteAssociations, copyPedalSpans, copyStaffSymbols, pruneNoteConnec
 import { roundWrittenBeat } from './writtenDuration';
 import { gracePitch } from './graceNotes';
 import { markLeadAwareEdit } from './leadEventIdentity';
+import { canSpeak } from './vocalDelivery';
 
 export interface Selection {
   partId: string;
@@ -15,6 +16,7 @@ export interface Selection {
 export const editId = () => crypto.randomUUID();
 
 export function replaceNotePitch(note: NoteEvent, midi: number | null): void {
+  if (midi !== note.midi) delete note.vocalDelivery;
   if (midi !== null && (note.midi ?? note.restMidi) !== midi) delete note.writtenPitch;
   if ((note.midi === null) !== (midi === null)) {
     delete note.articulation;
@@ -41,6 +43,29 @@ function checkLength(project: ScoreProject): void {
   if (project.measures > 2048) throw new Error('工程最多支持 2048 小节。请缩短音符位置或时值。');
 }
 
+/** Edit a phrase atomically so undo and ties work across the whole selection. */
+export function setVocalDelivery(project: ScoreProject, targets: Selection[],
+  delivery: NoteEvent['vocalDelivery']): ScoreProject {
+  const next = structuredClone(project);
+  const ids = new Set(targets.map(t => t.noteId));
+  const part = next.parts.find(p => p.id === targets[0]?.partId);
+  if (!part || part.role === 'percussion' || targets.some(t => t.partId !== part.id)) return project;
+  let changed = false;
+  for (const note of part.notes) {
+    if (!ids.has(note.id) || note.midi === null || note.vocalDelivery === delivery) continue;
+    if (delivery && !canSpeak(note)) throw Error('选段含装饰音或琶音，请先分开选择。');
+    const before = { ...note };
+    if (delivery) note.vocalDelivery = delivery;
+    else delete note.vocalDelivery;
+    markLeadAwareEdit(project, part.id, before, note, true);
+    changed = true;
+  }
+  if (!changed) return project;
+  pruneNoteConnections(part.notes);
+  next.updatedAt = new Date().toISOString();
+  return next;
+}
+
 export function modifyNote(
   project: ScoreProject,
   selection: Selection,
@@ -53,6 +78,7 @@ export function modifyNote(
   const before = { ...note };
   const { midi, ...fields } = patch;
   Object.assign(note, fields);
+  if ('lyric' in fields && fields.lyric !== before.lyric && !('lyricReading' in fields)) delete note.lyricReading;
   if (patch.midi !== undefined || patch.start !== undefined || patch.duration !== undefined)
     delete note.confidence;
   if (midi !== undefined)
