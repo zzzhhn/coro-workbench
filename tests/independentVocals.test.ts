@@ -34,6 +34,56 @@ function write(p: ScoreProject, members = roster) {
 }
 
 describe('Independent voices in a real first draft', () => {
+  it.each(['held', 'singing', 'same attacks', 'single', 'unpaired', 'same source', 'outside range', 'rub'])(
+    'checks the articulation of a measured reply over a sustained inner voice (%s)',
+    (state) => {
+      const source = recording();
+      const [solo, guide] = source.parts;
+      const data = source.source.analysis!.independentVocals!;
+      const layer = data.phrases[0];
+      data.phrases = [layer];
+      if (state !== 'singing') solo.notes[1].vocalDelivery = 'spoken';
+      layer.anchors = clone(solo.notes.slice(1, 3));
+      const word = guide.notes[0];
+      const attacks =
+        state === 'single'
+          ? [word]
+          : [
+              { ...word, duration: 0.5 },
+              { ...word, id: 'answer', start: 1, duration: 1 },
+            ];
+      guide.notes = attacks;
+      layer.backingAnchors = clone(attacks);
+      layer.notes = attacks.map((n, i) => ({
+        id: n.id,
+        start: n.start,
+        duration: n.duration,
+        midi: n.midi!,
+        sourceStartMs: state === 'same source' ? 300 : n.start * 600,
+        sourceEndMs: end(n) * 600,
+        supportFrames: 7,
+        pairedFrames: i && state === 'unpaired' ? 0 : 5,
+      }));
+      const p = write(recording(), clone(roster));
+      p.arrangement!.options.leadPartId = solo.id;
+      if (state === 'outside range') p.arrangement!.options.ensemble!.ranges = { Solo: [52, 71] };
+      const pad = {
+        ...clone(guide),
+        notes: state === 'same attacks' ? clone(attacks) : [{ ...word, id: 'pedal', start: 0, duration: 3 }],
+      };
+      if (state === 'rub') pad.notes.push({ ...word, midi: 71, id: 'clash' });
+      p.parts = [clone(solo), pad];
+      const fixed = clone([source, pad]);
+      expect(currentVocalLayers(source, solo)).toEqual([layer]);
+      assignDuets(source, p);
+      expect(extra(p).map((n) => n.sourceRef)).toEqual(
+        state === 'held' || state === 'singing' ? attacks.map((n) => n.id) : [],
+      );
+      expect(shape(tune(p))).toEqual(shape(solo.notes));
+      expect([source, pad]).toEqual(fixed);
+    },
+  );
+
   function octave() {
     const source = recording();
     const [solo, guide] = source.parts;

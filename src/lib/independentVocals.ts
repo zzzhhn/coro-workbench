@@ -475,6 +475,25 @@ function harmonyAlternative(
   if (best) return { event, midi: best.midi };
 }
 
+/** A sustained chord note can cover every pitch of a rhythmic reply.
+ * Keep the reply only if the recording also supports the new attacks.
+ * An exposed continuation by itself must never force another singer. */
+function hasSeparateAttacks(layer: VocalLayer, line: NoteEvent[], choir: NoteEvent[]) {
+  return line.some((note, i) => {
+    if (!i || note.midi !== line[i - 1].midi) return false;
+    const current = layer.notes[i],
+      prior = layer.notes[i - 1];
+    return (
+      current.pairedFrames >= 2 &&
+      prior.pairedFrames >= 2 &&
+      current.sourceStartMs - prior.sourceStartMs >= 120 &&
+      current.sourceStartMs >= prior.sourceEndMs - 40 &&
+      !choir.some((m) => m.midi === note.midi && Math.abs(m.start - note.start) < eps) &&
+      choir.some((m) => m.midi === note.midi && m.start < note.start - eps && end(m) >= end(note) - eps)
+    );
+  });
+}
+
 export function assignDuets(source: ScoreProject, p: ScoreProject, protectedSpans: ProtectedSpan[] = []) {
   const { options, report } = p.arrangement!;
   const lead = source.parts.find((v) => v.id === options.leadPartId);
@@ -527,7 +546,7 @@ export function assignDuets(source: ScoreProject, p: ScoreProject, protectedSpan
             : together(n, m) >= n.duration - eps),
       ),
     );
-    if (duplicated) continue;
+    if (duplicated && !hasSeparateAttacks(layer, line, choir)) continue;
     if (layer.branch === 'backing' && layer.register && continueRegister(leads, line, p, seconds)) {
       pads++;
       taken++;
