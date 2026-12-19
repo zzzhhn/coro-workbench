@@ -21,7 +21,7 @@ from .refrain import reconcile_refrain
 from .stem_signal import samples
 from .storage import Cancelled, atomic_json, read_json
 
-VERSION = 'foreground-path-6'
+VERSION = 'foreground-path-7'
 
 
 def _events(line):
@@ -561,7 +561,7 @@ def resolve_foreground(directory, project, request, status):
                 "保留原音高和时值，可在属性中切回按音高唱。")
         status.check_cancelled()
         if request.get('mode') == 'arrangement':
-            from . import masked_delivery
+            from . import masked_delivery, vocal_calls
             from .group_response import group_entries
             harmony = next((p['notes'] for p in result['parts'] if p['id'] == 'harmony-backing'), [])
             backing = decoded['source']['analysis'][branch.FIELD].get('backing', [])
@@ -597,6 +597,24 @@ def resolve_foreground(directory, project, request, status):
             except (OSError, ValueError, KeyError, RuntimeError, TypeError, IndexError):
                 logging.exception('Stereo register evidence unavailable')
                 report['stereoRegisters'] = {'status': 'unavailable'}
+            status.check_cancelled()
+            try:
+                # Never fill a withheld attack. Check both decodes, including
+                # the one which did not win the foreground path.
+                occupied = [*score['details']['timing'], *alt['details']['timing']]
+                occupied.extend(dict(sourceStartSeconds=n['sourceStartMs']/1000,
+                                     sourceEndSeconds=n['sourceEndMs']/1000) for n in backing)
+                notes, clock, calls = vocal_calls.recover_calls(
+                    notes, clock, info['rhythm'], contour, mixed_contour, peaks, occupied)
+            except (ValueError, KeyError, TypeError, IndexError):
+                logging.exception('Ungated vocal evidence unavailable')
+            else:
+                if calls:
+                    report['spokenCalls'] = calls
+                    report['scoreNotes'] = len(notes)
+                    analysis['transforms'].append(
+                        f"总人声与主唱分轨里另有 {len(calls)} 处独立滑落或扬起的声音，"
+                        "暂记为节奏念白。请听原唱核对。")
             try:
                 groups = group_entries(notes, clock, harmony, directory/'stem-vocals.wav', levels[1][0],
                                        60/info['rhythm']['bpm'], status.check_cancelled)
@@ -612,7 +630,7 @@ def resolve_foreground(directory, project, request, status):
         evidence['foregroundPath'] = {**report, 'mixedNotesBefore': lead['notes']}
         evidence['mixedSingingScore'] = score
         summary = {**score['summary'], 'scoreNotes': len(notes), 'foregroundVersion': VERSION}
-        if narration or report.get('maskedDelivery', {}).get('phrases'):
+        if narration or report.get('maskedDelivery', {}).get('phrases') or report.get('spokenCalls'):
             summary['spokenNotes'] = sum(n.get('vocalDelivery') == 'spoken' for n in notes)
         updated = {'summary': summary, 'details': {**score['details'], 'timing': clock,
                    'vocalPhase': {'applied': bool(report['phaseSeconds']), 'method': VERSION,
