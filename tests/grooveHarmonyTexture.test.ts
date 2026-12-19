@@ -125,6 +125,39 @@ it('enters the top voice in a bar whose lead never breathes', () => {
   expect(generateArrangementVersion(project, options({ harmonyTexture: 'colored', sopranoEnsemble: 'choir' }), colored).identical).toBe(true);
 });
 
+it('honours an exposed vocal pickup and the first bass entrance even with chord support enabled', () => {
+  const project = source();
+  const bass = project.parts[1];
+  bass.notes = bass.notes.filter(n => n.start >= 8 || n.start === 4);
+  bass.notes[0].start = 4.5;
+  bass.notes[0].duration = .5;
+  for (const n of project.parts[0].notes) if (n.start < 4) n.vocalDelivery = 'spoken';
+  for (const bassContinuity of ['source','chord'] as const) {
+    const p = generateArrangementVersion(project, options({bassContinuity})).project;
+    const bass = p.parts.find(part => part.id === 'voice-b')!.notes;
+    expect(bass.find(n => n.midi !== null)?.start).toEqual(4.5);
+    expect(bass.some(n => n.start === 6)).toBe(bassContinuity === 'chord');
+    expect(p.parts[0].notes.filter(n => n.vocalDelivery)).toHaveLength(2);
+  }
+});
+
+it('keeps space for a quiet spoken verse without deriving bass turns from speech pitch', () => {
+  const project = source();
+  project.source.arrangementSections = [{id:'verse', kind:'verse', label:'Verse', startBar:1,
+    bars:project.measures, energy:1, texture:'pad', bass:'groove'}];
+  const lead = project.parts[0];
+  lead.notes.forEach(n => { n.vocalDelivery = 'spoken'; });
+  const run = () => generateArrangementVersion(project, options({
+    groovePhrasing:'pulse', bassDevelopment:'phrase', sopranoDevelopment:'whole-song',
+  })).project;
+  const a = run();
+  expect(a.parts[0].notes).toHaveLength(lead.notes.length);
+  expect(a.parts.find(p => p.id === 'voice-s')!.notes.some(n => n.start < 2 && n.midi !== null)).toBe(false);
+  expect(a.parts.find(p => p.id === 'voice-b')!.notes.length).toBeGreaterThan(0);
+  lead.notes.forEach((n, i) => { n.midi = i % 3 ? 48 : 86; });
+  expect(run().parts.slice(1).map(p => p.notes)).toEqual(a.parts.slice(1).map(p => p.notes));
+});
+
 it('fills a chord the source bass never touches, and honours bassContinuity', () => {
   // "Attention" writes 0.375-beat bass notes; strict transfer left most bars
   // with no floor. A chord that the source bass does not cover gets that

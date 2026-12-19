@@ -1,3 +1,4 @@
+import { hasPitch, vocalPitchRange } from './vocalDelivery';
 import { beatsPerBar } from './music';
 import type { ArrangementPlan, ArrangementSectionPlan, NoteEvent, ScoreProject } from './types';
 
@@ -22,20 +23,15 @@ export function describeScore(source: ScoreProject, leadId: string) {
   const fingerprints = new Map<string, number[]>();
   const phrases = groups.map((group, index) => {
     const first = group[0];
-    const last = group.at(-1)!;
-    let low = first.midi,
-      high = first.midi,
-      end = first.start;
-    for (const n of group) {
-      low = Math.min(low, n.midi);
-      high = Math.max(high, n.midi);
-      end = Math.max(end, n.start + n.duration);
-    }
+    // A spoken line occupies the singer, even when it has no melodic range.
+    const melody = group.filter(hasPitch);
+    const [low, high] = vocalPitchRange(melody) ?? [null, null];
+    const end = group.reduce((max, n) => Math.max(max, n.start + n.duration), first.start);
     // Only compare full phrases with both movement and at least three attacks.
-    if (group.length >= 3 && low !== high) {
+    if (melody.length >= 3 && low !== high) {
       const shape = JSON.stringify(
         group.map((n) => [
-          n.midi - first.midi,
+          hasPitch(n) ? n.midi - melody[0].midi : null,
           Math.round((n.start - first.start) * 24),
           Math.round(n.duration * 24),
         ]),
@@ -50,11 +46,12 @@ export function describeScore(source: ScoreProject, leadId: string) {
       lastBar: Math.ceil((end - 1e-6) / bar),
       startBeat: first.start,
       endBeat: end,
-      firstPitch: first.midi,
-      lastPitch: last.midi,
+      firstPitch: melody[0]?.midi ?? null,
+      lastPitch: melody.at(-1)?.midi ?? null,
       low,
       high,
       attacks: group.length,
+      spokenAttacks: group.length - melody.length,
       lyricAttacks: group.filter((n) => n.lyric?.trim()).length,
     };
   });
@@ -88,16 +85,23 @@ export function phrasePlan(source: ScoreProject, leadId: string): ArrangementPla
   add(1,phrases[0].firstBar-1,'intro','前奏',1,'bell');
   let first=phrases[0].firstBar;
   let group: typeof phrases = [];
-  const mid = phrases.reduce((sum,p)=>sum+(p.high+p.low)/2,0)/phrases.length;
+  const center = (rows: typeof phrases) => {
+    const centers = rows.flatMap(p => p.high === null || p.low === null ? [] : [(p.high + p.low) / 2]);
+    return centers.length ? centers.reduce((a, b) => a + b) / centers.length : undefined;
+  };
+  const mid = center(phrases);
   for (const [i,p] of phrases.entries()) {
     group.push(p);
     const next=phrases[i+1];
     const gap=next ? next.firstBar-p.lastBar-1 : 0;
-    if (next && (gap<0 || (gap<2 && (next.firstBar-first<3 ||
-        !(returns.has(next.phrase) || next.startBeat-p.endBeat>=bar/2 ||
-          Math.abs(next.high-p.high)>=5))))) continue;
+    if (next) {
+      const registerJump = next.high !== null && p.high !== null && Math.abs(next.high - p.high) >= 5;
+      const boundary = returns.has(next.phrase) || next.startBeat - p.endBeat >= bar / 2 || registerJump;
+      if (gap < 0 || (gap < 2 && (next.firstBar - first < 3 || !boundary))) continue;
+    }
     const returning=group.some(f=>returns.has(f.phrase));
-    const lifted=group.reduce((s,f)=>s+(f.high+f.low)/2,0)/group.length>=mid+2;
+    const register = center(group);
+    const lifted = mid !== undefined && register !== undefined && register >= mid + 2;
     const dense=group.reduce((s,f)=>s+f.attacks,0) >= (p.lastBar-first+1)*bar*1.5;
     add(first,gap===1?p.lastBar+1:p.lastBar,'verse',returning?'旋律再现':lifted?'高音区乐句':'演唱段',
       lifted?4:returning?3:2, dense?'sparse':returning?'answer':lifted?'lyric':'pad');

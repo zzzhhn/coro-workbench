@@ -5,7 +5,9 @@ import { noteAttackAccent, noteGateRatio, notePlaybackLevel } from './dynamics';
 import { performanceNotes } from './performance';
 import { scoreClock } from './scoreClock';
 import { scheduleDrumHit } from './drumKitAudio';
-import { vocalStroke } from './vocalPercussionAudio';
+import { mouthColor, MOUTH_RATE, spokenAttack, vocalStroke } from './vocalPercussionAudio';
+import { speakRhythm, SPEECH_RATE } from './spokenVoice';
+import { carryVowels, mouthAttack, POP_LOOP, popEnvelope, popSample, vowelShape } from './popVoice';
 import { onsetPreviewEnvelope, type OnsetPreviewClip } from './onsetPreview';
 
 type Context = AudioContext | OfflineAudioContext;
@@ -41,6 +43,7 @@ const nameForMidi = (midi: number) => `${flatNames[midi % 12]}${Math.floor(midi 
 const quarterBeats = (project: ScoreProject) => (project.timeSignature[0] * 4) / project.timeSignature[1];
 
 function bankFor(part: ScorePart): string {
+  if (part.instrument === 'pop_voice') return 'pop_voice';
   if (part.role !== 'instrument' && part.role !== 'percussion') {
     if (part.instrument.toLowerCase().includes('voice') || part.instrument.toLowerCase().includes('choir'))
       return 'choir_aahs';
@@ -75,6 +78,15 @@ function bankFor(part: ScorePart): string {
 }
 
 export const sampleBankFor = bankFor;
+
+function sampleFor(part: ScorePart, midi: number, lyric?: string): [string, number] {
+  return part.instrument === 'pop_voice' ? popSample(part.role, midi, lyric) : [bankFor(part), midi];
+}
+
+function soundingNotes(project: ScoreProject, part: ScorePart) {
+  const events = performanceNotes(part, project.tempo, project.measures * quarterBeats(project), project.key);
+  return part.instrument === 'pop_voice' ? carryVowels(events) : events;
+}
 
 export function metronomeGrid(project: Pick<ScoreProject, 'timeSignature'>): {
   step: number;
@@ -121,8 +133,9 @@ async function decodeSample(context: Context, bank: string, midi: number): Promi
   const key = `${context.sampleRate}:${bank}:${midi}`;
   const existing = sampleBuffers.get(key);
   if (existing) return existing;
-  const samples = await fetchBank(bank);
-  const name = nameForMidi(Math.max(21, Math.min(108, midi)));
+  const [file, layer] = bank.split(':');
+  const samples = await fetchBank(file);
+  const name = (layer ? layer + '-' : '') + nameForMidi(Math.max(21, Math.min(108, midi)));
   const data = samples[name];
   if (!data) throw new Error(`本地音色缺少 ${bank}/${name}`);
   const bytes = Uint8Array.from(atob(data.split(',')[1]), (c) => c.charCodeAt(0));
@@ -140,17 +153,17 @@ export function sampleRequests(
   const requests = new Map<string, { at: number; value: [string, number] }>();
   for (const part of project.parts) {
     if (part.role === 'percussion') continue;
-    const bank = bankFor(part);
-    const notes = part.notes.some(note => note.ornament || note.graceBefore?.length)
-      ? performanceNotes(part, project.tempo, project.measures * quarterBeats(project), project.key)
+    const notes = part.instrument === 'pop_voice' || part.notes.some(note => note.ornament || note.graceBefore?.length)
+      ? soundingNotes(project, part)
       : part.notes;
     for (const note of notes) {
-      if (note.midi === null) continue;
+      if (note.midi === null || note.vocalDelivery === 'spoken') continue;
       if (window && (note.start >= window.to || note.start + note.duration <= window.from)) continue;
-      const key = `${bank}:${note.midi}`;
+      const value = sampleFor(part, note.midi, note.lyric);
+      const key = value.join(':');
       const at = Math.max(note.start, window?.from ?? 0);
       const known = requests.get(key);
-      if (!known || at < known.at) requests.set(key, { at, value: [bank, note.midi] });
+      if (!known || at < known.at) requests.set(key, { at, value });
     }
   }
   return [...requests.values()].sort((a, b) => a.at - b.at).map((entry) => entry.value);
@@ -192,6 +205,27 @@ function noise(context: Context): AudioBuffer {
   return buffer;
 }
 
+function syllableNoise(context: Context, destination: AudioNode, note: NoteEvent,
+  time: number, level: number, duration: number): AudioScheduledSourceNode[] {
+  const burst = mouthAttack(note);
+  if (!burst) return [];
+  const length = Math.min(duration * .32, burst.length);
+  const air = context.createBufferSource();
+  air.buffer = noise(context);
+  const filter = context.createBiquadFilter();
+  filter.type = 'bandpass';
+  filter.frequency.value = burst.frequency;
+  const gain = context.createGain();
+  gain.gain.setValueAtTime(0, time);
+  gain.gain.linearRampToValueAtTime(level * burst.level, time + length * .15);
+  gain.gain.linearRampToValueAtTime(0, time + length);
+  air.connect(filter).connect(gain).connect(destination);
+  air.onended = () => { air.disconnect(); filter.disconnect(); gain.disconnect(); };
+  air.start(time, Math.abs(note.start * .317) % .8);
+  air.stop(time + length);
+  return [air];
+}
+
 function scheduleNote(
   context: Context,
   destination: AudioNode,
@@ -206,24 +240,41 @@ function scheduleNote(
   const volume = notePlaybackLevel(note);
   const attackVolume = volume * noteAttackAccent(note);
   if (volume <= 0) return [];
+  const pop = part.instrument === 'pop_voice';
+  const spoken = note.vocalDelivery === 'spoken';
+  if (offsetSeconds > .03 && (spoken || part.role === 'percussion')) return [];
+  if (spoken && !pop) return spokenAttack(context, destination, time, attackVolume, duration, noise(context), note.start);
+  const wave = spoken ? speakRhythm(note, duration * noteGateRatio(note))
+    : part.role === 'percussion' && part.instrument === 'pop_vp' ? mouthColor(note.midi, note.lyric, duration) : undefined;
+  if (wave) {
+    if (wave.length < 3) return [];
+    const source = context.createBufferSource();
+    source.buffer = context.createBuffer(1, wave.length, spoken ? SPEECH_RATE : MOUTH_RATE);
+    source.buffer.getChannelData(0).set(wave);
+    const gain = context.createGain();
+    gain.gain.value = attackVolume;
+    source.connect(gain).connect(destination);
+    source.onended = () => { source.disconnect(); gain.disconnect(); };
+    source.start(time);
+    return [source];
+  }
   if (part.role === 'percussion') {
-    if (offsetSeconds > 0.03) return [];
-    return part.instrument === 'vocal_percussion'
-      ? vocalStroke(context, destination, note.midi, time, attackVolume, duration, noise(context))
+    return part.instrument === 'vocal_percussion' || part.instrument === 'pop_vp'
+      ? vocalStroke(context, destination, note.midi, time, attackVolume, duration, noise(context), part.instrument === 'pop_vp')
       : scheduleDrumHit(context, destination, note.midi, time, attackVolume);
   }
-  const bank = bankFor(part);
-  const buffer = sampleBuffers.get(`${context.sampleRate}:${bank}:${note.midi}`);
+  const [bank, root] = sampleFor(part, note.midi, note.lyric);
+  const buffer = sampleBuffers.get(`${context.sampleRate}:${bank}:${root}`);
   if (!buffer) return [];
   const source = context.createBufferSource();
+  const clamped = Math.max(21, Math.min(108, root));
   source.buffer = buffer;
-  const clamped = Math.max(21, Math.min(108, note.midi));
   source.playbackRate.value = Math.pow(2, (note.midi - clamped) / 12);
   if (onset?.length) {
     source.detune.setValueAtTime(onset[0].cents, time);
     for (const point of onset) source.detune.linearRampToValueAtTime(point.cents, time + point.seconds);
   }
-  const sustained = [
+  const sustained = pop || [
     'violin',
     'cello',
     'flute',
@@ -242,33 +293,54 @@ function scheduleNote(
   ].includes(bank);
   if (sustained && buffer.duration > 0.8) {
     source.loop = true;
-    source.loopStart = buffer.duration * 0.35;
-    source.loopEnd = buffer.duration * 0.7;
+    source.loopStart = pop ? POP_LOOP.start : buffer.duration * 0.35;
+    source.loopEnd = pop ? POP_LOOP.end : buffer.duration * 0.7;
   }
   const gain = context.createGain();
   const performed=note as PerformedNote;
   const ornamental = note.ornament || (performed[GRACE_ATTACK] && !performed[ORIGINAL_ATTACK]);
-  const attack = Math.min(sustained ? 0.045 : 0.005, ornamental ? duration * .2 : Infinity);
   const gate = note.articulation === undefined || note.articulation === 'accent' ? .94 : noteGateRatio(note);
-  const hold = Math.max(attack, duration * gate);
-  const release = ornamental ? Math.min(.025, duration * .35) : bank === 'acoustic_grand_piano' ? 0.2 : 0.09;
+  const shape = pop ? popEnvelope(duration, gate, note) : undefined;
+  const attack = shape?.attack ?? Math.min(sustained ? 0.045 : 0.005, ornamental ? duration * .2 : Infinity);
+  const hold = shape?.hold ?? Math.max(attack, duration * gate);
+  const release = shape?.release ?? (ornamental ? Math.min(.025, duration * .35) : bank === 'acoustic_grand_piano' ? 0.2 : 0.09);
   gain.gain.setValueAtTime(0, time);
   gain.gain.linearRampToValueAtTime(
     attackVolume,
     time + Math.min(attack, hold),
   );
-  gain.gain.setValueAtTime(volume, time + hold);
+  if (pop) {
+    gain.gain.linearRampToValueAtTime(volume * .87, time + Math.min(.083, hold * .55));
+    gain.gain.linearRampToValueAtTime(volume * .76, time + hold);
+  } else gain.gain.setValueAtTime(volume, time + hold);
   gain.gain.linearRampToValueAtTime(0, time + hold + release);
-  source.connect(gain);
+  const mouth = pop && !ornamental ? vowelShape(note) : undefined;
+  let formant: BiquadFilterNode | undefined;
+  if (mouth && (mouth.close || (!offsetSeconds && mouth.open))) {
+    formant = context.createBiquadFilter();
+    formant.type = 'lowpass';
+    formant.Q.value = -.5;
+    const f = formant.frequency;
+    const beginClosed = mouth.open && !offsetSeconds;
+    f.setValueAtTime(beginClosed ? 710 : 8200, time);
+    if (beginClosed) f.exponentialRampToValueAtTime(8200, time + Math.min(.084, hold * .36));
+    if (mouth.close) {
+      f.setValueAtTime(8200, time + hold - Math.min(.095, hold * .40));
+      f.exponentialRampToValueAtTime(710, time + hold - Math.min(.030, hold * .12));
+    }
+    source.connect(formant).connect(gain);
+  } else source.connect(gain);
   gain.connect(destination);
-  source.onended = () => gain.disconnect();
+  source.onended = () => { formant?.disconnect(); gain.disconnect(); };
   const offset =
     sustained && offsetSeconds
       ? source.loopStart
       : Math.min(offsetSeconds, Math.max(0, buffer.duration - 0.05));
   source.start(time, offset);
   source.stop(time + hold + release + 0.01);
-  return [source];
+  return pop && !offsetSeconds && !ornamental
+    ? [source, ...syllableNoise(context, destination, note, time, attackVolume, hold)]
+    : [source];
 }
 
 function click(
@@ -558,7 +630,7 @@ export class PlaybackEngine {
   onOutputProblem?: (message: string) => void;
   private prepareEvents(project: ScoreProject) {
     this.events = project.parts
-      .flatMap((part) => performanceNotes(part, project.tempo, project.measures * quarterBeats(project), project.key).filter((note) => note.midi !== null).map((note) => ({ part, note })))
+      .flatMap((part) => soundingNotes(project, part).filter((note) => note.midi !== null).map((note) => ({ part, note })))
       .sort((a, b) => a.note.start - b.note.start);
   }
   private resetIndex() {
@@ -775,9 +847,9 @@ export class PlaybackEngine {
     this.track([osc]); osc.start(at); osc.stop(at + .48);
     this.scheduleIdleSuspend();
   }
-  async audition(part: ScorePart, midi: number) {
+  async audition(part: ScorePart, midi: number, vocalDelivery?: NoteEvent['vocalDelivery']) {
     const context = await this.ready();
-    if (part.role !== 'percussion') await decodeSample(context, bankFor(part), midi);
+    if (part.role !== 'percussion' && !vocalDelivery) await decodeSample(context, ...sampleFor(part, midi));
     const preview = context.createGain();
     preview.gain.value = this.mixerLevels.get(part.id) ?? (part.muted ? 0 : part.volume);
     preview.connect(this.master!);
@@ -786,7 +858,7 @@ export class PlaybackEngine {
         context,
         preview,
         part,
-        { id: 'preview', midi, start: 0, duration: 1, velocity: 0.6 },
+        { id: 'preview', midi, vocalDelivery, start: 0, duration: 1, velocity: 0.6 },
         context.currentTime + 0.01,
         0.45,
       ),
@@ -864,7 +936,7 @@ export async function renderProjectAudioBuffer(
     panner.pan.value = part.pan ?? 0;
     gain.connect(panner);
     panner.connect(master);
-    for (const note of performanceNotes(part, project.tempo, project.measures * quarterBeats(project), project.key))
+    for (const note of soundingNotes(project, part))
       scheduleNote(
         context,
         gain,
@@ -890,11 +962,15 @@ export async function renderOnsetPreviewBuffers(project: ScoreProject, part: Sco
     written: new OfflineAudioContext(1, frames, sampleRate),
     measured: new OfflineAudioContext(1, frames, sampleRate),
   };
-  const notes = performanceNotes(part, project.tempo, project.measures * quarterBeats(project), project.key)
+  const notes = soundingNotes(project, part)
     .filter(note => note.midi !== null && note.start < clip.to && note.start + note.duration > clip.from);
-  const bank = bankFor(part);
-  const pitches = new Set(notes.flatMap(note => note.midi === null ? [] : [note.midi]));
-  await decodeAll(contexts.written, [...pitches].map(midi => [bank, midi]));
+  const needed = new Map<string, [string, number]>();
+  for (const note of notes) {
+    if (note.midi === null || note.vocalDelivery || part.role === 'percussion') continue;
+    const key = sampleFor(part, note.midi, note.lyric);
+    needed.set(key.join(':'), key);
+  }
+  await decodeAll(contexts.written, [...needed.values()]);
   const recordedDuration = clip.gesture.durationBeats * 60 / (project.originalAudio?.tempo ?? project.tempo);
   const scheduledDuration = clock.seconds(clip.note.start + clip.note.duration) - clock.seconds(clip.note.start);
   const points = onsetPreviewEnvelope(clip.gesture, recordedDuration, scheduledDuration);

@@ -2,14 +2,14 @@ import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { SpeakerHigh } from '@phosphor-icons/react';
 import { beatsPerBar, pitchName } from '../../../lib/music';
 import { reviewKindLabels, sameIssue, type ReviewIssue } from '../../../lib/noteInput';
-import type { ScorePart, ScoreProject } from '../../../lib/types';
+import type { NoteEvent, ScorePart, ScoreProject } from '../../../lib/types';
 
 const pageSize = 30;
 
 /** Browsing moves only the list cursor. Activation uses the same route as [ and ]. */
 export function ReviewNoteQueue({ rows, project, position, onLocate, onListen, onEdit }: {
   rows: ReviewIssue[]; project: ScoreProject; position: number; onLocate: (issue: ReviewIssue) => void;
-  onListen: (part: ScorePart, midi: number) => void; onEdit: () => void;
+  onListen: (part: ScorePart, midi: number, delivery?: NoteEvent['vocalDelivery']) => void; onEdit: () => void;
 }) {
   const [cursor, setCursor] = useState<ReviewIssue>();
   const [opened, setOpened] = useState<ReviewIssue>();
@@ -82,7 +82,7 @@ export function ReviewNoteQueue({ rows, project, position, onLocate, onListen, o
           return <div className="queue-row" role="option" aria-selected={n === active} id={`${id}-${n}`}
             aria-posinset={n + 1} aria-setsize={rows.length} data-index={n} key={n} onClick={() => open(row)}>
             <span>{voice && `${voice.shortName} · `}第 {row.measure} 小节</span>
-            <b>{target && (target.midi === null ? '休止' : pitchName(target.midi))} <small>{reviewKindLabels[row.kind]}</small></b>
+            <b>{target && (target.midi === null ? '休止' : target.vocalDelivery ? '念白' : pitchName(target.midi))} <small>{reviewKindLabels[row.kind]}</small></b>
           </div>;
         })}
       </div>
@@ -90,7 +90,7 @@ export function ReviewNoteQueue({ rows, project, position, onLocate, onListen, o
     {detail && <div className="queue-detail" aria-label="校对详情">
       <p>{part && `${part.name} · `}第 {detail.measure} 小节{note && `，第 ${+(note.start % bar + 1).toFixed(3)} 拍`}</p>
       <p>{detail.message}</p>
-      {part && pitch != null && <button type="button" onClick={() => onListen(part, pitch)}><SpeakerHigh size={14}/>试听音高</button>}
+      {part && pitch != null && <button type="button" onClick={() => onListen(part, pitch, note?.vocalDelivery)}><SpeakerHigh size={14}/>{note?.vocalDelivery ? '试听念白' : '试听音高'}</button>}
       {note && <button type="button" onClick={() => { open(detail); onEdit(); }}>编辑音符</button>}
       <button type="button" onClick={() => { setOpened(undefined); list.current?.focus({ preventScroll: true }); }}>回到队列</button>
     </div>}

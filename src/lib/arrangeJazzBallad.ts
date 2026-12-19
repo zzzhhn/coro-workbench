@@ -1,3 +1,4 @@
+import { hasPitch, vocalPitchRange } from './vocalDelivery';
 import { inferChords, inspectArrangement, recommendLeadPart } from './arrange';
 import { validWrittenSections } from './arrangementEngines';
 import { breathLength, leadClearings, leadShelter, type BeatWindow } from './balladPhraseWindows';
@@ -38,7 +39,7 @@ function inferSections(measures: number, barLength: number, lead: NoteEvent[], c
   for (let i = 0; i + 4 <= bars.length; i++) {
     const phrase = bars.slice(i, i + 4);
     if (phrase.some(b => !b.active) || phrase.reduce((n, b) => n + b.attacks.length, 0) < 12) continue;
-    const signature = JSON.stringify(phrase.map(b => [b.harmony, b.attacks.map(n => [n.midi, Math.round((n.start - b.start) * 4)])]));
+    const signature = JSON.stringify(phrase.map(b => [b.harmony, b.attacks.map(n => [hasPitch(n) ? n.midi : null, Math.round((n.start - b.start) * 4)])]));
     const previous = signatures.get(signature) ?? [];
     for (const match of previous.filter(j => j + 4 <= i)) {
       for (let offset = 0; offset < 4; offset++) { refrainBars.add(i + offset); refrainBars.add(match + offset); }
@@ -128,7 +129,7 @@ function voicingOptions(slot: Slot, localLead: NoteEvent[], sourcePhrasing: bool
 }
 
 function voiceHarmony(slots: Slot[], lead: NoteEvent[], sourcePhrasing: boolean) {
-  const rows = slots.map(slot => voicingOptions(slot, lead.filter(n => n.start < slot.end && endOf(n) > slot.start), sourcePhrasing));
+  const rows = slots.map(slot => voicingOptions(slot, lead.filter(n => hasPitch(n) && n.start < slot.end && endOf(n) > slot.start), sourcePhrasing));
   const paths: Array<Array<{ cost: number; previous: number }>> = [];
   for (const [i, row] of rows.entries()) {
     if (!row.length) throw new Error(`和弦 ${slots[i].symbol} 无法安排在当前的 SATB 音域内。`);
@@ -241,7 +242,7 @@ function sourceJazzCues(slot: Slot, nextSlot: Slot | undefined, from: number, to
 }
 
 function chooseSopranoPitch(slot: Slot, voicing: Voicing, lead: NoteEvent[], start: number, end: number) {
-  const active = lead.filter(note => note.start < end - epsilon && endOf(note) > start + epsilon);
+  const active = lead.filter(note => hasPitch(note) && note.start < end - epsilon && endOf(note) > start + epsilon);
   const clear = (pitch: number) => active.every(note => Math.abs(note.midi! - pitch) !== 1);
   if (clear(voicing[0])) return voicing[0];
   const [low, high] = voices.S.range;
@@ -392,7 +393,7 @@ export function arrangeJazzBallad(source: ScoreProject, options: ArrangementOpti
   };
   const solo: ScorePart = { ...structuredClone(original), id: 'solo', name: 'Solo · 主唱', shortName: 'Solo',
     instrument: 'choir_aahs', role: 'lead', roleSource: 'manual', program: 52, color: '#b35c42', notes: lead,
-    muted: false, solo: false, volume: 0.90, pan: 0, range: [Math.min(...lead.map(n => n.midi!)), Math.max(...lead.map(n => n.midi!))] };
+    muted: false, solo: false, volume: 0.90, pan: 0, range: vocalPitchRange(lead) };
   const breathStats: Record<string, ReturnType<typeof planVocalBreaths>> = {};
   const targetPhrase = options.difficulty === 'easy' ? 8 : options.difficulty === 'advanced' ? 11 : 9;
   const backing = voiceKeys.map((key): ScorePart => {

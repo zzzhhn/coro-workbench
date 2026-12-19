@@ -1,3 +1,4 @@
+import { hasPitch } from './vocalDelivery';
 import type { ArrangementOptions, ScorePart, ScoreProject } from './types';
 import { beatsPerBar, validateProject } from './music';
 import { arrangeV2 } from './arrangeV2';
@@ -33,7 +34,7 @@ export function chantSourceOptions(project: ScoreProject, leadPartId?: string): 
   const options: ChantSourceOption[] = [];
   for (const part of project.parts) {
     if (part.role === 'percussion' || part.id === leadPartId) continue;
-    const pitched = part.notes.filter((note) => note.midi !== null);
+    const pitched = part.notes.filter(hasPitch);
     if (!pitched.length) continue;
     const staves = staffNumbers(part);
     if (staves.length > 1) {
@@ -78,7 +79,7 @@ function evidenceSource(source: ScoreProject, ids: string[], transpose: number):
       id,
       staves: undefined,
       notes: part.notes
-        .filter((note) => note.midi !== null && (staff === undefined || (note.staff ?? staves[0]) === staff))
+        .filter((note) => hasPitch(note) && (staff === undefined || (note.staff ?? staves[0]) === staff))
         .map((note) => ({ ...note, midi: note.midi! + transpose, staff: undefined })),
     };
   });

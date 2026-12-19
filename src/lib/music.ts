@@ -1,4 +1,5 @@
 import { lookupSymbol, signatureAt, validStaffSymbol } from './symbolTools';
+import { canSpeak } from './vocalDelivery';
 import { frozenFormPlan } from './auditionPlan';
 import { arrangementMethods, validEnsemble, validWrittenSections } from './arrangementEngines';
 import * as ToneMidi from '@tonejs/midi';
@@ -317,6 +318,11 @@ export function validateProject(project: ScoreProject): string[] {
       ids.add(note.id);
       if (note.midi !== null && (!Number.isInteger(note.midi) || note.midi < 0 || note.midi > 127)) {
         problems.push(`${part.name}: 音高必须为 MIDI 0–127 或休止符。`);
+        break;
+      }
+      if (note.vocalDelivery !== undefined && (note.vocalDelivery !== 'spoken' ||
+          part.role === 'percussion' || !canSpeak(note))) {
+        problems.push(`${part.name} 的念白标记只能用于没有装饰音或琶音的发声音符。`);
         break;
       }
       if (note.restMidi !== undefined && (!Number.isInteger(note.restMidi) || note.restMidi < 0 || note.restMidi > 127)) {
@@ -1148,7 +1154,9 @@ export function toAbc(
             else if (!invisibleSpacer && segment.tripletSize) prefix += `(3:2:${segment.tripletSize}`;
             const duration = abcDuration(invisibleSpacer ? segment.duration : segment.notatedDuration ?? segment.duration);
             const pitchedTokens = pitches.map((note) =>
-              part.role === 'percussion'
+              note.vocalDelivery === 'spoken'
+                ? '!style=x!' + (writtenClef === 'bass' ? 'D,' : writtenClef === 'alto' ? 'C' : 'B')
+              : part.role === 'percussion'
                 ? drumPitch(note.midi!, printedKit)
                 : abcPitch(note, writtenKey, accidentals, Math.abs(note.start - segment.start) < EPSILON, writtenClef === 'treble8' ? 1 : 0),
             );
@@ -1617,7 +1625,10 @@ function xmlNote(
   let pitch = measureRest ? '<rest measure="yes"/>' : '<rest/>';
   const octave = note && symbolOctaveOffset(part, note);
   let accidental = '';
-  if (pitched) {
+  if (pitched && note?.vocalDelivery === 'spoken') {
+    const [step, octave] = part.clef === 'bass' ? ['D', 3] : part.clef === 'alto' ? ['C', 4] : ['B', 4];
+    pitch = `<unpitched><display-step>${step}</display-step><display-octave>${octave}</display-octave></unpitched>`;
+  } else if (pitched) {
     // MusicXML pitches are performed values; octave-shift states how to print
     // them. The note ID retains an exact written MIDI for a native round trip.
     const unshifted = notePitchSpelling(note!, key)!;
@@ -1676,7 +1687,7 @@ function xmlNote(
   const notations = tiedNotation + slurs + tupletNotation + articulation + ornament + fermata + arpeggio
     + graceSlurEnds.map(number => `<slur type="stop" number="${number}"/>`).join('')
     + (note && !tiedFrom ? connections?.symbols.get(note.id) ?? '' : '');
-  const head = part.role === 'percussion' && pitched ? drumNotehead(note!.midi!) : 'normal';
+  const head = note?.vocalDelivery === 'spoken' ? 'x' : part.role === 'percussion' && pitched ? drumNotehead(note!.midi!) : 'normal';
   const octaveId = note && octave ? `coro-octave-${part.id}-${Array.from(String(voice)).map(c => c.codePointAt(0)!.toString(16)).join('-')}-${Math.round(segment.start * divisions)}-m${note.midi}` : undefined;
   const ref = octaveId ? ` id="${octaveId}"` : printedKit && !tiedFrom && note?.sourceRef?.startsWith('pdf-drum-')
     ? ` id="${xmlText(note.sourceRef)}"` : '';
@@ -2402,6 +2413,10 @@ export function fromMusicXml(xml: string): ScoreProject {
           let writtenPitch: WrittenPitch | undefined;
           const pitch = named(kids(node), 'pitch');
           const unpitched = named(kids(node), 'unpitched');
+          // A speaking voice and a kit can both use an x head. Respect kit
+          // channels, mappings and clefs. A pitched x by itself is not speech.
+          const spoken = unpitched && !pitch && part.role !== 'percussion' &&
+            (childText(node, 'notehead') === 'x' || /vocal|choir|voice|solo|soprano|alto|tenor|人声|主唱|念白/i.test(part.name));
           if (pitch) {
             const step = childText(pitch, 'step') as WrittenPitch['step'];
             const alter = childNumber(pitch, 'alter', 0);
@@ -2419,6 +2434,10 @@ export function fromMusicXml(xml: string): ScoreProject {
                 (writtenAlter === 2 && mark === 'sharp-sharp') || (writtenAlter === -2 && mark === 'double-flat');
               writtenPitch = { step, octave, alter: writtenAlter, ...(explicit ? { explicit } : {}) };
             }
+          } else if (spoken) {
+            // MusicXML has no original detector estimate. Use a comfortable
+            // starting pitch only if the editor converts this back to singing.
+            midi = part.clef === 'bass' || part.clef === 'treble8' ? 55 : 64;
           } else if (unpitched) {
             const instrumentId = attrs(named(kids(node), 'instrument'))['@_id'];
             const drumDefinition = instrumentById.get(instrumentId) ?? midiInstrument;
@@ -2513,6 +2532,7 @@ export function fromMusicXml(xml: string): ScoreProject {
             const note: NoteEvent = {
               id: newId('note'),
               midi,
+              ...(spoken ? { vocalDelivery: 'spoken' } : {}),
               ...(writtenPitch ? { writtenPitch } : {}),
               ...(graceBefore ? { graceBefore } : {}),
               start: absoluteStart,
@@ -2715,6 +2735,12 @@ export function toMidi(project: ScoreProject, partIds?: string[]): Uint8Array {
   midi.header.meta.push({ ticks: 0, type: 'text', text: encodeMidiText(`Coro | ${project.composer}`) });
   midi.header.update();
   let channel = 0;
+  // SMF has no spoken-note primitive. A quiet, short side-stick cue is
+  // preferable to playing an uncertain note on a singer's melodic channel.
+  // Keep its gain independent of VP and avoid re-striking an existing drum.
+  const kitKeys = new Set(parts.filter(part => part.role === 'percussion').flatMap(p => p.notes.map(n => n.midi)));
+  const cue = [37, 75, 76, 77, 69, 70].find(key => !kitKeys.has(key));
+  const speech = new Map<number, number>();
   parts.forEach((part) => {
     const track = midi.addTrack();
     track.name = encodeMidiText(part.name);
@@ -2729,15 +2755,29 @@ export function toMidi(project: ScoreProject, partIds?: string[]): Uint8Array {
     track.endOfTrackTicks = Math.round(project.measures * beatsPerBar(project) * midi.header.ppq);
     midiPerformanceNotes(part, project.tempo, project.measures * beatsPerBar(project), project.key)
       .filter((note) => note.midi !== null && note.velocity > 0)
-      .forEach((note) =>
+      .forEach((note) => {
+        if (note.vocalDelivery === 'spoken') {
+          const tick = Math.round(note.start * midi.header.ppq);
+          speech.set(tick, Math.max(speech.get(tick) ?? 0, note.velocity * part.volume * .55));
+          return;
+        }
         track.addNote({
           midi: note.midi!,
           ticks: Math.round(note.start * midi.header.ppq),
           durationTicks: Math.max(1, Math.round(note.duration * noteGateRatio(note) * midi.header.ppq)),
           velocity: Math.min(1, (note.dynamic ? notePlaybackLevel(note) : note.velocity) * noteAttackAccent(note)),
-        }),
-      );
+        });
+      });
   });
+  if (speech.size) {
+    if (cue === undefined) throw Error('鼓轨已占用念白提示音，请分部导出 MIDI 或使用 MusicXML。');
+    const track = midi.addTrack();
+    track.channel = 9;
+    track.name = encodeMidiText('念白节奏');
+    const steps = [...speech.keys()].sort((a,b) => a-b);
+    steps.forEach((ticks, i) => track.addNote({ midi: cue, ticks, velocity: speech.get(ticks)!,
+      durationTicks: Math.min(Math.round(midi.header.ppq / 12), (steps[i+1] ?? Infinity) - ticks) }));
+  }
   // @tonejs/midi 2.0.28 adds rather than subtracts 7 when encoding fifths.
   // Write the standard SMF key event ourselves; minor keys use relative-major fifths.
   const raw = parseMidi(midi.toArray());

@@ -1,3 +1,4 @@
+import { hasPitch } from './vocalDelivery';
 import { arrangementMethods } from './arrangementEngines';
 import { arrangeWrittenChoir } from './writtenChoir';
 import { arrangeGroove } from './arrangeGroove';
@@ -112,7 +113,7 @@ export function recommendLeadPart(project: ScoreProject): ScorePart | undefined 
       const humanLead =
         part.role === 'lead' &&
         (roleSource === 'manual' || (roleSource !== 'model' && project.source.kind !== 'audio'));
-      const pitches = notes.map((note) => note.midi!);
+      const pitches = notes.filter(hasPitch).map(note => note.midi);
       return {
         part,
         notes,
@@ -225,7 +226,7 @@ function pitchHistogram(project: ScoreProject, start: number, end: number): numb
   for (const part of project.parts) {
     if (part.role === 'percussion') continue;
     for (const note of part.notes) {
-      if (note.midi === null || !overlaps(note, start, end)) continue;
+      if (!hasPitch(note) || !overlaps(note, start, end)) continue;
       const duration = Math.min(end, note.start + note.duration) - Math.max(start, note.start);
       histogram[pitchClass(note.midi)] +=
         duration * (note.velocity || 0.6) * (part.role === 'bass' ? 1.5 : 1);
@@ -280,7 +281,7 @@ export function inferChords(project: ScoreProject): ChordEvent[] {
     const bassNotes = project.parts
       .filter((part) => part.role === 'bass')
       .flatMap((part) => part.notes)
-      .filter((note) => note.midi !== null && overlaps(note, start, start + barLength))
+      .filter((note) => hasPitch(note) && overlaps(note, start, start + barLength))
       .sort((a, b) => a.start - b.start || a.midi! - b.midi!);
     const bass = bassNotes[0]?.midi;
     const ranked: Array<{
@@ -618,10 +619,10 @@ function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, inte
     range: [...(options.difficulty === 'easy' ? definition.easyRange : definition.range)],
   }));
   const leadRange = parts[0].range!;
-  const melodyPitches = melody.notes.map((note) => note.midi!);
+  const melodyPitches = melody.notes.filter(hasPitch).map(note => note.midi);
   const octaveShifts = [-36, -24, -12, 0, 12, 24, 36];
   const scoreOctave = (shift: number) =>
-    melody.notes.reduce(
+    melody.notes.filter(hasPitch).reduce(
       (sum, note) =>
         sum +
         (Math.max(0, leadRange[0] - note.midi! - shift) + Math.max(0, note.midi! + shift - leadRange[1])) *
@@ -635,8 +636,8 @@ function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, inte
   let folded = 0;
   const sourceIdByCopy = new Map<string, string>();
   parts[0].notes = melody.notes.map((note) => {
-    const intended = note.midi! + octave;
-    const midi = clampRegister(intended, leadRange);
+    const intended = note.midi! + (note.vocalDelivery ? 0 : octave);
+    const midi = note.vocalDelivery ? intended : clampRegister(intended, leadRange);
     if (midi !== intended) folded++;
     const { staff: _staff, voice: _voice, dynamicScope: _scope, ...musicalNote } = note;
     const id = newId('lead');
@@ -697,7 +698,7 @@ function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, inte
     if (end <= start + EPSILON) continue;
     const chord = sourceChordAt(project.chords, start, end);
     if (!chord) continue;
-    const leadNotes = parts[0].notes.filter((note) => overlaps(note, start, end));
+    const leadNotes = parts[0].notes.filter((note) => hasPitch(note) && overlaps(note, start, end));
     const leadFloor = leadNotes.length
       ? Math.min(...leadNotes.map((note) => note.midi!))
       : median(melodyPitches) + octave;
@@ -849,7 +850,7 @@ export function inspectArrangement(project: ScoreProject): ArrangementReport {
   const breathing: NonNullable<ArrangementReport['breathing']> = [];
   const ranges = parts.map((part) => {
     const notes = part.notes.filter((note) => note.midi !== null);
-    const pitches = notes.map((note) => note.midi!);
+    const pitches = notes.filter(hasPitch).map(note => note.midi);
     const range = part.range;
     const violations = range ? pitches.filter((pitch) => pitch < range[0] || pitch > range[1]).length : 0;
     if (violations)
@@ -858,7 +859,8 @@ export function inspectArrangement(project: ScoreProject): ArrangementReport {
       );
     let largeLeaps = 0;
     for (let index = 1; index < notes.length; index++) {
-      if (Math.abs(notes[index].midi! - notes[index - 1].midi!) > (part.role === 'bass' ? 12 : 9))
+      if (hasPitch(notes[index]) && hasPitch(notes[index - 1]) &&
+          Math.abs(notes[index].midi! - notes[index - 1].midi!) > (part.role === 'bass' ? 12 : 9))
         largeLeaps++;
       if (notes[index].start < notes[index - 1].start + notes[index - 1].duration - EPSILON)
         warnings.add(`${part.shortName} 存在重叠音，一个歌手无法同时唱两个音。`);
@@ -893,11 +895,11 @@ export function inspectArrangement(project: ScoreProject): ArrangementReport {
     const lower = backing[index];
     let crossings = 0;
     for (const note of lower.notes) {
-      if (note.midi === null) continue;
+      if (!hasPitch(note)) continue;
       if (
         upper.notes.some(
           (other) =>
-            other.midi !== null &&
+            hasPitch(other) &&
             overlaps(other, note.start, note.start + note.duration) &&
             other.midi < note.midi!,
         )

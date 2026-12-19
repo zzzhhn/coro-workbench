@@ -50,14 +50,18 @@ const soundingBar = (n: NoteEvent, bar: number) => Math.ceil((end(n) - 1e-6) / b
 const count = (notes: NoteEvent[], from: number, until: number) =>
   notes.filter((n) => n.start >= from && n.start < until).length;
 
+// An unpitched word can occupy an empty slot, but can't win a pitch comparison.
+const priority = (n: NoteEvent) => n.vocalDelivery === 'spoken' ? -1 : n.midi!;
+const readingOrder = (a: NoteEvent, b: NoteEvent) => a.start - b.start || priority(b) - priority(a);
+
 // Use the same highest sounding line for preview, five-person drafts and verification.
 // A lower, later backing attack must not interrupt a sustained lead.
 export function upperMelody(part: ScorePart) {
   const line: NoteEvent[] = [];
-  for (const n of part.notes.filter(sounding).sort((a, b) => a.start - b.start || b.midi - a.midi)) {
+  for (const n of part.notes.filter(sounding).sort(readingOrder)) {
     const held = line.at(-1);
     if (held && end(held) > n.start + 1e-6) {
-      if (held.start === n.start || held.midi! > n.midi) continue;
+      if (held.start === n.start || priority(held) > priority(n)) continue;
       held.duration = n.start - held.start;
     }
     line.push({ ...n, staff: 1, voice: '1' });
@@ -75,7 +79,7 @@ function repeats(part: ScorePart, bar: number) {
   for (const n of part.notes.filter(sounding)) {
     const i = Math.floor(n.start / bar);
     const row = bars.get(i) ?? [];
-    row.push([Math.round((n.start % bar) * 24), n.midi, Math.round(n.duration * 24)].join('/'));
+    row.push([Math.round((n.start % bar) * 24), n.vocalDelivery ?? n.midi, Math.round(n.duration * 24)].join('/'));
     bars.set(i, row);
   }
   const seen = new Set<string>();
@@ -109,7 +113,7 @@ function repeatedIntro(project: ScoreProject, bar: number, starts: number) {
       project.parts.map((p) =>
         p.notes
           .filter((n) => sounding(n) && n.start >= from && n.start < from + half)
-          .map((n) => [n.start - from, n.midi, n.duration, n.lyric]),
+          .map((n) => [n.start - from, n.vocalDelivery ?? n.midi, n.duration, n.lyric]),
       ),
       project.chords
         .filter((c) => c.start >= from && c.start < from + half)
@@ -121,7 +125,7 @@ function repeatedIntro(project: ScoreProject, bar: number, starts: number) {
 export function analyzeSong(project: ScoreProject, lead: ScorePart) {
   const bar = beatsPerBar(project);
   const line = upperMelody(lead);
-  const all = lead.notes.filter(sounding).sort((a, b) => a.start - b.start || b.midi - a.midi);
+  const all = lead.notes.filter(sounding).sort(readingOrder);
   const layered = line.length < all.length || line.some((n, i) => n.duration !== all[i]?.duration);
   const brief = describeScore({ ...project, parts: [{ ...lead, notes: line }] }, lead.id);
   const others = project.parts.filter((p) => p.id !== lead.id);

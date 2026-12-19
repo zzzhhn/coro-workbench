@@ -2,6 +2,7 @@ import { metronomeGrid } from './audio';
 import { beatsPerBar } from './music';
 import type { NoteEvent, ScorePart, ScoreProject } from './types';
 import { planVocalBreaths } from './vocalBreathing';
+import { hasPitch } from './vocalDelivery';
 
 const EPS = 1e-6;
 const CUE = 'groove-s-cue-';
@@ -33,7 +34,7 @@ function ensembleContext(project: ScoreProject) {
     end: Math.min(chord.start + chord.duration, chords[i + 1]?.start ?? Infinity) }));
   const choir = [alto, tenor, bass].map(sounding);
   const inner = [alto, tenor].flatMap(sounding);
-  const leadNotes = sounding(lead);
+  const leadNotes = sounding(lead).filter(hasPitch);
   const weight = (t: number) => choir.filter(notes => notes.some(n => near(n.start, t))).length;
   const onsets = chords.map(c => ({ time: c.start, weight: weight(c.start) })).filter(o => o.weight > 0);
   const isOnset = (t: number) => onsets.some(o => near(o.time, t));

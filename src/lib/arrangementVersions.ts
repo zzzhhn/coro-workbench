@@ -248,7 +248,7 @@ function verifyDraft(source: ScoreProject, project: ScoreProject, current?: Scor
   }
   expected = expected.filter(sounding).sort((a,b)=>a.start-b.start);
   const actual = [...solo.notes, ...groupMelody(source, project)].filter(sounding).sort((a,b)=>a.start-b.start);
-  if (expected.length !== actual.length || expected.some((n,i) => n.midi !== actual[i].midi ||
+  if (expected.length !== actual.length || expected.some((n,i) => n.midi !== actual[i].midi || n.vocalDelivery !== actual[i].vocalDelivery ||
       Math.abs(n.start-actual[i].start)>1e-5 || Math.abs(n.duration-actual[i].duration)>1e-5 ||
       (n.lyric ?? '') !== (actual[i].lyric ?? ''))) throw Error('主旋律与原谱未对齐，请先确认主旋律声部。');
   for (const p of project.parts) {
@@ -279,7 +279,7 @@ function rehearsalCost(project: ScoreProject) {
       if (onsets.has(Math.round(n.start*48))) echoes++;
       if (i && Math.abs(n.midi-notes[i-1].midi) > 9) cost++;
       if (i>=3 && [1,2,3].every(d => notes[i-d].midi===n.midi && notes[i-d].duration===n.duration)) cost+=.12;
-      if (melody.some(m => m.start < n.start+n.duration && m.start+m.duration > n.start &&
+      if (!n.vocalDelivery && melody.some(m => !m.vocalDelivery && m.start < n.start+n.duration && m.start+m.duration > n.start &&
         Math.abs(m.midi-n.midi)===1)) cost+=.6;
     }
     cost += Math.max(0, echoes/notes.length - .75)*8;

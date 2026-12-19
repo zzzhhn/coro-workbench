@@ -1,3 +1,4 @@
+import { hasPitch } from './vocalDelivery';
 import type { ArrangementPlan, ArrangementSectionPlan, NoteEvent } from './types';
 import type { BackgroundVoice, PhraseAttack } from './phraseTexture';
 
@@ -72,9 +73,9 @@ export function planBackgroundContinuity(
     const section = sectionAt(first.start);
     if (!section) continue;
     const phraseNotes = episode.flatMap(p => p.notes);
-    const leadCenter = median(phraseNotes.map(n => n.midi!));
+    const leadCenter = median(phraseNotes.filter(hasPitch).map(n => n.midi));
     const ranked = (['S', 'A', 'T'] as Upper[]).sort((a, b) =>
-      Math.abs(register[b] - leadCenter) - Math.abs(register[a] - leadCenter));
+      leadCenter === undefined ? 0 : Math.abs(register[b] - leadCenter) - Math.abs(register[a] - leadCenter));
     const motionVoice = ranked[0], supportVoice = ranked[1], answerVoice = ranked[2];
     // A source-derived motif is remembered through subsequent phrases. Its cycle
     // retains gaps and never stretches to fit the next singer's syllable timings.

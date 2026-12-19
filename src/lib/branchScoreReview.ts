@@ -16,6 +16,7 @@ function validLine(value:unknown, limit:number, duration:number): value is Branc
   let end=0;
   return value.every(n=>{
     if (!n || typeof n.id!=='string' || !n.id.length || n.id.length>1000 || seen.has(n.id) ||
+        (n.vocalDelivery !== undefined && n.vocalDelivery !== 'spoken') ||
         !Number.isInteger(n.midi) || n.midi<0 || n.midi>127 || !Number.isFinite(n.start) ||
         n.start<0 || n.start<end-1e-6 || !Number.isFinite(n.duration) || n.duration<=0 ||
         n.start+n.duration>limit+1e-6 || !Number.isSafeInteger(n.sourceStartMs) || !Number.isSafeInteger(n.sourceEndMs) ||
@@ -67,5 +68,6 @@ export function vocalLineProject(source:ScoreProject,data:ReviewClock,side:Vocal
     key:data.key,timeSignature:data.timeSignature,tempo:data.bpm,measures:source.measures,chords:[],
     source:{kind:'manual',warnings:[]},parts:[{id:`branch-${side}`,name:label,shortName:'',clef:'treble',role:'lead',
       program:52,instrument:'choir_aahs',color:'#55463d',muted:false,solo:false,volume:.92,pan:0,
-      notes:notes.map(({id,midi,start,duration})=>({id,midi,start,duration,velocity:.7,origin:'transcribed'}))}]};
+      notes:notes.map(({id,midi,start,duration,vocalDelivery})=>({id,midi,start,duration,velocity:.7,origin:'transcribed',
+        ...(vocalDelivery ? {vocalDelivery} : {})}))}]};
 }

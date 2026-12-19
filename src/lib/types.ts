@@ -45,6 +45,9 @@ export interface SourceTuplet {
 export interface NoteEvent {
   id: string;
   midi: number | null;
+  /** A spoken attack has rhythm and text but no pitch target. midi retains
+   * the reversible pitch proposal. null is reserved for a genuine rest. */
+  vocalDelivery?: 'spoken';
   writtenPitch?: WrittenPitch;
   /** Last pitch of a manually converted rest, restored when it becomes a note. */
   restMidi?: number;
@@ -229,6 +232,7 @@ export type SeparatorConflictReview =
 
 export interface BranchWrittenNote {
   id: string; midi: number; start: number; duration: number; sourceStartMs: number; sourceEndMs: number;
+  vocalDelivery?: NoteEvent['vocalDelivery'];
 }
 export type VocalReviewSide = 'lead'|'backing'|'x'|'y';
 export interface AnonymousDuetReview {

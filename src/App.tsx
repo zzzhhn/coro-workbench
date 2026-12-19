@@ -83,7 +83,9 @@ import {
   editId,
   insertNote,
   modifyNote,
+  setVocalDelivery,
 } from './lib/editor';
+import { isVocalStaff } from './lib/vocalDelivery';
 import {
   PlaybackEngine,
   readWaveform,
@@ -1018,7 +1020,9 @@ export default function App({
   const changeNote = (patch: Partial<NoteEvent>) => {
     if (!selection) return;
     try {
-      const next = modifyNote(project, selection, patch);
+      const next = 'vocalDelivery' in patch
+        ? setVocalDelivery(project, [selection], patch.vocalDelivery)
+        : modifyNote(project, selection, patch);
       updateProject(next);
       if (patch.start !== undefined) {
         const moved = next.parts.find((item) => item.id === selection.partId)?.notes
@@ -1145,6 +1149,12 @@ export default function App({
     },
     [project, spanTargets],
   );
+  const spanDelivery = useMemo(() => {
+    if (!spanTargets?.length || part.id !== spanTargets[0].partId || !isVocalStaff(part)) return;
+    const ids = new Set(spanTargets.map(target => target.noteId));
+    const attacks = part.notes.filter(n => n.midi !== null && ids.has(n.id));
+    if (attacks.length) return attacks.every(n => n.vocalDelivery) ? 'sung' : 'spoken';
+  }, [spanTargets, part]);
   const applyRhythm = (change: RhythmChange, what: string) => {
     if (!change.changed) {
       notify(`${what}：没有需要改动的音符。`);
@@ -1352,7 +1362,7 @@ export default function App({
     }
   };
   const applySelectedAccidental = (value: Accidental | 'key') => {
-    if (!selection || !selectedNote || part.role === 'percussion') return;
+    if (!selection || !selectedNote || selectedNote.vocalDelivery || part.role === 'percussion') return;
     try {
       const next = setNoteAccidental(project, selection, value);
       updateProject(next);
@@ -1393,7 +1403,7 @@ export default function App({
     const voice = note && voiceNumber(note);
     if (voice) setEntryVoice(voice as 1 | 2 | 3 | 4);
     stopPlayback(issue.beat ?? (target.measure - 1) * barLength);
-    const where = [`第 ${target.measure} 小节`, targetPart?.name, note?.midi != null && pitchName(note.midi)].filter(Boolean);
+    const where = [`第 ${target.measure} 小节`, targetPart?.name, note?.vocalDelivery ? '念白' : note?.midi != null && pitchName(note.midi)].filter(Boolean);
     if (!fromInspector) notify(`${where.join(' · ')} · ${issue.message}`);
   };
   const goToIssue = (direction: 1 | -1) => {
@@ -1449,6 +1459,7 @@ export default function App({
       .notes.find((n) => n.id === result.selection.noteId)!;
     Object.assign(newNote, {
       lyric: selectedNote.lyric,
+      vocalDelivery: selectedNote.vocalDelivery,
       dynamic: selectedNote.dynamic,
       articulation: selectedNote.articulation,
       ornament: selectedNote.ornament,
@@ -2122,7 +2133,7 @@ export default function App({
       }
       if (selectedNote && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
         event.preventDefault();
-        if (selectedNote.midi === null) return;
+        if (selectedNote.midi === null || selectedNote.vocalDelivery) return;
         const direction = event.key === 'ArrowUp' ? 1 : -1;
         // ↑↓ move one staff position in the key (the usual OMR line/space misread);
         // ⌥ is chromatic, ⇧ an octave.
@@ -2679,6 +2690,11 @@ export default function App({
               {project.parts.find((item) => item.id === spanTargets[0]?.partId)?.shortName} · {spanTargets.length} 个起音
             </strong>
             <span>⌥ 点击或 ⌥←→ 调整末尾</span>
+            {spanDelivery && <button type="button" onClick={() => {
+              try {
+                updateProject(setVocalDelivery(project, spanTargets, spanDelivery === 'spoken' ? 'spoken' : undefined));
+              } catch (error) { notify(cleanError(error), true); }
+            }}>{spanDelivery === 'spoken' ? '改为节奏念白' : '改为按音高唱'}</button>}
             {spanTargets.length === 3 && (
               <button type="button" onClick={() => reviewBeatTriplet(spanTargets)} title="保持整拍首尾，先比较两种唱法">一拍内三等分…</button>
             )}
@@ -3019,14 +3035,14 @@ export default function App({
         onChangePart={(patch) => updateProject(changePart(project, part.id, patch))}
         onDelete={removeNote}
         onDuplicate={duplicateSelected}
-        onAudition={(midi) => {
-          void engine.current?.audition(auditionPart(part, backgroundTimbre), midi).catch((error) => notify(cleanError(error), true));
+        onAudition={(midi, delivery) => {
+          void engine.current?.audition(auditionPart(part, backgroundTimbre), midi, delivery).catch((error) => notify(cleanError(error), true));
         }}
         reviewQueue={queue}
         reviewPosition={reviewPosition}
         onReviewLocate={issue => visitIssue(issue, true)}
-        onReviewListen={(voice, midi) => {
-          void engine.current?.audition(auditionPart(voice, backgroundTimbre), midi).catch(e => notify(cleanError(e), true));
+        onReviewListen={(voice, midi, delivery) => {
+          void engine.current?.audition(auditionPart(voice, backgroundTimbre), midi, delivery).catch(e => notify(cleanError(e), true));
         }}
         onSelect={selectNote}
         onLyricStep={stepLyric}

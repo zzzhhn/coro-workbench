@@ -1,3 +1,4 @@
+import { hasPitch } from './vocalDelivery';
 import { frozenFormPlan } from './auditionPlan';
 import { validWrittenSections } from './arrangementEngines';
 import { inspectArrangement } from './arrange';
@@ -56,7 +57,7 @@ function voicing(
       voice === 3 ? pc(pitch) === bassClass : scale.has(pc(pitch)),
     ),
   );
-  const activeSolo = solo.filter((note) => overlaps(note, chord.start, chord.start + chord.duration));
+  const activeSolo = solo.filter((note) => hasPitch(note) && overlaps(note, chord.start, chord.start + chord.duration));
   const weight = (pitch: number, i: number) => {
     const center = VOICES[i].center + (i === 0 && section.energy >= 4 ? section.energy - 3 : 0);
     const distance = previous ? Math.abs(previous[i] - pitch) : 0;

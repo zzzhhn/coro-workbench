@@ -1,3 +1,4 @@
+import { hasPitch, vocalPitchRange } from './vocalDelivery';
 import type {
   ArrangementOptions,
   ArrangementPlan,
@@ -110,7 +111,7 @@ function slotsInRange(chords: ChordEvent[], from: number, to: number): Slot[] {
 
 function skeleton(slots: Slot[], lead: NoteEvent[], previous?: number[]): number[][] {
   const candidates = slots.map((slot) => {
-    const leadHere = lead.filter((note) => overlaps(note, slot.start, slot.end));
+    const leadHere = lead.filter(note => hasPitch(note) && overlaps(note, slot.start, slot.end));
     const voicePitches = UPPER.map((voice) =>
       Array.from({ length: VOICES[voice].range[1] - VOICES[voice].range[0] + 1 }, (_, i) => VOICES[voice].range[0] + i).filter((pitch) => slot.pcs.includes(pc(pitch))),
     );
@@ -275,7 +276,7 @@ export function arrangeV2(source: ScoreProject, options: ArrangementOptions, sup
           const end = Math.min(hit.start + hit.duration, slot.end);
           if (end <= start + EPS) continue;
           const voice = hit.voice;
-          const sourceNote = leadNotes.find(note => note.id === hit.sourceIds.at(-1));
+          const sourceNote = leadNotes.find(note => hasPitch(note) && note.id === hit.sourceIds.at(-1));
           const countKey = `${voice}:${Math.floor(start / barLength)}`;
           const hitIndex = hitCounts.get(countKey) ?? 0;
           const previousStart = lastStarts.get(voice);
@@ -310,7 +311,7 @@ export function arrangeV2(source: ScoreProject, options: ArrangementOptions, sup
   const solo: ScorePart = {
     ...structuredClone(lead), id: 'solo', name: 'Solo · 主唱', shortName: 'Solo', instrument: 'choir_aahs', role: 'lead', roleSource: 'manual',
     program: 52, color: '#b35c42', notes: leadNotes.map((note) => ({ ...note, id: newId('solo') })), muted: false, solo: false, volume: 0.9, pan: 0,
-    range: [Math.min(...leadNotes.map((note) => note.midi!)), Math.max(...leadNotes.map((note) => note.midi!))],
+    range: vocalPitchRange(leadNotes),
   };
   relinkCopiedMelody(lead.notes, solo.notes, new Map(solo.notes.map((n, i) => [n.id, leadNotes[i].id])));
   const finish = (key: 'S' | 'A' | 'T' | 'B'): ScorePart => {
