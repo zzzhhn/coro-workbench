@@ -180,12 +180,16 @@ def test_signed_branch_job_and_pitch_clock_reach_arrangement_draft(tmp_path, mon
     a = result['source']['analysis']
     assert a['independentVocals']['phrases'][0]['notes'][0]['id'] == 'x'
     assert a['backingHarmony']['independentVocals']['notes'] == 1
+    assert a['quality']['independentVocalStatus'] == 'measured'
     assert result['parts'] == p['parts']
     assert 'independentVocals' not in p['source']['analysis']
     for key, invalid in [('bpm', 125), ('uploadSha256', 'e'*64), ('steps', 2)]:
         atomic_json(tmp_path/'branch-scores/result.json', {**pair, **header, key: invalid})
         with pytest.raises(ValueError):
             analyze(tmp_path, p, signals, lambda: None)
+    retry = backing_harmony.finish_phrases(tmp_path, result, status)['source']['analysis']
+    assert retry['quality']['independentVocalStatus'] == 'unavailable'
+    assert 'independentVocals' not in retry
 
 
 def test_spoken_timing_can_carry_a_sung_partner_without_turning_speech_into_pitch():

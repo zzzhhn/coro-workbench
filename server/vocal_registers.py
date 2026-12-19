@@ -218,7 +218,9 @@ def _guides(region, backing, origin, beat):
 
 
 def _in_span(frames, start, stop):
-    return sum(start*FPS <= f+2 < stop*FPS for f in frames)
+    # Live score boundaries may be NumPy scalars. Summing np.bool_ produces
+    # an int64 that cannot be saved with the foreground evidence.
+    return sum(1 for f in frames if start*FPS <= f+2 < stop*FPS)
 
 
 def _continues(region, t, u):

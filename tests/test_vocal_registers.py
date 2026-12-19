@@ -1,11 +1,13 @@
 """Sung octave layers must be audible independently of a model's register choice."""
 from copy import deepcopy
+import json
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import soundfile as sf
 
-from server.vocal_registers import measure, reconcile
+from server.vocal_registers import measure, reconcile, record
 
 GRID = {'bpm': 120, 'offsetSeconds': -.5}
 BACKING = [{'id': 'pad', 'midi': 57, 'start': 2., 'duration': 3., 'origin': 'transcribed',
@@ -61,6 +63,83 @@ def test_find_foreground_from_sound_not_register_or_model(tmp_path, front, print
     assert pair['main'] == front and pair['support'] == 126-front
     assert .62 < pair['start'] < .90 and 1.67 < pair['end'] < 1.96
     assert pair['anchors'] == ['m']
+
+
+def test_live_quantizer_and_reopened_score_persist_same_register_evidence(tmp_path):
+    """A shorter lead clips a longer guide at a computed beat, before JSON conversion."""
+    from server.singing_score import infer_score_rhythm
+    from server.storage import atomic_json, read_json
+    from server.vocal_layers import _pads
+
+    live = infer_score_rhythm([dict(id='lead', midi=57, start=.75, end=1.75)], GRID, [])
+    regions = measure(*fixture(tmp_path), live[0], GRID)
+    saved = []
+    for notes, clock in [live, json.loads(json.dumps(live))]:
+        melody, audit = reconcile(notes, clock, GRID, regions, BACKING)
+        assert melody[0]['midi'] == 69
+        report = {}
+        record(report, audit)
+        path = tmp_path / 'quality-evidence.json'
+        atomic_json(path, {'foregroundPath': report})
+        stored = read_json(path)['foregroundPath']['stereoRegisters']
+        pair, = stored['pairs']
+        assert pair['guide']['start'] + pair['guide']['duration'] <= 4.5
+        layers = _pads(stored, melody, BACKING, {'backing': BACKING})
+        assert [n['midi'] for p in layers for n in p['notes']] == [57]
+        saved.append((stored, layers))
+    assert saved[0] == saved[1]
+
+
+@pytest.mark.parametrize('fail_write', [False, True])
+def test_foreground_explanation_requires_a_persisted_decision(tmp_path, monkeypatch, fail_write):
+    from server import branch_score_review, group_response, lead_phrase_review, vocal_focus
+    from server.separator_stems import file_sha256
+    from server.singing_score import infer_score_rhythm
+    from server.storage import atomic_json, read_json
+
+    notes, clock = infer_score_rhythm([dict(id='lead', midi=57, start=.75, end=1.75)], GRID, [])
+    part = dict(id='game-vocals', role='lead', notes=notes)
+    project = dict(parts=[part], measures=2, source=dict(warnings=[], analysis=dict(
+        rhythm=GRID, backingHarmony={'status': 'complete'}, transforms=['initial'], quality={})))
+    folder = tmp_path/'branch-scores'
+    folder.mkdir()
+    (tmp_path/'game').mkdir()
+    path = folder/'vocals-fcpe.npz'
+    np.savez(path, time=[], f0=[], activation=[])
+    atomic_json(folder/'notation.json', dict(notes=notes, contourSha256=file_sha256(path), details=dict(timing=clock)))
+    atomic_json(tmp_path/'quality-evidence.json', {})
+    atomic_json(tmp_path/'game/score-evidence.json', dict(summary={}, details=dict(timing=clock)))
+    vox, mix = fixture(tmp_path)
+    vox.rename(tmp_path/'stem-vocals.wav')
+    mix.rename(tmp_path/'analysis.wav')
+    branch = {branch_score_review.FIELD: dict(status='ready', backing=BACKING)}
+    monkeypatch.setattr(branch_score_review, 'recognize', lambda *a: {'source': {'analysis': branch}})
+    monkeypatch.setattr(lead_phrase_review, '_envelope', lambda *a: (np.ones(300), .01))
+    monkeypatch.setattr(lead_phrase_review, 'mixed_vocal_contour', lambda *a: None)
+    monkeypatch.setattr(vocal_focus, 'samples', lambda *a: [])
+    monkeypatch.setattr(vocal_focus, '_spectrum', lambda *a: [])
+    monkeypatch.setattr(vocal_focus, 'choose_line', lambda *a: (notes, clock, dict(
+        status='measured', foregroundUsed=1, phaseSeconds=0, withheld=[], replaced=[])))
+    monkeypatch.setattr(vocal_focus, 'mark_narration', lambda *a, **k: (notes, []))
+    monkeypatch.setattr(group_response, 'group_entries', lambda *a: [])
+    if fail_write:
+        def fail(*args):
+            raise OSError('storage unavailable')
+        monkeypatch.setattr(vocal_focus, 'atomic_json', fail)
+    result = vocal_focus.resolve_foreground(tmp_path, project, {'mode': 'arrangement'},
+                                            SimpleNamespace(check_cancelled=lambda: None))
+    info = result['source']['analysis']
+    assert info['quality']['foregroundStatus'] == ('unavailable' if fail_write else 'measured')
+    assert result['parts'][0]['notes'][0]['midi'] == (57 if fail_write else 69)
+    assert project['parts'][0]['notes'][0]['midi'] == 57
+    if fail_write:
+        assert info['transforms'] == ['initial']
+        assert 'stereoRegisterVersion' not in info['quality']
+    else:
+        quality = read_json(tmp_path/'quality-evidence.json')['foregroundPath']
+        receipt = read_json(tmp_path/'game/score-evidence.json')['details']['foregroundPath']
+        assert quality['stereoRegisters'] == receipt['stereoRegisters']
+        assert receipt['stereoRegisters']['changes'] == [dict(noteId='lead', before=57, after=69)]
 
 
 @pytest.mark.parametrize('issue', ['single', 'mono', 'delayed', 'partial', 'different', 'no mix support'])

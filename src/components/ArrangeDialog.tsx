@@ -221,6 +221,10 @@ export default function ArrangeDialog({
   const expanded = duets > 0 && !locked && followRecommendation && profile.Solo === 1 &&
     profile.S === 1 && profile.A === 1
     ? { ...profile, Solo:2 as const, S:2, A:2, VP:drums.length ? 1 as const : profile.VP } : undefined;
+  const quality = project.source.analysis?.quality;
+  const missedVocalCheck = project.source.kind === 'audio' && quality?.arrangementDraftVersion &&
+    !project.source.analysis?.independentVocals && !options.vocalSplit &&
+    (quality.foregroundStatus === 'unavailable' || quality.independentVocalStatus === 'unavailable');
   const confirmMaterial = !keeping && !!analysis?.uncertain && (!previous || previous.leadPartId !== lead?.id);
   const sourceMap = current && sourceMeasureNumbers(current);
   const lockedTail = locks.some(l => (sourceMap?.[l.last-1] ?? l.last) > (analysis?.tailEnd ?? project.measures));
@@ -432,6 +436,7 @@ export default function ArrangeDialog({
           <div><strong>{followRecommendation ? '推荐' : previous ? '当前设置' : '自选'} · {arrangementMethods[engine]}</strong>
             {!followRecommendation && <button className="text-button" onClick={()=>useSuggested(recommendation)}>采用推荐方式</button>}</div>
           <p>{explainDraft(options,analysis)}</p>
+          {!!missedVocalCheck && <p role="status">这份底稿未完成叠唱核对。请先试听主旋律，或重新导入录音。</p>}
           {expanded && <div><span>录音中有 {duets} 处可能的叠唱。</span>
             <button type="button" className="text-button" onClick={()=>changeProfile(expanded)}>
               试用双主唱和分部（{expanded.Solo+expanded.S+expanded.A+expanded.T+expanded.B+expanded.VP} 人）

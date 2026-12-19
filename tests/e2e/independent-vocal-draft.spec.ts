@@ -1,12 +1,9 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { recording } from '../fixtures/vocalRecording';
 import { exportedProject, openDemoWorkspace } from './workspace-helpers';
 
-test('recording draft offers two leads and keeps the measured overlap through the real worker and export', async ({
-  page,
-}) => {
+async function importDraft(page: Page, project = recording()) {
   // Stub only the local analysis service. The roster, worker, notation and export are real.
-  const project = recording();
   project.title = 'Two voices at dusk';
   const job = 'c'.repeat(32);
   project.id = job;
@@ -52,7 +49,25 @@ test('recording draft offers two leads and keeps the measured overlap through th
   expect((await post).postData()).toMatch(/name="mode"\r?\n\r?\narrangement/);
   await expect(page.locator('.paper-heading')).toContainText(project.title);
   await click('生成阿卡贝拉');
+  return { project, click };
+}
+
+test('an interrupted vocal check is visible before the user chooses singers', async ({ page }) => {
+  const project = recording();
+  delete project.source.analysis!.independentVocals;
+  project.source.analysis!.quality!.foregroundStatus = 'unavailable';
+  await importDraft(page, project);
   const dialog = page.getByRole('dialog', { name: '阿卡贝拉编配' });
+  await expect(dialog.getByText(/这份底稿未完成叠唱核对/)).toBeVisible();
+  await expect(dialog.getByRole('button', { name: /试用双主唱和分部/ })).toHaveCount(0);
+});
+
+test('recording draft offers two leads and keeps the measured overlap through the real worker and export', async ({
+  page,
+}) => {
+  const { project, click } = await importDraft(page);
+  const dialog = page.getByRole('dialog', { name: '阿卡贝拉编配' });
+  await expect(dialog.getByText(/这份底稿未完成叠唱核对/)).toHaveCount(0);
   await dialog.getByRole('button', { name: /试用双主唱和分部/ }).click();
   await expect(dialog.getByLabel('主唱人数', { exact: true })).toHaveValue('2');
   await expect(dialog.getByLabel('人声打击乐人数', { exact: true })).toHaveValue('1');

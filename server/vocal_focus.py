@@ -606,6 +606,9 @@ def resolve_foreground(directory, project, request, status):
         raise
     except (ValueError, OSError, KeyError, TypeError, IndexError):
         logging.exception('Foreground reconciliation unavailable')
-        analysis['quality']['foregroundStatus'] = 'unavailable'
+        # Discard staged claims about a line that never made it into the
+        # score, including any restored phrases and octave reassignments.
+        result = copy.deepcopy(current)
+        result['source']['analysis']['quality']['foregroundStatus'] = 'unavailable'
         result['source']['warnings'].append('主唱分轨核对未完成，保留总人声主旋律。')
     return result

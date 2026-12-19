@@ -176,6 +176,8 @@ def _record(directory: Path, project: dict, audit: dict) -> dict:
             analysis['transforms'].append(
                 f"另外核对到 {report['count']} 组和声线索，含 {report['inferred']} 个推断音，仅供编配参考。")
         layer = audit.get('independentVocals', {})
+        if layer.get('status'):
+            analysis['quality']['independentVocalStatus'] = layer['status']
         if layer.get('phrases'):
             analysis['transforms'].append(
                 f"两路人声按原曲时间核对到 {layer['phrases']} 组独立声线候选，可用于叠唱或应答。歌手身份和唱词未确认。")
