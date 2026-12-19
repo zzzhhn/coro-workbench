@@ -89,6 +89,70 @@ def test_single_octave_needs_a_distinct_attack_and_register_evidence():
     assert not decode(*args)['phrases']
 
 
+def interrupted(primary=69, *, printed='adlib', **changes):
+    """Two overlapping jobs. The moving answer wins the mono transcription.
+    The lead branch can only hear the hold clearly once the answer stops."""
+    from server.vocal_registers import _regions, reconcile
+    support = 126-primary
+    fg = ([line('other', 0, 6, support)] if printed == 'pad' else
+          [line('move', 1, .5, 62), line('turn', 1.5, 1, 64)])
+    fg[0].update(changes)
+    backing = [line('b', 0, 6, support)]
+    p, pair, tracks, contour = example(fg, backing)
+    frames = np.zeros((90, 18, 6), bool)
+    frames[10:62, 17] = True
+    frames[10:62, 17, 4] = primary == 69
+    clock = [dict(noteId=n['id'], sourceStartSeconds=n['sourceStartMs']/1000,
+                  sourceEndSeconds=n['sourceEndMs']/1000) for n in fg]
+    tune, registers = reconcile(fg, clock, p['source']['analysis']['rhythm'], _regions(frames), backing)
+    assert tune == fg and not registers['pairs']
+    for name in ('original', 'vocals', 'lead'):
+        tracks[name][12:64, primary-BASE] = 8.
+    contour['lead'][42:64] = primary
+    return p, pair, tracks, contour, registers
+
+
+@pytest.mark.parametrize('primary', [57, 69])
+def test_a_held_melody_can_cross_an_independently_moving_answer(primary):
+    p, pair, tracks, contours, report = interrupted(primary)
+    before = deepcopy(p)
+    result = decode(p, pair, tracks, contours, registers=report)
+    layer, = [r for r in result['phrases'] if r['branch'] == 'stereo']
+    assert layer['kind'] == 'duet' and layer['register']['main'] == primary
+    assert layer['register']['guideId'] == 'b'
+    assert [n['id'] for n in layer['anchors']] == ['move', 'turn']
+    n, = layer['notes']
+    assert n['midi'] == primary and n['id'] != 'b'
+    assert .75 <= n['start'] <= 1.25 and 4.75 <= n['start']+n['duration'] <= 5.25
+    assert n['sourceStartMs'] >= 400 and n['sourceEndMs'] <= 2600
+    assert p == before
+
+
+@pytest.mark.parametrize('change', ['manual', 'spoken', 'words', 'same', 'moved', 'silent',
+                                    'weak', 'wrong', 'late', 'clock', 'no-pad'])
+def test_no_held_melody_from_just_a_lower_guide_or_stale_decision(change):
+    overrides = dict(manual={'origin':'manual'}, spoken={'vocalDelivery':'spoken'}, words={'lyric':'ba'})
+    p, pair, tracks, contours, report = interrupted(**overrides.get(change, {}))
+    if change == 'same':
+        p['parts'][0]['notes'][0]['midi'] = 69
+    if change == 'moved':
+        p['parts'][1]['notes'][0]['start'] += 2
+    if change == 'silent':
+        tracks['original'][:] = 0
+    if change == 'weak':
+        contours['lead'][43:] = np.nan
+    if change == 'wrong':
+        contours['lead'][:] = 57
+    if change == 'no-pad':
+        contours['backing'][:] = np.nan
+    if change == 'late':
+        contours['backing'][41:65] = np.nan
+    if change == 'clock':
+        pair['backing'][0]['sourceEndMs'] = 400
+    data = decode(p, pair, tracks, contours, registers=report)
+    assert not any(l['branch'] == 'stereo' for l in data['phrases'])
+
+
 def test_harmony_colouring_is_not_automatically_a_solo():
     args = example([line('a', 0, 1, 60), line('b', 1, 1, 62)],
                    [line('x', 0, 1, 64), line('y', 1, 1, 65)])
@@ -133,7 +197,7 @@ def test_stereo_register_reuses_only_the_heard_portion_of_the_pad():
     pad = line('pad', 0, 6, 60)
     p, pair, signals, contours = example([main], [pad], frames=240)
     region = dict(start=.35, end=1.96, main=72, support=60, pairedFrames=27, supportFrames=30,
-                  distinctFrames=12)
+                  centre=list(range(48)), distinctFrames=12)
     melody, registers = reconcile([main], [{'noteId': 'hook', 'sourceStartSeconds': 0,
                                            'sourceEndSeconds': 2}], dict(bpm=120, offsetSeconds=0),
                                   [region], [pad])

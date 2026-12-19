@@ -53,6 +53,59 @@ describe('Independent voices in a real first draft', () => {
     return { source, p, layer };
   }
 
+  function crossing() {
+    const source = recording();
+    const [solo, guide] = source.parts;
+    const data = source.source.analysis!.independentVocals!;
+    const layer = data.phrases[0];
+    data.phrases = [layer];
+    guide.notes[0].midi = 60;
+    layer.backingAnchors = [{ ...guide.notes[0] }];
+    layer.branch = 'stereo';
+    layer.register = { main: 72, guideId: guide.notes[0].id, contourFrames: 8, distinctFrames: 5 };
+    layer.notes[0].id = 'stereo-' + guide.notes[0].id;
+    return { source, solo, guide, layer };
+  }
+
+  it('carries a recorded lead over an independent answer without replacing the answer', () => {
+    const { source, solo, layer } = crossing();
+    const before = structuredClone(source);
+    expect(currentVocalLayers(source, solo)).toEqual([layer]);
+    const first = write(source);
+    expect(source).toEqual(before);
+    const held = line(first).filter((n) => n.vocalTask === 'recorded-lead');
+    expect(held).toHaveLength(1);
+    expect(held[0]).toMatchObject({ start: 0.5, duration: 1.5, midi: 72, sourceRef: layer.notes[0].id });
+    const responses = line(first).filter((n) => n.vocalTask === 'lead-response');
+    expect(shape(responses)).toEqual(shape(solo.notes.slice(1, 3)));
+    expect(responses.every((n) => n.velocity < held[0].velocity)).toBe(true);
+    expect(shape(line(first).filter((n) => n !== held[0]))).toEqual(shape(solo.notes));
+    expect(validateProject(first)).toEqual([]);
+    const locked = clone(first);
+    locked.arrangement!.locks = [{ first: 1, last: 2 }];
+    const again = generateArrangementVersion(source, locked.arrangement!.options, locked).project;
+    expect(musicalContent(again)).toEqual(musicalContent(first));
+    const one = write(source, { ...roster, Solo: 1 });
+    expect(shape(line(one))).toEqual(shape(solo.notes));
+    expect(one.parts.flatMap((p) => p.notes).some((n) => n.sourceRef === layer.notes[0].id)).toBe(false);
+  });
+
+  it.each(['edited', 'speech', 'unlinked', 'bad-clock', 'reused', 'unscored', 'forged', 'off-guide'])(
+    'does not use a contested melody over a changed or unverified passage (%s)',
+    (reason) => {
+      const { source, solo, layer, guide } = crossing();
+      if (reason === 'edited') solo.notes[1].origin = 'manual';
+      if (reason === 'speech') solo.notes[1].vocalDelivery = 'spoken';
+      if (reason === 'unlinked') layer.register!.guideId = 'missing';
+      if (reason === 'bad-clock') layer.register!.contourFrames = 2;
+      if (reason === 'reused') layer.notes[0].id = guide.notes[0].id;
+      if (reason === 'unscored') delete layer.register;
+      if (reason === 'forged') layer.register!.main = 60;
+      if (reason === 'off-guide') guide.notes[0].duration -= 0.25;
+      expect(currentVocalLayers(source, solo)).toEqual([]);
+    },
+  );
+
   it('keeps a pad in its register and lets the free singer pick up an octave leap', () => {
     const { source, p, layer } = octave();
     const prior = clone(source);

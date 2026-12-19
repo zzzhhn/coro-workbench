@@ -2,7 +2,7 @@ import { beatsPerBar } from './music';
 import { scoreClock } from './scoreClock';
 import type { ChoirVoice, NoteEvent, ScoreProject } from './types';
 import { awkwardVocalLeap, MIN_BREATH_SECONDS, phraseLimitSeconds, vocalPhrases } from './vocalBreathing';
-import { hasPitch } from './vocalDelivery';
+import { hasPitch, supportingSolo } from './vocalDelivery';
 
 type Seat = 'S' | 'A';
 type Span = { start: number; duration: number };
@@ -157,7 +157,7 @@ export function writeSectionParts(
     .flatMap((v) => v.notes)
     .filter((n) => n.midi !== null && n.velocity > 0)
     .sort(order);
-  const tune = leads.filter((n) => n.vocalTask !== 'countervoice');
+  const tune = leads.filter((n) => !supportingSolo(n));
   const { seconds } = scoreClock(p);
   const bar = beatsPerBar(p);
   const unit = p.timeSignature[1] === 8 && p.timeSignature[0] % 3 === 0 ? 1.5 : 4 / p.timeSignature[1];
@@ -211,7 +211,7 @@ export function writeSectionParts(
         to = end(slots.at(-1)!);
       if (
         reserved[v].some((n) => n.start < to + breath - eps && end(n) > from - breath + eps) ||
-        leads.some((n) => n.vocalTask === 'countervoice' && n.start < to - eps && end(n) > from + eps)
+        leads.some((n) => supportingSolo(n) && n.start < to - eps && end(n) > from + eps)
       )
         continue;
       const range = options.ensemble?.ranges?.[v] ?? ranges[v].range;

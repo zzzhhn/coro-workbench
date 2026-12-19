@@ -3,7 +3,7 @@ import { scoreClock } from './scoreClock';
 import { currentPhrases, singPhrase } from './sungPhrases';
 import type { ChoirVoice, NoteEvent, ScorePart, ScoreProject } from './types';
 import { awkwardVocalLeap, MIN_BREATH_SECONDS, vocalPhrases } from './vocalBreathing';
-import { hasPitch } from './vocalDelivery';
+import { additionalSolo, hasPitch, supportingSolo } from './vocalDelivery';
 import { writtenAnswers } from './vocalSketch';
 import { currentVocalLayers, layerNotes, unclaimedPhrases } from './independentVocals';
 import { writeSectionParts } from './sectionParts';
@@ -118,12 +118,12 @@ export function ensembleCues(
     .filter((v) => v.role === 'lead')
     .flatMap((v) => v.notes)
     .sort(byTime);
-  const melody = soloists.filter((n) => n.vocalTask !== 'countervoice');
+  const melody = soloists.filter((n) => !supportingSolo(n));
   const sung = soloists.filter(hasPitch);
-  const claimed = new Set(soloists.filter((n) => n.vocalTask === 'countervoice').map((n) => n.sourceRef));
+  const claimed = new Set(soloists.filter(additionalSolo).map((n) => n.sourceRef));
   const measured = o.vocalWriting === 'ensemble-2' ? currentVocalLayers(source, lead) : [];
   const recorded: Cue[] = measured
-    .filter((l) => !l.notes.some((n) => claimed.has(n.id)))
+    .filter((l) => l.branch !== 'stereo' && !l.notes.some((n) => claimed.has(n.id)))
     .map((l) => ({
       kind: 'recorded',
       notes: layerNotes(l, o.transpose, 'recorded-harmony'),
@@ -170,7 +170,7 @@ export function ensembleCues(
     if (
       cue.kind === 'composed' &&
       (placed.some((n) => n.start < to + eps && end(n) > from - eps) ||
-        soloists.some((n) => n.vocalTask === 'countervoice' && n.start < to - eps && end(n) > from + eps))
+        soloists.some((n) => supportingSolo(n) && n.start < to - eps && end(n) > from + eps))
     )
       return;
     const audition = seats.flatMap((v) => {

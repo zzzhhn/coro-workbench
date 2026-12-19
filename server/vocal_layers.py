@@ -137,7 +137,7 @@ def _pads(registers, melody, backing, pair):
     from .vocal_registers import VERSION as register_version
     # Earlier sealed evidence uses the same per-note anchors. Reopening
     # that analysis should not silently erase its recorded backing line.
-    if not registers or registers.get('version') not in (register_version, 'stereo-registers-2'):
+    if not registers or registers.get('version') not in (register_version, 'stereo-registers-3', 'stereo-registers-2'):
         return []
     raw = {n['id']: n for n in pair['backing']}
     result = []
@@ -161,6 +161,50 @@ def _pads(registers, melody, backing, pair):
     return result
 
 
+def _holds(registers, melody, backing, pair, contours, tracks, floor):
+    """A moving response may win the monophonic transcription. A sustained
+    lead is a *separate* event only if both measured fundamentals coexist
+    in the isolated signals and the original also contains them."""
+    from .vocal_registers import VERSION as register_version
+    if not registers or registers.get('version') != register_version:
+        return []
+    candidates = {}
+    raw = {n['id']: n for n in pair['backing']}
+    for span in registers.get('holds', []):
+        guide, p, q = span['guide'], span['main'], span['support']
+        n = raw.get(guide['id'])
+        t, u = span['start'], span['end']
+        a, b = guide['start'], _end(guide)
+        if (not n or n['midi'] != q or n.get('vocalDelivery') == 'spoken'
+                or not (BASE <= p <= TOP and BASE <= q <= TOP and abs(p-q) == 12)
+                or n['sourceStartMs'] > 1000*t+EPS or n['sourceEndMs'] < 1000*u-EPS):
+            continue
+        anchors = _anchors(melody, a, b)
+        guide_anchors = _anchors(backing, a, b)
+        if (not anchors or [m['id'] for m in anchors] != span['anchors']
+                or any(m.get('vocalDelivery') == 'spoken' or abs(m['midi']-p) <= 1 for m in anchors)
+                or not any(m['id'] == n['id'] and m['midi'] == q and m['start'] <= a+EPS and _end(m) >= b-EPS
+                           for m in guide_anchors)):
+            continue
+        sl = slice(max(0, int(np.ceil(t*FPS))), int(np.ceil(u*FPS)))
+        heard = ((np.abs(contours['lead'][sl]-p) <= .55) & (np.abs(contours['backing'][sl]-q) <= .55))
+        for side, pitch in [('lead', p), ('backing', q)]:
+            for k in ('vocals', 'original', side):
+                heard &= tracks[k][sl, pitch-BASE] >= floor
+        count = int(heard.sum())
+        if count < max(.2*FPS, .15*len(heard)):
+            continue
+        # One onset per guide. Never connect through an unverified gap.
+        if n['id'] in candidates and candidates[n['id']][0] >= count:
+            continue
+        note = dict(**{**guide, 'id': 'stereo-'+n['id']}, midi=p, supportFrames=span['supportFrames'],
+                    pairedFrames=span['pairedFrames'], sourceStartMs=round(1000*t), sourceEndMs=round(1000*u))
+        candidates[n['id']] = count, dict(kind='duet', branch='stereo', notes=[note], anchors=anchors,
+            backingAnchors=guide_anchors, register=dict(main=p, guideId=n['id'], contourFrames=count,
+                                                       distinctFrames=span['distinctFrames']))
+    return [r for _, r in candidates.values()]
+
+
 def decode(project, pair, tracks, contours, check=lambda: None, *, registers=None):
     grid = project['source']['analysis']['rhythm']
     origin, beat = grid['offsetSeconds'], 60/grid['bpm']
@@ -171,6 +215,9 @@ def decode(project, pair, tracks, contours, check=lambda: None, *, registers=Non
     floor = max(.15, float(np.percentile(tracks['vocals'].max(axis=1), 82))*.022)
     phrases = _pads(registers, melody, backing['notes'], pair)
     reserved = {p['notes'][0]['id'] for p in phrases}
+    held = _holds(registers, melody, backing['notes'], pair, contours, tracks, floor)
+    reserved.update(p['register']['guideId'] for p in held)
+    phrases.extend(held)
     withheld = Counter()
     for side in ('lead', 'backing'):
         group = []

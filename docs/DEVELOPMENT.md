@@ -16,7 +16,7 @@
 3. 对原谱运行 `npm run check:arrangement -- --live --source <路径>`。新录音的 `writing` 应为 `ensemble-2`。检查 `vocals.evidence` 是否有独立人声分析版本。没有证据和有证据但没有可用叠唱是不同情况。计数不代表识别正确率。
    - 两次独立导入同一录音，任务编号不同，原谱文件的字节摘要 `input` 也会不同。先核对录音和设置，再依次比原谱内容 `sourceScore`、有效人声线及录音拍位 `vocals.observations`、编配结果 `score`。这些值用于定位差异，不能证明录音中所有声音都已识别。
    - 要复核工作台，在上述命令后加 `--verify-export <阿卡贝拉工程.json>`。检查程序先生成自己的结果，再读工作台导出的单份阿卡贝拉 JSON。编配方式、写法、声部角色或乐谱不一致时 `exportMatches` 为假，进程以非零状态退出。两边应使用同一编制和设置。
-4. `countervoice` 表示主唱叠唱，`recorded-harmony` 是分部采用的录音材料。两者均为候选，音节可能是占位元音。`upper-answer` 与 `inner-pulse` 是新写的女高回应和女低切分。旧底稿不会从成品或别的工程回填证据。切换到旧写法后要重走「编配底稿」才能检验全流程。
+4. `countervoice` 表示另一位领唱的垫音或应答。若单线转写跟了应答，`vocals.heldLeads` 记录复核后有依据的独立主旋律候选，成谱中由 `recorded-lead` 主唱，原句记为 `lead-response` 并轻唱。`recorded-harmony` 是分部采用的录音材料。音节可能是占位元音。`upper-answer` 与 `inner-pulse` 是新写的女高回应和女低切分。旧底稿不会从成品或别的工程回填证据。切换到旧写法后要重走「编配底稿」才能检验全流程。
 5. `vocals.registerPairs` 只计当前有效的八度垫音证据。两地结果不同时，在各自的本地任务内核对 `quality-evidence.json` 的 `foregroundPath.stereoRegisters`，先看候选数、声部和原声时段，再看哪些主唱音确实换过音区。人数、音域、相邻唱句或锁段都可能使一个候选不被采用。
 
 ### 检查算法是否真的学到了经验

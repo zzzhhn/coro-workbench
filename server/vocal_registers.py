@@ -13,7 +13,7 @@ from scipy.fft import rfft
 
 from .backing_spectrum import FPS, pitch_at
 
-VERSION = 'stereo-registers-3'
+VERSION = 'stereo-registers-4'
 
 
 def record(report, registers):
@@ -107,10 +107,15 @@ def _observe(spec, mix, rows, midi, scale):
               & (np.where(upper, wide[:, 2]-wide[:, 5], wide[:, 5]-wide[:, 2]) > .23))
     independent = ((abs(drift[:, 0]-drift[:, 1]) > .065)
                    | (thirds & (abs(drift[:, 2]-drift[:, 5]) > .065)))
-    # A double-tracked singer can widen for part of the same held vowel.
-    # Keep following the observed centre only while its own overtone,
-    # both harmonic series and the dominance margin remain measurable.
-    sustain |= both & series & (mid[r, principal] > 1.2*mid[r, pad])
+    # Reverb can move a partial without changing its pitch. Follow an
+    # established centre through this, without adding votes for a duet.
+    trace = supported[r, principal+2] | supported[r, principal+4]
+    sustain |= both & trace & (mid[r, principal] > 1.2*mid[r, pad])
+    # Once only one singer is left, a vowel can make its second partial
+    # louder than the fundamental. An almost identical tuning (2.5 cents)
+    # and spatial position cannot carry an upper line into that vowel.
+    sustain &= ~(upper & both & ~independent & (abs(drift[:, 0]-drift[:, 1]) < .025)
+                 & (abs(wide[:, 0]-wide[:, 1]) < .075))
     return both, series, position, independent, upper, sustain
 
 
@@ -277,11 +282,38 @@ def _pair(region, lo, hi, guide):
     return {**pair, 'start': lo, 'end': hi, 'guide': guide}
 
 
-def _editable(n, linked, region):
+def _plain(n, linked):
     return (n.get('origin') == 'transcribed' and n.get('vocalDelivery') != 'spoken'
             and n['id'] not in linked and not n.get('lyric') and not n.get('tieTo') and not n.get('slurTo')
             and not n.get('ornament') and not n.get('graceBefore') and n.get('velocity', 1) > 0
-            and n.get('midi') in (region['main'], region['support']))
+            and n.get('midi') is not None)
+
+
+def _editable(n, linked, region):
+    return _plain(n, linked) and n['midi'] in (region['main'], region['support'])
+
+
+def _independent_holds(regions, backing, origin, beat, notes, timing, linked, used):
+    """Look for an independently sustained centre while the mono path
+    follows a response or a longer pad. Do not replace that path. Both
+    separated pitch tracks must still corroborate the hold at decoding."""
+    for r in regions:
+        if 'frames' not in r:
+            continue
+        for lo, hi, guide in _guides(r, backing, origin, beat):
+            if guide['id'] in used or hi-lo < .6:
+                continue
+            start, end = guide['start'], guide['start']+guide['duration']
+            a, b = max(lo, origin+start*beat), min(hi, origin+end*beat)
+            span = _pair(r, a, b, guide)
+            if not span or span['distinctFrames'] < 4 or span['pairedFrames'] < .5*(b-a)*FPS:
+                continue
+            active = [n for n in notes if n['start'] < end-1e-5 and n['start']+n['duration'] > start+1e-5]
+            if (not active or any(not _plain(n, linked) or abs(n['midi']-r['main']) <= 1
+                                  or timing[n['id']]['sourceStartSeconds'] >= b
+                                  or timing[n['id']]['sourceEndSeconds'] <= a for n in active)):
+                continue
+            yield {**span, 'anchors': [n['id'] for n in active]}
 
 
 def _connected(n, m, timing, beat):
@@ -347,7 +379,9 @@ def reconcile(notes, clock, grid, regions, backing):
                 if overlap >= .25*(u-t):
                     break
                 continue
-            if n['midi'] != region['main'] and overlap < .54*(u-t) and not _continues(region, t, u):
+            # A pad covering most of the note does not certify the lead's
+            # exposed attack or release. Check both ends independently.
+            if n['midi'] != region['main'] and not _continues(region, t, u):
                 continue
             start = origin+n['start']*beat
             if min(start+n['duration']*beat, b)-max(start, a) <= 0:
@@ -387,4 +421,5 @@ def reconcile(notes, clock, grid, regions, backing):
                 if n['midi'] != region['main']:
                     audit['changes'].append(dict(noteId=n['id'], before=n['midi'], after=region['main']))
                     n['midi'] = region['main']
+    audit['holds'] = list(_independent_holds(regions, backing, origin, beat, ordered, timing, linked, used))
     return answer, audit

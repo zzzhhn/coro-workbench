@@ -87,7 +87,7 @@ export interface NoteEvent {
    * Kept through edits; inserted notes have none. Not written to MusicXML/MIDI export. */
   sourceRef?: string;
   /** An additional line never stands in for a missing note of the tune. */
-  vocalTask?: 'countervoice' | 'recorded-harmony' | 'upper-answer' | 'inner-pulse';
+  vocalTask?: 'countervoice' | 'recorded-lead' | 'lead-response' | 'recorded-harmony' | 'upper-answer' | 'inner-pulse';
 }
 
 /** A symbol placed on a specific staff, in quarter-note beats. */
@@ -287,9 +287,9 @@ export interface BackingPhrase {
 type VocalAnchor = Pick<NoteEvent, 'id' | 'start' | 'duration' | 'midi' | 'vocalDelivery'>;
 export interface VocalLayer {
   kind: 'duet' | 'harmony' | 'response';
-  branch: 'lead' | 'backing';
+  branch: 'lead' | 'backing' | 'stereo';
   /** A stereo-supported pad can be shorter than its full backing guide. */
-  register?: { main: number; distinctFrames: number };
+  register?: { main: number; distinctFrames: number; guideId?: string; contourFrames?: number };
   anchors: VocalAnchor[];
   backingAnchors: VocalAnchor[];
   notes: Array<{

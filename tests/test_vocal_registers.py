@@ -224,6 +224,38 @@ def test_a_centred_sustain_can_continue_after_the_partner_releases(tmp_path):
     assert reconcile(notes, clock, GRID, measure(*paths, notes, GRID), BACKING)[0] == notes
 
 
+@pytest.mark.parametrize('tail', [False, True])
+@pytest.mark.parametrize('solo_duration', [.75, .45])
+def test_a_lower_singer_brightening_the_vowel_cannot_extend_the_upper_voice(tmp_path, tail, solo_duration):
+    """The second harmonic gets louder, while its pitch and position
+    belong entirely to the remaining singer. Only the overlap is a duet."""
+    notes, clock = line()
+    paths = fixture(tmp_path)
+    for path in paths:
+        audio, rate = sf.read(path)
+        t = np.arange(len(audio)) / rate
+        phase = np.cumsum(2*np.pi * 220/rate * (1+.006*np.sin(2*np.pi*5*t)))
+        bright = sum(np.sin(k*phase)*gain for k, gain in enumerate((.08,.16,.06,.067,.02), 1))
+        one = (t >= 2-solo_duration) if tail else (t < .5+solo_duration)
+        audio[one] = np.stack([bright, bright*.96], axis=1)[one]
+        sf.write(path, audio, rate)
+    regions = measure(*paths, notes, GRID)
+    assert regions and regions[0]['main'] == 69
+    assert reconcile(notes, clock, GRID, regions, BACKING)[0] == notes
+
+
+def test_even_a_long_duet_cannot_override_the_other_singers_silent_release(tmp_path):
+    notes, clock = line()
+    paths = fixture(tmp_path)
+    for path in paths:
+        audio, rate = sf.read(path)
+        audio[round(1.5*rate):] = 0
+        sf.write(path, audio, rate)
+    regions = measure(*paths, notes, GRID)
+    assert regions[0]['end'] - regions[0]['start'] > .8
+    assert reconcile(notes, clock, GRID, regions, BACKING)[0] == notes
+
+
 @pytest.mark.parametrize('interruption,expected', [('narrow', 1), ('silence', 2), ('reversal', 2)])
 def test_width_flicker_is_not_a_breath(interruption, expected):
     from server.vocal_registers import _regions
