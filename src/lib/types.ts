@@ -288,6 +288,8 @@ type VocalAnchor = Pick<NoteEvent, 'id' | 'start' | 'duration' | 'midi' | 'vocal
 export interface VocalLayer {
   kind: 'duet' | 'harmony' | 'response';
   branch: 'lead' | 'backing';
+  /** A stereo-supported pad can be shorter than its full backing guide. */
+  register?: { main: number; distinctFrames: number };
   anchors: VocalAnchor[];
   backingAnchors: VocalAnchor[];
   notes: Array<{

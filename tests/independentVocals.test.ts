@@ -6,7 +6,12 @@ import {
   generateRecommendedVersion,
   musicalContent,
 } from '../src/lib/arrangementVersions';
-import { currentVocalLayers, overlapsVocalLayer, unclaimedPhrases } from '../src/lib/independentVocals';
+import {
+  assignDuets,
+  currentVocalLayers,
+  overlapsVocalLayer,
+  unclaimedPhrases,
+} from '../src/lib/independentVocals';
 import { fillSectionUnisons } from '../src/lib/sectionUnison';
 import { validateProject } from '../src/lib/music';
 import type { BackingPhrase, EnsembleProfile, NoteEvent, ScoreProject } from '../src/lib/types';
@@ -29,6 +34,78 @@ function write(p: ScoreProject, members = roster) {
 }
 
 describe('Independent voices in a real first draft', () => {
+  function octave() {
+    const source = recording();
+    const [solo, guide] = source.parts;
+    const data = source.source.analysis!.independentVocals!;
+    const layer = data.phrases[0];
+    data.phrases = [layer];
+    solo.notes[0].lyric = undefined;
+    solo.notes.splice(1, 2, { ...solo.notes[1], midi: 72, duration: 1.5 });
+    Object.assign(guide.notes[0], { midi: 60, start: 0, duration: 3 });
+    layer.anchors = [{ ...solo.notes[1] }];
+    layer.backingAnchors = [{ ...guide.notes[0] }];
+    layer.register = { main: 72, distinctFrames: 7 };
+    Object.assign(layer.notes[0], { midi: 60, start: 0.75, duration: 1.25, sourceStartMs: 450 });
+    const p = write(recording());
+    p.parts = [structuredClone(solo)];
+    p.arrangement!.options.leadPartId = solo.id;
+    return { source, p, layer };
+  }
+
+  it('keeps a pad in its register and lets the free singer pick up an octave leap', () => {
+    const { source, p, layer } = octave();
+    const prior = clone(source);
+    expect(currentVocalLayers(source, source.parts[0])).toEqual([layer]);
+    assignDuets(source, p);
+    expect(source).toEqual(prior);
+    expect(p.parts.filter((v) => v.role === 'lead')).toHaveLength(2);
+    expect(shape(tune(p))).toEqual(shape(source.parts[0].notes));
+    const pickup = p.parts.find((v) => v.notes.some((n) => n.start === 0))!;
+    const held = pickup.notes.find((n) => n.vocalTask === 'countervoice');
+    expect(held).toMatchObject({ midi: 60, start: 0.75, duration: 1.25, sourceRef: layer.notes[0].id });
+    const top = p.parts.find((v) => v !== pickup)!.notes.find((n) => n.start === 0.5)!;
+    expect(top.midi).toBe(72);
+    expect(held!.velocity).toBeLessThan(top.velocity);
+  });
+
+  it('never extrapolates a pad beyond its evidence or uses a stale register', () => {
+    for (const invalid of ['wide', 'weak', 'swapped', 'missing', 'foreign', 'speech']) {
+      const { source, layer } = octave();
+      if (invalid === 'wide') layer.notes[0].duration = 3;
+      if (invalid === 'weak') layer.register!.distinctFrames = 1;
+      if (invalid === 'swapped') layer.register!.main = 48;
+      if (invalid === 'missing') delete layer.register;
+      if (invalid === 'foreign') layer.notes[0].id = 'unrelated';
+      if (invalid === 'speech') source.parts[0].notes[1].vocalDelivery = 'spoken';
+      expect(currentVocalLayers(source, source.parts[0])).toEqual([]);
+    }
+  });
+
+  it('does not split a tied word when moving the pad', () => {
+    const { source, p } = octave();
+    p.parts[0].notes[0].slurTo = p.parts[0].notes[1].id;
+    assignDuets(source, p);
+    expect(p.parts.find((v) => v.notes.some((n) => n.start === 0))!.notes.some((n) => n.start === 0.5)).toBe(
+      true,
+    );
+  });
+
+  it('takes a measured pad through ordinary generation, saving and a locked repeat', () => {
+    const { source } = octave();
+    const p = write(source);
+    expect(validateProject(p)).toEqual([]);
+    expect(shape(tune(p))).toEqual(shape(source.parts[0].notes));
+    expect(extra(p).map((n) => [n.midi, n.start, n.duration])).toEqual([[60, 0.75, 1.25]]);
+    const previous = clone(p);
+    previous.arrangement!.locks = [{ first: 1, last: 2 }];
+    const replay = generateArrangementVersion(source, previous.arrangement!.options, previous);
+    expect(musicalContent(replay.project)).toEqual(musicalContent(p));
+    const single = write(source, { ...roster, Solo: 1 });
+    expect(shape(tune(single))).toEqual(shape(tune(p)));
+    expect(extra(single)).toEqual([]);
+  });
+
   it('keeps complete observed words on either side of one shared tone without joining across it', () => {
     const phrase: BackingPhrase = {
       kind: 'parallel',

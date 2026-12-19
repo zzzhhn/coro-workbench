@@ -124,7 +124,29 @@ export function currentVocalLayers(source: ScoreProject, lead: ScorePart): Vocal
       )
     )
       continue;
-    if (
+    if (p.register !== undefined) {
+      const n = p.notes[0];
+      if (
+        !p.register ||
+        p.kind !== 'duet' ||
+        p.branch !== 'backing' ||
+        p.notes.length !== 1 ||
+        !Number.isInteger(p.register.distinctFrames) ||
+        p.register.distinctFrames < 3 ||
+        p.register.distinctFrames > n.pairedFrames ||
+        Math.abs(p.register.main - n.midi) !== 12 ||
+        p.anchors.some((m) => m.midi !== p.register!.main || m.vocalDelivery === 'spoken') ||
+        !p.backingAnchors.some(
+          (m) =>
+            m.id === n.id &&
+            m.midi === n.midi &&
+            m.start <= n.start + eps &&
+            end(m) >= end(n) - eps &&
+            m.vocalDelivery !== 'spoken',
+        )
+      )
+        continue;
+    } else if (
       p.branch === 'backing' &&
       !p.notes.every((n) =>
         p.backingAnchors.some(
@@ -203,7 +225,7 @@ export function layerNotes(
     duration: n.duration,
     midi: n.midi + transpose,
     origin: 'arranged',
-    velocity: task === 'countervoice' ? 0.66 : 0.55,
+    velocity: layer.register ? 0.46 : task === 'countervoice' ? 0.66 : 0.55,
     lyric: i === 0 ? 'Ooh' : undefined,
   }));
 }
@@ -242,6 +264,60 @@ function fits(part: ScorePart, line: NoteEvent[], p: ScoreProject, seconds: (bea
   );
 }
 
+/** If a held upper/lower line emerges over another singer's last pitch,
+ * hand the foreground to a free singer instead of jumping registers mid-word.
+ * Both options keep the same two pitches, attacks and releases. */
+function continueRegister(
+  leads: ScorePart[],
+  pad: NoteEvent[],
+  p: ScoreProject,
+  seconds: (beat: number) => number,
+) {
+  const start = pad[0].start,
+    stop = end(pad[0]);
+  const current = leads.find((v) =>
+    v.notes.some((m) => sounding(m) && !m.vocalTask && m.start < stop - eps && end(m) > start + eps),
+  );
+  if (!current) return false;
+  const other = leads.find((v) => v !== current)!;
+  const main = current.notes.filter((m) => sounding(m) && m.start < stop - eps && end(m) > start + eps);
+  const keep = current.notes.filter((n) => !main.includes(n));
+  const prior = keep.filter((n) => sounding(n) && end(n) <= main[0].start + eps).at(-1);
+  const ids = new Set(main.map((m) => m.id));
+  if (
+    !prior ||
+    !hasPitch(prior) ||
+    prior.lyric?.trim().endsWith('-') ||
+    !awkwardVocalLeap(
+      current,
+      prior,
+      main[0],
+      main[0].start - end(prior),
+      seconds(main[0].start) - seconds(end(prior)),
+      beatsPerBar(p),
+    ) ||
+    Math.abs(prior.midi - pad[0].midi!) > 3 ||
+    main.some(
+      (n) =>
+        n.origin === 'manual' ||
+        n.vocalTask ||
+        !hasPitch(n) ||
+        n.tieTo ||
+        n.slurTo ||
+        n.sourceTuplet ||
+        n.lyric?.trim().endsWith('-'),
+    ) ||
+    keep.some((n) => (n.tieTo && ids.has(n.tieTo)) || (n.slurTo && ids.has(n.slurTo))) ||
+    !fits(other, main, p, seconds) ||
+    !fits({ ...current, notes: keep }, pad, p, seconds)
+  )
+    return false;
+  current.notes = [...keep, ...pad].sort(byStart);
+  other.notes = [...other.notes, ...main].sort(byStart);
+  for (const v of leads) v.range = vocalPitchRange(v.notes);
+  return true;
+}
+
 export function assignDuets(source: ScoreProject, p: ScoreProject) {
   const { options, report } = p.arrangement!;
   const lead = source.parts.find((v) => v.id === options.leadPartId);
@@ -262,7 +338,8 @@ export function assignDuets(source: ScoreProject, p: ScoreProject) {
   const choir = p.parts
     .filter((v) => v.role === 'harmony' || v.role === 'bass')
     .flatMap((v) => v.notes.filter(hasPitch));
-  let taken = 0;
+  let taken = 0,
+    pads = 0;
   for (const layer of duets) {
     const line = layerNotes(layer, options.transpose, 'countervoice');
     const simultaneous = (a: NoteEvent, b: NoteEvent) =>
@@ -275,11 +352,23 @@ export function assignDuets(source: ScoreProject, p: ScoreProject) {
           simultaneous(n, m) > Math.min(0.25, n.duration * 0.4),
       ),
     );
-    if (
-      clashes ||
-      line.every((n) => choir.some((m) => m.midi === n.midi && simultaneous(n, m) >= n.duration - eps))
-    )
+    // A section may hold the same chord tone through a much shorter vocal
+    // entrance. Only identical phrasing would duplicate a measured pad.
+    const duplicated = line.every((n) =>
+      choir.some(
+        (m) =>
+          m.midi === n.midi &&
+          (layer.register
+            ? Math.abs(n.start - m.start) < eps && Math.abs(end(n) - end(m)) < eps
+            : simultaneous(n, m) >= n.duration - eps),
+      ),
+    );
+    if (clashes || duplicated) continue;
+    if (layer.register && continueRegister(leads, line, p, seconds)) {
+      pads++;
+      taken++;
       continue;
+    }
     const singer = leads.find((v) => fits(v, line, p, seconds));
     if (
       !singer ||
@@ -295,6 +384,7 @@ export function assignDuets(source: ScoreProject, p: ScoreProject) {
     singer.notes.push(...line);
     singer.notes.sort(byStart);
     singer.range = vocalPitchRange(singer.notes);
+    if (layer.register) pads++;
     taken++;
   }
   if (!taken) {
@@ -304,4 +394,6 @@ export function assignDuets(source: ScoreProject, p: ScoreProject) {
     return;
   }
   report.changes.push('两位领唱同时唱出 ' + taken + ' 句独立声线，第二线保留录音候选的起止和音区。');
+  if (pads)
+    report.changes.push(`其中 ${pads} 处由一位领唱托住垫音，另一位唱主线。已按原声核对上下音区，仍需听校。`);
 }

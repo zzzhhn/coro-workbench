@@ -157,12 +157,14 @@ try {
             evidence: source.source.analysis?.independentVocals?.version ?? null,
             currentPhrases: layers.length,
             observations: source.source.analysis?.independentVocals
-              ? digest(JSON.stringify(layers.map(({ kind, branch, notes }) => [
+              ? digest(JSON.stringify(layers.map(({ kind, branch, notes, register }) => [
                   kind, branch, notes.map((n) => [
                     n.start, n.duration, n.midi, n.sourceStartMs, n.sourceEndMs, n.supportFrames, n.pairedFrames,
                   ]),
+                  ...(register ? [register.main, register.distinctFrames] : []),
                 ])))
               : null,
+            registerPairs: layers.filter((layer) => layer.register).length,
             events: roles,
           },
         } : {}),
