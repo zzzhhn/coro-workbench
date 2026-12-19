@@ -38,6 +38,74 @@ def example(melody, backing, *, reverse=False, frames=120):
     return project, pair, signals, contours
 
 
+@pytest.mark.parametrize('issue', [None, 'stale', 'moved', 'same', 'speech', 'lost', 'protected'])
+def test_repeated_melody_does_not_throw_away_an_independently_sung_answer(issue):
+    from server.refrain import OVERLAP_VERSION
+
+    tune = [line('m'+str(i), i, 1, p) for i, p in enumerate([55,55,59,56])]
+    other = [line('v'+str(i), i, 1, p) for i, p in enumerate([65,63,64,65])]
+    project, pair, tracks, curves = example(tune, other, reverse=True)
+    events = [dict(noteId=n['id'], midi=n['midi'], startBeat=n['start'], endBeat=n['start']+1) for n in tune]
+    receipt = dict(method=OVERLAP_VERSION, events=events)
+    if issue == 'stale':
+        events[0]['midi'] += 1
+    if issue == 'moved':
+        events[1]['startBeat'] += .1
+    if issue == 'same':
+        receipt['method'] = 'refrain-switch-1'
+    if issue == 'speech':
+        tune[1]['vocalDelivery'] = 'spoken'
+    if issue == 'lost':
+        tracks['original'][:] = 0
+    if issue == 'protected':
+        tune[0]['origin'] = 'manual'
+    recovered = decode(project, pair, tracks, curves, switches=[receipt])
+    if issue:
+        assert recovered == decode(project, pair, tracks, curves)
+    else:
+        assert not any(p['kind'] == 'duet' for p in decode(project, pair, tracks, curves)['phrases'])
+        partner, = [p for p in recovered['phrases'] if p['kind'] == 'duet']
+        assert [n['id'] for n in partner['notes']] == [n['id'] for n in other]
+        assert min(n['pairedFrames'] for n in partner['notes']) >= 3
+
+
+@pytest.mark.parametrize('issue', [None, 'no-overlap', 'harmonic', 'spill', 'gap', 'no-recording', 'one-frame', 'different'])
+def test_exposed_answer_between_syllables_needs_a_confirmed_neighbor(issue):
+    from server.refrain import OVERLAP_VERSION
+
+    tune = [line('hook1',0,1,59), line('hook2',1,1,57)]
+    reply = [line('first',0,1,76), line('tail',1,1,76)]
+    if issue == 'different':
+        reply[1]['midi'] = 74
+    if issue == 'harmonic':
+        tune[0]['midi'] = 57
+    if issue == 'gap':
+        reply[0]['duration'] = .25
+        reply[0]['sourceEndMs'] = 125
+    p, pair, tracks, curves = example(tune, reply, reverse=True)
+    boundary = 0 if issue=='no-overlap' else round(FPS/2)
+    curves['backing'][boundary:] = np.nan
+    for layer in ['vocals','original','backing']:
+        tracks[layer][boundary:,57-BASE] = 0
+    if issue=='spill':
+        tracks['backing'][boundary:,76-BASE] = tracks['lead'][boundary:,76-BASE]
+    if issue=='no-recording':
+        tracks['original'][boundary:] = 0
+    if issue == 'one-frame':
+        curves['lead'][boundary+1:] = np.nan
+    events = [dict(noteId=n['id'], midi=n['midi'], startBeat=n['start'], endBeat=n['start']+1) for n in tune]
+    receipt = dict(method=OVERLAP_VERSION, events=events)
+    result = decode(p,pair,tracks,curves,switches=[receipt])
+    partners = [n for row in result['phrases'] if row['kind']=='duet' for n in row['notes']]
+    if issue:
+        assert not any(n['id']=='tail' for n in partners)
+    else:
+        assert [n['id'] for n in partners] == ['first','tail']
+        assert partners[0]['pairedFrames'] > 0
+        assert partners[1]['pairedFrames'] == 0
+        assert not any(key.startswith('_') for n in partners for key in n)
+
+
 @pytest.mark.parametrize('reverse', [False, True])
 def test_independent_release_across_notes_and_branch_swap(reverse):
     args = example([line('a', 0, 1, 60), line('b', 1, 1, 62), line('c', 2, 1, 64)],

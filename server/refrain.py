@@ -9,8 +9,10 @@ from collections import defaultdict
 import numpy as np
 
 from .lead_recovery import _rows, _rms
+from .backing_spectrum import pitch_at
 
 VERSION = 'refrain-switch-1'
+OVERLAP_VERSION = 'overlapping-refrain-1'
 
 
 def _matches(rows, events, tolerance):
@@ -151,6 +153,61 @@ def _passages(blocks):
     return spans
 
 
+def _overlaid(blocks, contour, isolated):
+    """A syllabic hook can be heard alone either before or after an ad lib.
+
+    Unlike a distant refrain switch, this needs local recurrence and a
+    simultaneously moving *different* line. A repeated single pitch, a
+    parallel doubling or a quiet stem alone cannot identify the foreground.
+    """
+    if not isolated:
+        return
+    t = contour['time']
+    mix, other = (pitch_at(track, t) for track in (contour, isolated))
+    step = float(np.median(np.diff(t)))
+    if not .004 <= step <= .021:
+        return
+    for witness, entry in blocks.items():
+        if len(entry['fg']) < 4 or len(entry['line']) < 5:
+            continue
+        for direction in (-1, 1):
+            clear = blocks.get(witness-direction)
+            if not clear or len(clear['fg']) < 3 or clear['ratio'] < .55:
+                continue
+            indices, intervals, simultaneous = [], [], 0
+            k = witness+direction
+            while k in blocks:
+                group = blocks[k]
+                line = group['line']
+                if (not _dominant(group) or len(group['fg']) > .25*len(line) or len(line) < 5
+                        or line[-1]['note']['start']-line[0]['note']['start'] < 2.5):
+                    break
+                hits = [p for a,b,p in _overlap(group, entry) if a in group['bg'] and b in entry['fg']]
+                if len(hits) < max(3, .33*len(line)):
+                    break
+                indices.append(k)
+                active = 0
+                for row in line:
+                    i, j = np.searchsorted(t, (row['start'],row['end']))
+                    delta = other[i:j]-mix[i:j]
+                    gap = np.abs(delta)
+                    valid = ((np.abs(mix[i:j]-row['midi']) <= .8) & (gap >= 1.5)
+                             & (gap < 23) & (np.abs(gap-12) > .8) & (np.abs(gap-19) > .8))
+                    if valid.sum()*step >= .05:
+                        intervals.append(float(np.median(delta[valid])))
+                        active += 1
+                simultaneous += active >= 2
+                k += direction
+            if len(indices) < 3 or simultaneous*2 < len(indices) or np.ptp(np.percentile(intervals,[10,90])) < 1.5:
+                continue
+            # Require the cell itself, with pitch movement, to recur under
+            # the second voice. Matching a pedal at the exposed entry is not enough.
+            if any(len(shared) >= 4 and len({p for _,_,p in shared}) >= 2
+                   for i, a in enumerate(indices) for b in indices[i+1:]
+                   if (shared := _overlap(blocks[a], blocks[b]))):
+                yield min(indices), max(indices)+1, witness
+
+
 def _keep_articulation(current, line, backing, isolated):
     """Keep the existing notation of unchanged attacks if their group fits."""
     prior = {r['note']['id']:r for r in current}
@@ -226,7 +283,7 @@ def _splice(current, line):
 
 
 def reconcile_refrain(mixed, selected, isolated, backing, contour, lead, vocal, recording, beat,
-                      *, protected=frozenset()):
+                      *, protected=frozenset(), isolated_contour=None):
     """Return the unchanged inputs unless both clocks and both statements agree."""
     unchanged = (*selected, [])
     if not contour or not backing or not 0 < beat <= 3:
@@ -238,19 +295,41 @@ def reconcile_refrain(mixed, selected, isolated, backing, contour, lead, vocal, 
     blocks = _blocks(rows, alt, backing, contour, lead, vocal, recording, beat)
     changes = []
     used = set()
-    for begin, end, partner in sorted(_passages(blocks), key=lambda s: s[0]-s[1]):
+    spans = [(VERSION, *s) for s in sorted(_passages(blocks), key=lambda s: s[0]-s[1])]
+    spans.extend((OVERLAP_VERSION, *s) for s in _overlaid(blocks, contour, isolated_contour))
+    for method, begin, end, partner in spans:
         if used.intersection(range(begin, end)):
             continue
         line = [r for k in range(begin, end) for r in blocks[k]['line']]
-        line = _keep_articulation(current, line, backing, alt)
+        if method == OVERLAP_VERSION:
+            # A final pickup from the other register is not part of this
+            # hook. Leave the original in place, never trim either sound.
+            center = float(np.median([r['midi'] for r in line]))
+            while line and abs(line[-1]['midi']-center) > 12:
+                line.pop()
+            if not line or any(abs(r['midi']-center) > 12 or r['note']['id'] in protected for r in line):
+                continue
+        else:
+            line = _keep_articulation(current, line, backing, alt)
         if any(y['start']-x['end'] > beat for x, y in zip(line, line[1:])):
             continue
         result = _splice(current, line)
+        if not result and method == OVERLAP_VERSION:
+            # The preceding singer may still be finishing a different word.
+            # Wait for a common boundary within the opening beat.
+            latest = line[0]['note']['start'] + 1
+            while len(line) > 1 and line[1]['note']['start'] <= latest:
+                line = line[1:]
+                result = _splice(current, line)
+                if result:
+                    break
         if not result or any(r['note']['id'] in protected for r in result[1]):
+            continue
+        if method == OVERLAP_VERSION and {r['note']['id'] for r in line} <= {u['note']['id'] for u in result[1]}:
             continue
         current, displaced = result
         used.update(range(begin, end))
-        changes.append(dict(method=VERSION, startSeconds=line[0]['start'], endSeconds=line[-1]['end'],
+        changes.append(dict(method=method, startSeconds=line[0]['start'], endSeconds=line[-1]['end'],
                             witnessSeconds=blocks[partner]['line'][0]['start'],
                             displaced=[dict(note=r['note'], timing=r['clock']) for r in displaced],
                             events=[dict(noteId=r['note']['id'], midi=r['midi'], startBeat=r['note']['start'],

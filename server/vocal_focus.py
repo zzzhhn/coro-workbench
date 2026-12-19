@@ -425,7 +425,8 @@ def choose_line(mix, isolated, contour, lead, backing, grid, peaks=None, mixed_c
     return notes, clock, report
 
 
-def _restore_line(directory, status, meter, mixed, before, isolated, report, analysis, contour, lead, beat):
+def _restore_line(directory, status, meter, mixed, before, isolated, report, analysis, contour, lead, beat,
+                  *, isolated_contour=None):
     from .lead_phrase_review import _envelope
 
     missing = {w['noteId'] for w in report['withheld'] if w['reason'] == 'foreground_absent'}
@@ -453,7 +454,8 @@ def _restore_line(directory, status, meter, mixed, before, isolated, report, ana
         try:
             notes, clock, passages = reconcile_refrain(
                 mixed, (notes, clock), isolated, read_json(directory/'backing/raw.json')['events'],
-                contour, *levels, protected={e['noteId'] for e in recovery['events']})
+                contour, *levels, protected={e['noteId'] for e in recovery['events']},
+                isolated_contour=isolated_contour)
         except (ValueError, KeyError, TypeError, IndexError, OSError):
             logging.exception('Unable to corroborate repeated vocal passages')
     if passages:
@@ -536,7 +538,8 @@ def resolve_foreground(directory, project, request, status):
         notes, clock = _restore_line(directory, status, project.get('timeSignature'),
                                      (lead['notes'], score['details']['timing']), (notes, clock),
                                      (alt['notes'], alt['details']['timing']), report, analysis,
-                                     mixed_contour, levels[0][0], 60/info['rhythm']['bpm'])
+                                     mixed_contour, levels[0][0], 60/info['rhythm']['bpm'],
+                                     isolated_contour=contour if request.get('mode') == 'arrangement' else None)
         restored = {e['noteId'] for e in report.get('phraseRecovery', {}).get('events', [])}
         notes, narration = mark_narration(notes, clock, 60/info['rhythm']['bpm'], directory,
                                           status.check_cancelled, mixed_contour,

@@ -39,7 +39,7 @@ def _sample(path, count):
         return pitch_at(data, np.arange(count)/FPS)
 
 
-def _observe(n, side, lead, tracks, contours, floor, origin, beat):
+def _observe(n, side, lead, tracks, contours, floor, origin, beat, *, refrain=frozenset()):
     """Return a directly observed note, or the reason the observation cannot be used."""
     other = 'backing' if side == 'lead' else 'lead'
     pitch = n['midi']
@@ -62,11 +62,14 @@ def _observe(n, side, lead, tracks, contours, floor, origin, beat):
     supported = ((np.abs(contours[side][idx]-pitch) <= .7)
                  & (branch >= floor) & (body >= np.maximum(.18*branch, floor*.6))
                  & (branch >= .32*spill) & (branch >= .3*backing))
-    if supported.sum() < max(3, len(idx)*.32):
-        return None, 'weak'
     paired = np.zeros(len(idx), bool)
+    separate = np.zeros(len(idx), bool)
+    tracked = False
     same = np.zeros(len(idx), bool)
     covered = _overlaps(lead, n['start'], _end(n))
+    recurrent = side == 'lead' and covered and all(m['id'] in refrain for m in covered)
+    if supported.sum() < 3 or (not recurrent and supported.sum() < len(idx)*.32):
+        return None, 'weak'
     seconds = idx/FPS
     for m in covered:
         hot = (seconds >= origin+m['start']*beat) & (seconds < origin+_end(m)*beat)
@@ -96,16 +99,53 @@ def _observe(n, side, lead, tracks, contours, floor, origin, beat):
                 continue
             distinct = ((np.abs(contours[other][idx]-p) <= .65) & (branch > 1.6*spill)
                         & (partner > 1.6*tracks[side][idx, p-BASE]))
+        elif recurrent:
+            separate |= hot & carried & distinct & supported
+            tracked |= bool(np.any(hot & carried & supported & (np.abs(contours[other][idx]-p) <= .85)))
         paired |= hot & carried & distinct
     simultaneous = int((supported & paired).sum())
     if (same & supported).sum() > .32*supported.sum():
         return None, 'doubling'
-    if covered and simultaneous < max(2, len(idx)*.17):
-        return None, 'ambiguous'
+    # Consonants in repeated words can take up most of a gate. Assess
+    # simultaneous support over voiced frames if the entrance is independently
+    # verified. The same octave, spectral and spill tests still apply.
+    required = max(2, supported.sum()*.25) if recurrent else max(2, len(idx)*.17)
+    result = {k: n[k] for k in ('id', 'start', 'duration', 'midi', 'sourceStartMs', 'sourceEndMs')}
+    if covered and simultaneous < required:
+        # A response can sound most clearly between two sung syllables.
+        # Defer it for a direct neighbour check. Never count it as overlap.
+        exposed = supported & ~np.isfinite(contours[other][idx]) & (branch > 2*spill)
+        exposed &= branch > .5*tracks['vocals'][idx].max(axis=1)
+        if not recurrent or not np.any(exposed[:-2] & exposed[1:-1] & exposed[2:]):
+            return None, 'ambiguous'
+        simultaneous = 0
+        result['_exposed'] = True
+    elif tracked and separate.sum() >= 3:
+        result['_independent'] = True
     if not covered and (side == 'lead' or np.median(branch) <= np.median(spill)):
         return None, 'foreground-gap'
-    result = {k: n[k] for k in ('id', 'start', 'duration', 'midi', 'sourceStartMs', 'sourceEndMs')}
     return {**result, 'supportFrames': int(supported.sum()), 'pairedFrames': simultaneous}, None
+
+
+def _answer_groups(group, withheld):
+    """A single exposed reattack may follow or precede a verified pitch.
+    Keep separate receipts for a pitched entrance and a simultaneous one.
+    Check the raw clock too: snapping must not bridge an actual rest."""
+    run = []
+    for i, n in enumerate(group):
+        if n.get('_exposed') and not any(
+                other.get('_independent') and other['midi'] == n['midi']
+                and max(n['sourceStartMs'], other['sourceStartMs'])
+                - min(n['sourceEndMs'], other['sourceEndMs']) <= 320
+                for other in group[max(i-1, 0):i+2]):
+            withheld['unconfirmed-answer'] += 1
+            if run:
+                yield run
+                run = []
+            continue
+        run.append(n)
+    if run:
+        yield run
 
 
 def _role(group, lead):
@@ -294,7 +334,27 @@ def _shared_holds(directory, melody, backing, raw, phrases, tracks, contour, flo
                    backingAnchors=_anchors([guide], a, b), register=register)
 
 
-def decode(project, pair, tracks, contours, check=lambda: None, *, registers=None, directory=None):
+def _repeated(melody, switches):
+    """Trust the reallocated role only while every selected event still matches."""
+    from .refrain import OVERLAP_VERSION
+    index = {n['id']: n for n in melody}
+    live = set()
+    for row in switches:
+        if row.get('method') != OVERLAP_VERSION:
+            continue
+        events = row['events']
+        for event in events:
+            n = index.get(event['noteId'])
+            if (not n or n.get('origin') != 'transcribed' or n.get('lyric')
+                    or n.get('vocalDelivery') == 'spoken' or n['midi'] != event['midi']
+                    or n['start'] != event['startBeat'] or abs(_end(n)-event['endBeat']) > EPS):
+                break
+        else:
+            live.update(e['noteId'] for e in events)
+    return live
+
+
+def decode(project, pair, tracks, contours, check=lambda: None, *, registers=None, directory=None, switches=()):
     grid = project['source']['analysis']['rhythm']
     origin, beat = grid['offsetSeconds'], 60/grid['bpm']
     lead, = [p for p in project['parts'] if p['role'] == 'lead']
@@ -302,6 +362,7 @@ def decode(project, pair, tracks, contours, check=lambda: None, *, registers=Non
     melody = sorted((n for n in lead['notes'] if n.get('midi') is not None and n.get('velocity', 1) > 0),
                     key=lambda n: n['start'])
     floor = max(.15, float(np.percentile(tracks['vocals'].max(axis=1), 82))*.022)
+    refrain = _repeated(melody, switches)
     phrases = _pads(registers, melody, backing['notes'], pair)
     reserved = {p['notes'][0]['id'] for p in phrases}
     held = _holds(registers, melody, backing['notes'], pair, contours, tracks, floor, origin, beat)
@@ -311,17 +372,30 @@ def decode(project, pair, tracks, contours, check=lambda: None, *, registers=Non
     for side in ('lead', 'backing'):
         group = []
 
-        def finish():
-            if not group:
-                return
+        def emit(group):
             start, end = group[0]['start'], _end(group[-1])
             role = _role(group, melody)
+            if role == 'harmony' and side == 'lead' and len(group) > 1:
+                active = _overlaps(melody, start, end)
+                # Synchronized entries can be independent lines. The exposed
+                # restatement tells us which singer has the persistent tune.
+                if (active and all(n['id'] in refrain for n in active)
+                        and (sum(n['pairedFrames'] for n in group) >= .20*FPS
+                             or any(n.get('_exposed') for n in group))):
+                    role = 'duet'
             if role:
+                for note in group:
+                    note.pop('_exposed', None)
+                    note.pop('_independent', None)
                 phrases.append(dict(kind=role, branch=side, notes=list(group),
                                     anchors=_anchors(melody, start, end),
                                     backingAnchors=_anchors(backing['notes'], start, end)))
             else:
                 withheld['fragment'] += len(group)
+
+        def finish():
+            for run in _answer_groups(group, withheld):
+                emit(run)
             group.clear()
 
         for i, n in enumerate(pair[side]):
@@ -330,7 +404,7 @@ def decode(project, pair, tracks, contours, check=lambda: None, *, registers=Non
             if n['id'] in reserved:
                 finish()
                 continue
-            note, reason = _observe(n, side, melody, tracks, contours, floor, origin, beat)
+            note, reason = _observe(n, side, melody, tracks, contours, floor, origin, beat, refrain=refrain)
             if reason:
                 withheld[reason] += 1
                 finish()
@@ -372,8 +446,10 @@ def analyze(directory, project, tracks, check):
     count = len(tracks['vocals'])
     contours = {side: _sample(directory / folder / 'vocals-fcpe.npz', count)
                 for side, folder in [('lead', 'branch-scores'), ('backing', 'backing')]}
-    registers = None
-    if info['quality'].get('stereoRegisterVersion'):
+    registers, switches = None, ()
+    if info['quality'].get('stereoRegisterVersion') or info['quality'].get('leadRecoveredPhrases'):
         register_report = read_json(directory/'quality-evidence.json')['foregroundPath']
-        registers = register_report.get('stereoRegisters')
-    return decode(project, pair, tracks, contours, check, registers=registers, directory=directory)
+        if info['quality'].get('stereoRegisterVersion'):
+            registers = register_report.get('stereoRegisters')
+        switches = register_report.get('refrainSwitches', ())
+    return decode(project, pair, tracks, contours, check, registers=registers, directory=directory, switches=switches)
