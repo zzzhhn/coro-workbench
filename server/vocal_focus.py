@@ -21,7 +21,7 @@ from .refrain import reconcile_refrain
 from .stem_signal import samples
 from .storage import Cancelled, atomic_json, read_json
 
-VERSION = 'foreground-path-5'
+VERSION = 'foreground-path-6'
 
 
 def _events(line):
@@ -549,13 +549,27 @@ def resolve_foreground(directory, project, request, status):
                 "保留原音高和时值，可在属性中切回按音高唱。")
         status.check_cancelled()
         if request.get('mode') == 'arrangement':
+            from . import masked_delivery
             from .group_response import group_entries
             harmony = next((p['notes'] for p in result['parts'] if p['id'] == 'harmony-backing'), [])
+            backing = decoded['source']['analysis'][branch.FIELD].get('backing', [])
+            try:
+                notes, spoken = masked_delivery.reconcile(directory, notes, clock, alt, contour,
+                                                           mixed_contour, backing, restored)
+            except Cancelled:
+                raise
+            except (OSError, ValueError, KeyError, TypeError, IndexError):
+                logging.exception('Overlapping speech evidence unavailable')
+                report['maskedDelivery'] = {'status': 'unavailable'}
+            else:
+                if spoken:
+                    report['maskedDelivery'] = {'status': 'measured', 'phrases': spoken}
+                    analysis['transforms'].append(
+                        f"有 {len(spoken)} 处念白与唱音重叠。念白保留原始音高，可在属性中切回按音高唱。")
             # A separator can put two voices in the same branch. Resolve
             # the register *before* generating any dependent note anchors.
             from . import vocal_registers
             try:
-                backing = decoded['source']['analysis'][branch.FIELD]['backing']
                 regions = vocal_registers.measure(directory/'stem-vocals.wav', directory/'analysis.wav',
                                                   notes+backing, info['rhythm'], status.check_cancelled,
                                                   contour=contour)
@@ -586,7 +600,7 @@ def resolve_foreground(directory, project, request, status):
         evidence['foregroundPath'] = {**report, 'mixedNotesBefore': lead['notes']}
         evidence['mixedSingingScore'] = score
         summary = {**score['summary'], 'scoreNotes': len(notes), 'foregroundVersion': VERSION}
-        if narration:
+        if narration or report.get('maskedDelivery', {}).get('phrases'):
             summary['spokenNotes'] = sum(n.get('vocalDelivery') == 'spoken' for n in notes)
         updated = {'summary': summary, 'details': {**score['details'], 'timing': clock,
                    'vocalPhase': {'applied': bool(report['phaseSeconds']), 'method': VERSION,

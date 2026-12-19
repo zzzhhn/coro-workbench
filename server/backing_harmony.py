@@ -89,7 +89,12 @@ def transcribe_backing_line(directory: Path, project: dict, request: dict, statu
         notes = [dict(n, id=f"backing-{n['id']}") for n in notes]
         audit.update(status='complete', rawEvents=len(events), scoreNotes=len(notes), notationVersion=details['version'],
                      inference={k: v for k, v in raw.items() if k not in ('events', 'segments')})
-        atomic_json(destination / 'score-evidence.json', {'summary': audit, 'details': details})
+        evidence = {'summary': audit, 'details': details}
+        contour = destination / 'vocals-fcpe.npz'
+        if contour.is_file():
+            from .separator_stems import file_sha256
+            evidence['contourSha256'] = file_sha256(contour)
+        atomic_json(destination / 'score-evidence.json', evidence)
     except Cancelled:
         raise
     except Exception as error:  # noqa: BLE001 - an optional part must not fail the upload
