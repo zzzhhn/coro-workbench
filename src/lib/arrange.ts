@@ -608,7 +608,7 @@ function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, inte
       base.arrangement!.report.changes.push('原稿没有伴奏，和弦与低音按人声旋律推断，念白只参与节奏。');
       base.arrangement!.report.warnings.push('和弦和低音为编配建议，请核对原曲。');
     }
-    assignDuets(source,base);
+    assignDuets(source,base,interludeContext?.protectedSpans);
     const project = arrangeDivisi(base, options.divisi ?? [], source);
     const vp = options.vocalWriting ? ensembleVP(source,project,options,sketch)
       : options.vpSourceId ? vocalPercussionPart(source,project,options.vpSourceId,options.difficulty) : undefined;

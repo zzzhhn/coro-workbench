@@ -14,7 +14,7 @@ import {
 } from '../src/lib/independentVocals';
 import { fillSectionUnisons } from '../src/lib/sectionUnison';
 import { validateProject } from '../src/lib/music';
-import type { BackingPhrase, EnsembleProfile, NoteEvent, ScoreProject } from '../src/lib/types';
+import type { BackingPhrase, EnsembleProfile, NoteEvent, ScorePart, ScoreProject } from '../src/lib/types';
 
 const roster: EnsembleProfile = { ...smallChoir, Solo: 2, S: 2, A: 2, VP: 1 };
 const line = (p: ScoreProject) =>
@@ -66,6 +66,140 @@ describe('Independent voices in a real first draft', () => {
     layer.notes[0].id = 'stereo-' + guide.notes[0].id;
     return { source, solo, guide, layer };
   }
+
+  function voicing() {
+    const { source, solo, guide, layer } = crossing();
+    const p = write(recording(), clone(roster));
+    p.arrangement!.options.leadPartId = solo.id;
+    p.arrangement!.options.engine = 'groove';
+    const inner: ScorePart = {
+      ...structuredClone(guide),
+      id: 'voice-t',
+      range: [53, 65],
+      notes: [
+        { id: 'a', start: 0, duration: 0.5, midi: 62, origin: 'arranged', velocity: 0.6 },
+        { id: 'b', start: 0.5, duration: 1.5, midi: 59, origin: 'arranged', velocity: 0.5 },
+        { id: 'c', start: 2, duration: 1, midi: 62, origin: 'arranged', velocity: 0.6 },
+      ],
+    };
+    const bass: ScorePart = {
+      ...structuredClone(guide),
+      id: 'voice-b',
+      role: 'bass',
+      range: [40, 55],
+      notes: [{ id: 'bass', start: 0, duration: 4, midi: 48, velocity: 0.6, origin: 'arranged' }],
+    };
+    p.parts = [structuredClone(solo), inner, bass];
+    p.chords = [{ start: 0, duration: 4, symbol: 'Cmaj9', pitches: [48, 52, 55, 59, 62] }];
+    return { source, p, inner, bass, layer };
+  }
+
+  it('lets a measured lead take precedence over a movable inner chord tone', () => {
+    const { source, p, inner, bass } = voicing();
+    const before = clone(inner.notes);
+    const fixed = clone([source, p.chords, bass]);
+    assignDuets(source, p);
+    expect(
+      line(p)
+        .filter((n) => n.vocalTask === 'recorded-lead')
+        .map((n) => n.midi),
+    ).toEqual([72]);
+    expect(inner.notes[1].midi).toBe(62);
+    expect(inner.notes).toEqual(before.map((n) => (n.id === 'b' ? { ...n, midi: 62 } : n)));
+    expect([source, p.chords, bass]).toEqual(fixed);
+  });
+
+  it('protects an inner syllable even when the lock only covers its release', () => {
+    const { source, p, inner } = voicing();
+    inner.notes[1].duration = 3.5;
+    inner.notes.pop();
+    const before = clone(p.parts);
+    assignDuets(source, p, [{ start: 3, end: 5 }]);
+    expect(p.parts).toEqual(before);
+    expect(p.arrangement!.report.warnings.some((w) => w.includes('主唱与已有声部冲突'))).toBe(true);
+  });
+
+  it.each([
+    'manual',
+    'source-chant',
+    'ambiguous',
+    'tied',
+    'linked',
+    'measured',
+    'wrong-chord',
+    'narrow',
+    'singer',
+    'bass',
+    'articulation',
+    'uncovered',
+    'crossed',
+    'occupied',
+    'other-layer',
+  ])('leaves all voices alone when there is no safe local voicing (%s)', (reason) => {
+    const { source, p, inner, bass, layer } = voicing();
+    const mid = inner.notes[1];
+    if (reason === 'source-chant') p.arrangement!.options.engine = 'source-chant';
+    if (reason === 'ambiguous') p.chords.push({ start: 1, duration: 3, symbol: 'F', pitches: [53, 57, 60] });
+    if (reason === 'manual') mid.origin = 'manual';
+    if (reason === 'tied') mid.tieTo = 'c';
+    if (reason === 'linked') inner.notes[0].slurTo = mid.id;
+    if (reason === 'measured') mid.sourceRef = 'recorded';
+    if (reason === 'wrong-chord')
+      p.chords = [
+        { ...p.chords[0], duration: 1 },
+        { start: 1, duration: 3, symbol: 'F#', pitches: [54, 58, 61] },
+      ];
+    if (reason === 'narrow') p.arrangement!.options.ensemble!.ranges = { T: [59, 59] };
+    if (reason === 'singer') p.arrangement!.options.ensemble!.ranges = { Solo: [48, 69] };
+    if (reason === 'bass') inner.role = 'bass';
+    if (reason === 'articulation') mid.articulation = 'staccato';
+    if (reason === 'uncovered') p.chords[0].duration = 1;
+    if (reason === 'crossed') bass.notes[0].midi = 65;
+    if (reason === 'occupied') p.parts[0].notes[1].lyric = 'kept';
+    if (reason === 'other-layer') {
+      layer.branch = 'backing';
+      delete layer.register;
+      const other = source.parts[1].notes[0];
+      other.midi = 72;
+      layer.backingAnchors = [{ ...other }];
+      layer.notes[0].id = other.id;
+    }
+    const prior = clone(p.parts);
+    assignDuets(source, p);
+    expect(p.parts).toEqual(prior);
+  });
+
+  it('counts two sustained syllables over one answer and softens the answer only once', () => {
+    const { source, solo, layer, guide } = crossing();
+    // Two distinct held vowels over the same sustained response.
+    const answer = solo.notes[2];
+    answer.duration = 2.5;
+    layer.anchors = [...solo.notes.slice(1, 3).map((n) => ({ ...n }))];
+    const second = structuredClone(layer);
+    const secondGuide = { ...guide.notes[0], id: 'second-entrance', start: 2, duration: 1.5 };
+    guide.notes[0].duration = 1.5;
+    guide.notes.splice(1, 0, secondGuide);
+    layer.backingAnchors = [{ ...guide.notes[0] }];
+    layer.notes[0].duration = 1.5;
+    second.backingAnchors = [{ ...secondGuide }];
+    second.anchors = [{ ...answer }];
+    Object.assign(second.notes[0], {
+      id: 'stereo-' + secondGuide.id,
+      start: 2,
+      duration: 1.5,
+      sourceStartMs: 1200,
+      sourceEndMs: 2100,
+    });
+    second.register!.guideId = secondGuide.id;
+    source.source.analysis!.independentVocals!.phrases.push(second);
+    expect(currentVocalLayers(source, solo)).toEqual([layer, second]);
+    const result = write(source);
+    const scored = line(result).filter((n) => n.vocalTask === 'recorded-lead');
+    const reply = line(result).filter((n) => n.vocalTask === 'lead-response');
+    expect(reply.find((n) => n.midi === answer.midi)!.velocity).toBeCloseTo(answer.velocity * 0.62);
+    expect(scored).toHaveLength(2);
+    expect(result.arrangement!.report.changes.find((m) => m.includes('句独立声线'))).toContain('2 句');
+  });
 
   it('carries a recorded lead over an independent answer without replacing the answer', () => {
     const { source, solo, layer } = crossing();
