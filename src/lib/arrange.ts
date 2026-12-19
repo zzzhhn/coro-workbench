@@ -5,6 +5,7 @@ import { arrangeGroove } from './arrangeGroove';
 import { arrangeJazzBallad } from './arrangeJazzBallad';
 import { arrangeLyrical } from './arrangeLyrical';
 import { arrangeDivisi } from './arrangeDivisi';
+import { fillSectionUnisons } from './sectionUnison';
 import { vocalPercussionPart } from './arrangeVocalPercussion';
 import type {
   ArrangementOptions,
@@ -24,7 +25,8 @@ import {
   transposeKey,
   validateProject,
 } from './music';
-import { MIN_BREATH_SECONDS, planVocalBreaths, vocalPhrases } from './vocalBreathing';
+import { awkwardVocalLeap, MIN_BREATH_SECONDS, phraseLimitSeconds, planVocalBreaths, vocalPhrases } from './vocalBreathing';
+import { scoreClock } from './scoreClock';
 import { arrangeV2 as arrangeSoloSatb } from './arrangeV2';
 import { arrangeSourceChant } from './arrangeSourceChant';
 import { compactSourceInterludes, type InterludeContext } from './arrangeSourceInterludes';
@@ -492,6 +494,12 @@ function endAfterBar(draft: ScoreProject, last: number, context?: InterludeConte
 }
 
 export function arrangeForVoices(source: ScoreProject, options: ArrangementOptions, interludeContext?: InterludeContext): ScoreProject {
+  return applySectionUnison(arrangeIndependentParts(source, options, interludeContext), options);
+}
+
+/** Versioned drafts still need their locked phrases and singer ranges restored
+ * before the unison pass can judge the notes on either side of a rest. */
+export function arrangeIndependentParts(source: ScoreProject, options: ArrangementOptions, interludeContext?: InterludeContext): ScoreProject {
   if (options.engine !== undefined && !Object.hasOwn(arrangementMethods, options.engine))
     throw new Error('此工作台未安装该编配方法，请选择可用的方法。');
   const errors = validateProject(source);
@@ -535,6 +543,28 @@ export function arrangeForVoices(source: ScoreProject, options: ArrangementOptio
     report.warnings.push(leadOwnershipWarning(report.leadOwnership));
   }
   return draft;
+}
+
+export function applySectionUnison(draft: ScoreProject, options: ArrangementOptions) {
+  if (options.engine !== 'written-choir' && options.divisi?.length && options.sectionUnison !== false)
+    return reuniteDivisi(draft).project;
+  return draft;
+}
+
+export function reuniteDivisi(input: ScoreProject) {
+  const result = fillSectionUnisons(input);
+  const { project, additions } = result;
+  if (!additions.length || !project.arrangement) return result;
+  const previous = project.arrangement.report;
+  const oldInspection = new Set(inspectArrangement(input).warnings);
+  const inspection = inspectArrangement(project);
+  const bars = additions.reduce((sum, item) => sum + item.last - item.first + 1, 0);
+  project.arrangement = { ...project.arrangement, report: {
+    ...previous, ...inspection,
+    warnings: [...new Set([...previous.warnings.filter(w => !oldInspection.has(w)), ...inspection.warnings])],
+    changes: [...previous.changes, `同部齐唱共补入 ${bars} 个声部小节，保留独立分句和领唱。`],
+  } };
+  return result;
 }
 
 function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, interludeContext: InterludeContext | undefined,
@@ -742,7 +772,7 @@ function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, inte
     mergedSustains += count - part.notes.length;
   });
   if (mergedSustains) changes.push(`连接 ${mergedSustains} 个无间隙的同音伴唱片段，保留连续元音，不机械重复起音。`);
-  const targetPhraseSeconds = options.difficulty === 'easy' ? 8 : options.difficulty === 'advanced' ? 12 : 10;
+  const targetPhraseSeconds = phraseLimitSeconds(options.difficulty);
   const breathing = parts.map((part) => {
     const planned = planVocalBreaths(part.notes, project.tempo, barLength, targetPhraseSeconds, () =>
       newId('breath'), part.role === 'lead' ? 0 : minimumHarmonySeconds(options),
@@ -841,12 +871,9 @@ export function inspectArrangement(project: ScoreProject): ArrangementReport {
   const ownership = meta?.report.leadOwnership;
   if (ownership) warnings.add(leadOwnershipWarning(ownership, !!meta.locks?.length));
   const parts = project.parts.filter((part) => part.role !== 'percussion');
-  const targetSeconds =
-    project.arrangement?.options.difficulty === 'easy'
-      ? 8
-      : project.arrangement?.options.difficulty === 'advanced'
-        ? 12
-        : 10;
+  const targetSeconds = phraseLimitSeconds(project.arrangement?.options.difficulty);
+  const { seconds } = scoreClock(project);
+  const bar = beatsPerBar(project);
   const breathing: NonNullable<ArrangementReport['breathing']> = [];
   const ranges = parts.map((part) => {
     const notes = part.notes.filter((note) => note.midi !== null);
@@ -859,16 +886,14 @@ export function inspectArrangement(project: ScoreProject): ArrangementReport {
       );
     let largeLeaps = 0;
     for (let index = 1; index < notes.length; index++) {
-      if (hasPitch(notes[index]) && hasPitch(notes[index - 1]) &&
-          Math.abs(notes[index].midi! - notes[index - 1].midi!) > (part.role === 'bass' ? 12 : 9))
-        largeLeaps++;
-      if (notes[index].start < notes[index - 1].start + notes[index - 1].duration - EPSILON)
+      const previous = notes[index - 1], next = notes[index];
+      const release = previous.start + previous.duration;
+      if (awkwardVocalLeap(part, previous, next, next.start - release, seconds(next.start) - seconds(release), bar)) largeLeaps++;
+      if (next.start < release - EPSILON)
         warnings.add(`${part.shortName} 存在重叠音，一个歌手无法同时唱两个音。`);
     }
     if (largeLeaps) warnings.add(`${part.shortName} 有 ${largeLeaps} 次较大跳进，建议排练时复核。`);
-    const durations = vocalPhrases(part.notes, project.tempo).map(
-      (phrase) => ((phrase.end - phrase.start) * 60) / project.tempo,
-    );
+    const durations = vocalPhrases(part.notes, seconds).map(phrase => seconds(phrase.end) - seconds(phrase.start));
     const phrasesOverTarget = durations.filter((seconds) => seconds > targetSeconds + EPSILON).length;
     if (phrasesOverTarget)
       warnings.add(

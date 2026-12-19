@@ -78,6 +78,7 @@ export function modifyNote(
   const before = { ...note };
   const { midi, ...fields } = patch;
   Object.assign(note, fields);
+  if ('lyric' in fields && fields.lyric !== before.lyric && !('lyricReading' in fields)) delete note.lyricReading;
   if (patch.midi !== undefined || patch.start !== undefined || patch.duration !== undefined)
     delete note.confidence;
   if (midi !== undefined)

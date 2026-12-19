@@ -464,6 +464,7 @@ export function commitLyric(
       .notes.find((item) => item.id === selection.noteId)!;
     if (clean) note.lyric = clean;
     else delete note.lyric;
+    delete note.lyricReading;
     markLeadAwareEdit(project, selection.partId, before, note, true);
     next.updatedAt = new Date().toISOString();
   }

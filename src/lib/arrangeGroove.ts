@@ -10,6 +10,8 @@ import { inferChords, inspectArrangement, recommendLeadPart } from './arrange';
 import { beatsPerBar, newId, transposeChordSymbol, transposeKey, validateProject } from './music';
 import type { ArrangementOptions, ArrangementSectionPlan, ChordEvent, NoteEvent, ScorePart, ScoreProject } from './types';
 import { planVocalBreaths } from './vocalBreathing';
+import { recordingBasis } from './recordingArrangement';
+import { applyRecordedPhrasing, sungBass } from './arrangeRecording';
 
 const EPS = 1e-6;
 const UPPER = [
@@ -631,8 +633,12 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
     }
     return chunks;
   }) : chordSpans;
-  const bass = levels ? phraseBass(sourceBass, project.chords, sections, levels, bar, transpose)
+  const basis = options.groovePhrasing === 'pulse' && !options.accompanimentIds?.length ?
+    recordingBasis(source, leadPart) : undefined;
+  const band = basis?.driven && bassPart && basis.bass?.id === bassPart.id ? basis : undefined;
+  const line = levels ? phraseBass(sourceBass, project.chords, sections, levels, bar, transpose)
     : fitMonody(sourceBass, BASS, transpose, 'dum', .69);
+  const bass = band ? sungBass(line, band, source.tempo, total, options.ensemble?.ranges?.B ?? BASS.range) : line;
   // A sparse bass may need support between attacks, but silence before its
   // first entrance is orchestration. A chord symbol is not an entrance cue.
   // The source-plan option changes what the upper voices sing. Filling bass
@@ -762,11 +768,14 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
   if (choirSoprano) project.parts[1].notes = ensembleSoprano(project).parts[1].notes;
   const developed = options.bassDevelopment && sourceBass.length && sung.length
     ? developBass(project, sung, sections, bar, pulse) : 0;
+  const recorded = band && applyRecordedPhrasing(source, leadPart, options, project, band, sections, phraseSeconds);
   const report = inspectArrangement(project);
   if (!sourceBass.length) report.warnings.push('没有可用的独立低音轨，Bass 由可用和弦的根音或转位低音支撑。');
   if (!writtenChords.length) report.warnings.push('源谱没有可用的和弦标记，伴唱使用推断和弦，请对照原曲。');
   report.changes = [
     `Solo 保留已选主旋律的 ${leadNotes.length} 个发声音符、起拍和时值。`,
+    ...(recorded ? [`按分轨低音安排可唱的八度，内声部接住 ${recorded.articulations} 处伴奏重音。`] : []),
+    ...(recorded?.replies ? [`合唱声部接唱了 ${recorded.replies} 句与主唱对齐的和声候选。`] : []),
     ...(useBlocks ? [`键盘与低音共同支持 ${project.chords.filter(c => c.start % bar > EPS).length} 次小节内换和弦；其余沿用整小节推断。`] : []),
     ...(useSourcePlan ? [`伴唱和声改用原谱伴奏的逐拍和声计划，共 ${project.chords.length} 段；证据不足处沿用整小节推断。`] : []),
     ...(choirSoprano ? ['女高在和声不冲撞主唱时补满铺底，答句仍保留在主唱换气处。'] : []),

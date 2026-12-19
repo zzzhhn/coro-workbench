@@ -2,6 +2,15 @@ import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 
 type Point = { clientX: number; clientY: number };
 
+// Keep 75% as a stop for existing readers. Both toolbars and pointer zoom
+// use this same ladder, so zooming back in retraces the same steps.
+const zoomSteps = [50, 60, 70, 75, 80, 90, 100, 110, 120, 130, 140, 150];
+export const MIN_ZOOM = zoomSteps[0];
+export const MAX_ZOOM = zoomSteps[zoomSteps.length - 1];
+export function nextScoreZoom(zoom: number, step: -1 | 0 | 1) {
+  return step === 0 ? 100 : zoomSteps[zoomSteps.indexOf(zoom) + step] ?? zoom;
+}
+
 /** A long score has many independently fitted SVGs. Keep the same point in
  * the visible system under the magnifier (or the centre of the viewport). */
 export function useScoreZoom(scrollRef: RefObject<HTMLDivElement | null>) {
@@ -9,8 +18,7 @@ export function useScoreZoom(scrollRef: RefObject<HTMLDivElement | null>) {
   const anchor = useRef<{ node: Element; x: number; y: number; fx: number; fy: number;
     top?: number; left?: number } | undefined>(undefined);
   const changeZoom = (step: -1 | 0 | 1, point?: Point) => {
-    const next = step === 0 ? 100 : Math.max(75, Math.min(150,
-      (step > 0 ? Math.floor(zoom / 10) + 1 : Math.ceil(zoom / 10) - 1) * 10));
+    const next = nextScoreZoom(zoom, step);
     if (next === zoom) return;
     const scroll = scrollRef.current;
     if (scroll) {

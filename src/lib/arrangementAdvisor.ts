@@ -1,5 +1,8 @@
 import { describeScore } from './arrangementBrief';
 import { readComping } from './jazzComping';
+import { readPhraseGroove } from './phraseGroove';
+import { hasVocalReplies } from './vocalReplies';
+import { hasPitch } from './vocalDelivery';
 import { metronomeGrid } from './audio';
 import { mapArrangementBeat } from './arrangementForm';
 import { initialArrangementOptions, isSourceChant } from './arrangementDefaults';
@@ -196,6 +199,20 @@ export function analyzeSong(project: ScoreProject, lead: ScorePart) {
 }
 export type SongAnalysis = ReturnType<typeof analyzeSong>;
 
+// Require both an independent vocal line and an actual recurring chord
+// pattern with bass support. Extra singers alone don't imply an extra part.
+function layeredPulse(project: ScoreProject, lead: ScorePart) {
+  if (project.tempo > 120 || !hasVocalReplies(project, lead)) return false;
+  const groove = readPhraseGroove(project, lead.id, true);
+  if (!groove) return false;
+  const sung = lead.notes.filter(hasPitch);
+  for (const start of new Set([...groove.chords.keys()].map(t => Math.floor(t / 4) * 4))) {
+    if (groove.plan(start, start + 4, sung, false, 0, project.measures * 4).lowHits?.length)
+      return true;
+  }
+  return false;
+}
+
 export function recommendDraft(
   project: ScoreProject,
   lead: ScorePart,
@@ -247,13 +264,16 @@ export function recommendDraft(
       o.grooveHarmony = 'source-plan';
       o.harmonyColours = 'open';
     }
-    if (a.recurringBass) o.bassDevelopment = 'phrase';
-    if (a.tailEnd) o.grooveEndBar = a.tailEnd;
+    if (reliable && a.recurringBass) o.bassDevelopment = 'phrase';
+    if (reliable && a.tailEnd) o.grooveEndBar = a.tailEnd;
   }
+  const layers = o.engine === 'jazz-ballad' && (!!a.compingPart || o.balladPhrasing === 'phrase-groups') &&
+    (ensemble.S > 1 || ensemble.A > 1 || ensemble.T > 1) && layeredPulse(project, lead);
+  if (layers) o.balladPhrasing = 'vocal-layers';
   const split = sectionsSATB.filter(
     (v) =>
       ensemble[v] > 1 &&
-      ((v === 'S' && (a.layered || a.hooks.length > 0)) ||
+      ((v === 'S' && (a.layered || a.hooks.length > 0 || layers)) ||
         (a.colour && (v === 'A' || v === 'T')) ||
         (v === 'B' && a.inversions >= 3 && !a.rhythm)),
   );
@@ -267,7 +287,7 @@ export function recommendDraft(
     o.percussion = true;
     o.vpSourceId = a.drums.id;
   }
-  if (a.intro) o.trimIntroBars = a.intro;
+  if (reliable && a.intro) o.trimIntroBars = a.intro;
   return { ...o, ensemble, policy: 'local-1' as const };
 }
 
@@ -283,6 +303,8 @@ export function explainDraft(o: ArrangementOptions, a: SongAnalysis) {
         .filter(Boolean)
         .join('，') + '。'
     );
+  if (o.engine === 'jazz-ballad' && o.balladPhrasing === 'vocal-layers')
+    return '低音接住伴奏切分，有分部时用原谱和声与主唱接句。';
   if (o.engine === 'jazz-ballad' && o.balladPhrasing === 'phrase-groups')
     return '按伴奏重音分组，留出主唱字头，空隙处接唱。';
   if (o.engine === 'jazz-ballad' && o.balladPhrasing === 'comping')

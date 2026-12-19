@@ -38,6 +38,7 @@ import {
   Plus,
   SlidersHorizontal,
   Sparkle,
+  Translate,
   UploadSimple,
   WarningCircle,
   X,
@@ -153,7 +154,7 @@ import PracticePanel from './components/PracticePanel';
 import SourceReference from './components/SourceReference';
 import TransportBar from './components/TransportBar';
 import { usePanelFocus } from './components/usePanelFocus';
-import { useScoreZoom } from './components/useScoreZoom';
+import { MAX_ZOOM, MIN_ZOOM, useScoreZoom } from './components/useScoreZoom';
 import { useWorkspaceMotion } from './components/useWorkspaceMotion';
 import SourceEvidence from './components/SourceEvidence';
 import LeadPhraseDialog from './components/LeadPhraseDialog';
@@ -167,7 +168,9 @@ import RepairDialog from './components/RepairDialog';
 import LibraryDialog from './components/LibraryDialog';
 import { archiveWorkspace, preserveImportCollision } from './lib/library';
 import { notationReadabilitySummary } from './lib/readability';
-import { recommendLeadPart } from './lib/arrange';
+import { recommendLeadPart, reuniteDivisi } from './lib/arrange';
+import { dividedSections } from './lib/sectionUnison';
+import { canReadLyrics } from './lib/lyricReadings';
 import ImportDialog, { PENDING_ANALYSIS_KEY } from './components/ImportDialog';
 import ArrangeDialog from './components/ArrangeDialog';
 import ArrangementVersionBar from './components/ArrangementVersionBar';
@@ -228,7 +231,9 @@ export default function App({
     initial?.active === 'arrangement' && initial?.arrangement ? 'arrangement' : 'source',
   );
   const project = active === 'arrangement' && arrangement ? arrangement : source;
-  const [backgroundTimbre, setBackgroundTimbre] = useState<BackgroundTimbre>(audition ? 'original' : 'piano');
+  const hasDivisi = useMemo(() => dividedSections(project.parts).length > 0, [project.parts]);
+  const defaultTimbre = initial?.backgroundTimbre ?? (audition ? 'original' : 'piano');
+  const [backgroundTimbre, setBackgroundTimbre] = useState<BackgroundTimbre>(defaultTimbre);
   const [selectedPartId, setSelectedPartId] = useState(project.parts[0].id);
   const [selection, setSelection] = useState<Selection>();
   const [noteWheel, setNoteWheel] = useState<NoteWheelTarget>();
@@ -316,6 +321,12 @@ export default function App({
   const { onClickCapture: onPaperClick, ...paperPointer } = usePaperPointer(tab === 'workbench' ? paperTool : 'select', changeZoom);
   const [pageSize, setPageSize] = useState<4 | 8 | 'all'>(audition ? 'all' : defaultPageSize);
   const [hideEmptyParts, setHideEmptyParts] = useState(false);
+  const [showReadings, setShowReadings] = useState(true);
+  const hasReadings = useMemo(() => canReadLyrics(project.parts), [project.parts]);
+  // A reading aid must not dirty an audition, switch the take, or restart audio.
+  const readingScore = useMemo(() => !hasReadings || (project.layout?.lyricGuides !== false) === showReadings
+    ? project : { ...project, layout: { ...layoutOf(project), lyricGuides: showReadings } },
+    [hasReadings, project, showReadings]);
   const [followPlayback, setFollowPlayback] = useState(() => localStorage.getItem('coro.follow-playback') !== 'off');
   const [browsedBar, setBrowsedBar] = useState(1);
   const [scoreFocus, setScoreFocus] = useState<ScoreFocus>();
@@ -377,7 +388,7 @@ export default function App({
     : auditionSwapped && active === 'arrangement' ? '已切换到包内对照版'
     : active !== audition?.request.document ? (active === 'source' ? '已切换到包内原谱' : '已切换到包内编配')
       : playbackMode !== 'score' ? '试听 · 已切换音源'
-        : backgroundTimbre !== 'original' ? '试听 · 已切换音色'
+        : backgroundTimbre !== defaultTimbre ? '试听 · 已切换音色'
           : '固定试听 · 已核验';
   useEffect(() => {
     if (location.pathname !== '/' && location.pathname !== '/index.html') return;
@@ -833,6 +844,7 @@ export default function App({
     const incoming: WorkspaceState = { source: next, active: 'source', savedAt: new Date().toISOString() };
     if (!await stash(incoming, true)) return false;
     if (audition) { audition.exit(incoming); return true; }
+    if (loadedWorkspace.current?.backgroundTimbre) setBackgroundTimbre('piano');
     loadedWorkspace.current = incoming;
     setSource(next);
     setArrangement(undefined);
@@ -856,6 +868,8 @@ export default function App({
     try {
     if (!await stash(next, imported)) return false;
     if (audition) { audition.exit(next); return true; }
+    if (next.backgroundTimbre || loadedWorkspace.current?.backgroundTimbre)
+      setBackgroundTimbre(next.backgroundTimbre ?? 'piano');
     loadedWorkspace.current = next;
     setSource(next.source);
     setArrangement(next.arrangement);
@@ -2364,7 +2378,7 @@ export default function App({
                     <button
                       className="icon-button"
                       aria-label="缩小谱面"
-                      disabled={zoom <= 75}
+                      disabled={zoom <= MIN_ZOOM}
                       onClick={() => changeZoom(-1)}
                     >
                       <Minus size={15} />
@@ -2375,7 +2389,7 @@ export default function App({
                     <button
                       className="icon-button"
                       aria-label="放大谱面"
-                      disabled={zoom >= 150}
+                      disabled={zoom >= MAX_ZOOM}
                       onClick={() => changeZoom(1)}
                     >
                       <Plus size={15} />
@@ -2549,6 +2563,11 @@ export default function App({
               <SettingSwitch className="score-rest-toggle" label="隐藏休止声部" ariaLabel="隐藏休止声部"
                 title="仅隐藏本行全程休止的声部，不影响播放和导出" checked={hideEmptyParts} onChange={setHideEmptyParts} />
             )}
+            {hasReadings && <button className="score-follow lyric-guide-toggle" type="button" aria-label="歌词注音"
+              aria-pressed={showReadings} onClick={() => setShowReadings(show => !show)}
+              title={showReadings ? '隐藏歌词下的读音，保留原词' : '显示韩文、日文假名和手填读音'}>
+              <Translate size={15} aria-hidden="true" />注音
+            </button>}
             <button className="score-follow" type="button" aria-label="跟随播放" aria-pressed={followPlayback}
               title={followPlayback ? '关闭自动滚谱，可以自由翻谱' : '开启自动滚谱，回到当前播放位置'}
               onClick={toggleFollowPlayback}>
@@ -2573,6 +2592,17 @@ export default function App({
                   if (menu) { menu.open = false; menu.querySelector('summary')?.focus(); }
                 }
               }}>
+            {hasDivisi && <button className="icon-button measure-edit-action" type="button"
+              title="全曲中整小节休止的分部跟唱同部，保留锁定段落和领唱。可撤销。"
+              onClick={() => {
+                const result = reuniteDivisi(project);
+                if (!result.additions.length) return notify('没有可齐唱的空小节。锁定段落、手写休止和超出音域的旋律会保留原样。');
+                updateProject(result.project);
+                const count = result.additions.reduce((total, entry) => total + entry.last - entry.first + 1, 0);
+                notify(`已让分部跟唱同部，共补入 ${count} 个声部小节。可撤销。`);
+              }}>
+              <MusicNotes size={15} />全曲同部齐唱
+            </button>}
             <button
               className="icon-button measure-edit-action"
               aria-label="在后面插入小节"
@@ -2665,7 +2695,7 @@ export default function App({
               <button
                 className="icon-button"
                 aria-label="缩小谱面"
-                disabled={zoom <= 75}
+                disabled={zoom <= MIN_ZOOM}
                 onClick={() => changeZoom(-1)}
               >
                 <Minus size={15} />
@@ -2676,7 +2706,7 @@ export default function App({
               <button
                 className="icon-button"
                 aria-label="放大谱面"
-                disabled={zoom >= 150}
+                disabled={zoom >= MAX_ZOOM}
                 onClick={() => changeZoom(1)}
               >
                 <Plus size={15} />
@@ -2801,7 +2831,7 @@ export default function App({
               }}
               data-paper-tool={tab === 'workbench' ? paperTool : undefined}>
               <ScoreView
-                project={project}
+                project={readingScore}
                 visiblePartIds={
                   tab === 'practice'
                     ? practicePartId === 'all'
@@ -3155,7 +3185,7 @@ export default function App({
           initialFormat={exportFromLibrary ? 'bundle' : tab === 'practice' ? 'wav' : 'musicxml'}
           initialPartId={tab === 'practice' ? practicePartId : visiblePart}
           recordInLibrary={!audition}
-          project={project}
+          project={readingScore}
           workspace={{ ...workspaceSnapshot, savedAt: new Date().toISOString() }}
           onClose={() => setDialog(undefined)}
           onDone={notify}

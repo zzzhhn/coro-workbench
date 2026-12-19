@@ -56,6 +56,8 @@ export interface NoteEvent {
   duration: number;
   velocity: number;
   lyric?: string;
+  /** A singer's correction, distinct from the syllable used for playback and lyric search. */
+  lyricReading?: string;
   confidence?: number;
   origin?: NoteOrigin;
   /** A manually annotated GAME lead can still be the same recognized acoustic event. */
@@ -273,6 +275,20 @@ export interface VocalNotationPair {
   raw: Array<{ id: string; midi: number; startMs: number; endMs: number }>;
 }
 
+/** Beat-domain observations only. The source score and its audible guide stay separate. */
+export interface BackingPhrase {
+  kind: 'parallel' | 'turn' | 'swell';
+  anchors: Pick<NoteEvent, 'id' | 'start' | 'duration' | 'midi'>[];
+  notes: { start: number; duration: number; midi: number; observed: boolean }[];
+}
+
+/** A recurring arpeggio has pitch evidence. An instrumental swell only
+ * suggests an entry and pitch classes, leaving the actual line to the choir. */
+export type InstrumentalFigure = { start: number; anchors: BackingPhrase['anchors'] } & (
+  | { kind: 'roll'; pitches: number[] }
+  | { kind: 'answer'; colours: number[][]; approach?: number; sustained?: number[][] }
+);
+
 export interface SourceInfo {
   /** Library tag. Older audio and OMR drafts start pending until the musician clears it. */
   reviewPending?: boolean;
@@ -284,6 +300,12 @@ export interface SourceInfo {
   warnings: string[];
   detectedInstruments?: Array<{ name: string; confidence: number; method: string }>;
   analysis?: {
+    backingPhrases?: {
+      version: 'sung-phrases-1';
+      partId: string;
+      phrases: BackingPhrase[];
+      figures?: InstrumentalFigure[];
+    };
     rhythm?: {
       bpm: number;
       offsetSeconds: number;
@@ -389,9 +411,11 @@ export interface ArrangementOptions {
   trimIntroBars?: number;
   /** Additional singers within each SATB section. */
   divisi?: Array<'S' | 'A' | 'T' | 'B'>;
+  /** When split voices reunite, sing the active line for whole resting bars. */
+  sectionUnison?: boolean;
   /** The unpitched source part to reduce for one vocal percussionist. */
   vpSourceId?: string;
-  balladPhrasing?: 'source-phrases' | 'comping' | 'phrase-groups';
+  balladPhrasing?: 'source-phrases' | 'comping' | 'phrase-groups' | 'vocal-layers';
   /** Source chants can retain the source form or turn long instrumental gaps into vocal transitions. */
   sourceInterludes?: 'preserve' | 'compact';
   /** Opt into phrase-responsive Soprano and Bass writing on the groove engine. */
@@ -468,6 +492,8 @@ export type RepeatRule = 'first' | 'page' | 'every';
 
 /** Printed layout: forced system / page starts and what each new system repeats. */
 export interface ScoreLayout {
+  /** False hides pronunciation guides from the current view and printout. */
+  lyricGuides?: boolean;
   /** 1-based bars that begin a new system (bar 1 always does). */
   systemBreaks: number[];
   /** 1-based bars that begin a new page (implies a new system). */
@@ -495,6 +521,8 @@ export interface ScoreProject {
     fileUrl?: string;
     duration: number;
     offsetSeconds: number;
+    /** Last source bar for which this recording still follows the score. */
+    alignedThroughBar?: number;
     tempo?: number;
   };
   arrangement?: {

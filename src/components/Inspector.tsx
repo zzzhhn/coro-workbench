@@ -1,5 +1,6 @@
 import { FieldSelect } from './rehearsal/GlideSelect';
 import { canSpeak, hasPitch, isVocalStaff } from '../lib/vocalDelivery';
+import { lyricReadings } from '../lib/lyricReadings';
 import {
   CaretDown,
   CaretUp,
@@ -85,6 +86,9 @@ export default function Inspector({
   const note = selection ? part.notes.find((note) => note.id === selection.noteId) : undefined;
   const [lyric, setLyric] = useState(note?.lyric ?? '');
   useEffect(() => setLyric(note?.lyric ?? ''), [note?.id, note?.lyric]);
+  const [reading, setReading] = useState(note?.lyricReading ?? '');
+  useEffect(() => setReading(note?.lyricReading ?? ''), [note?.id, note?.lyricReading]);
+  const guide = useMemo(() => lyricReadings(part.notes), [part.notes]);
   const duration = note
     ? durationOptions.find((option) => Math.abs(option.value - note.duration) < 0.001)
     : undefined;
@@ -318,6 +322,24 @@ export default function Inspector({
                     placeholder="例如：doo / 啦"
                   />
                 </label>
+                {note.lyric && (note.lyricReading || /[^\x00-\x7f]/.test(note.lyric)) && (
+                  <label className="field-label">
+                    歌词读音
+                    <input type="text" aria-label="歌词读音" maxLength={160} value={reading}
+                      placeholder={(!note.lyricReading && guide.get(note.id)) || '填写读音，留空恢复自动'}
+                      title="可按实际唱法调整，清空恢复自动读音"
+                      onChange={event => setReading(event.target.value)}
+                      onBlur={() => {
+                        const value = reading.trim() || undefined;
+                        if (value !== note.lyricReading) onChangeNote({ lyricReading: value });
+                      }}
+                      onKeyDown={event => {
+                        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                        if (event.key === 'Enter') event.currentTarget.blur();
+                        if (event.key === 'Escape') setReading(note.lyricReading ?? '');
+                      }} />
+                  </label>
+                )}
                 <div className="field-pair">
                   <label className="field-label">
                     力度

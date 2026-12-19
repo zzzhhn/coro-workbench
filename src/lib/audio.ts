@@ -4,6 +4,7 @@ import { validateProject } from './music';
 import { noteAttackAccent, noteGateRatio, notePlaybackLevel } from './dynamics';
 import { performanceNotes } from './performance';
 import { scoreClock } from './scoreClock';
+import { prepareChoirLoop } from './choirSustain';
 import { scheduleDrumHit } from './drumKitAudio';
 import { mouthColor, MOUTH_RATE, spokenAttack, vocalStroke } from './vocalPercussionAudio';
 import { speakRhythm, SPEECH_RATE } from './spokenVoice';
@@ -37,7 +38,30 @@ const bankPromises = new Map<string, Promise<Bank>>();
 export const PLAYBACK_READY_SECONDS = 2.5;
 /** Release the audio device after this long without playback. */
 export const IDLE_SUSPEND_MS = 20000;
-const sampleBuffers = new Map<string, AudioBuffer>();
+
+// A listening preference, never rendered into downloads or saved part gains.
+export const MONITOR_BOOST = 1.2;
+let peakCurve: Float32Array<ArrayBuffer> | undefined;
+export function connectMonitor(context: AudioContext, input: AudioNode, output: AudioNode, previous: number) {
+  const gain = context.createGain();
+  input.connect(gain);
+  gain.gain.value = previous * MONITOR_BOOST;
+  if (!context.createWaveShaper) {
+    gain.connect(output);
+    return;
+  }
+  // Leave headroom before the shaper: its input domain ends at ±1.
+  // The transfer is linear below .88 and approaches .99 on hot peaks.
+  gain.gain.value /= 2;
+  const ceiling = context.createWaveShaper();
+  ceiling.curve = peakCurve ??= Float32Array.from({ length: 4097 }, (_, i) => {
+    const x = (i - 2048) / 1024;
+    return Math.abs(x) <= .88 ? x : Math.sign(x) * (.88 + .11 * Math.tanh((Math.abs(x) - .88) / .11));
+  });
+  gain.connect(ceiling);
+  ceiling.connect(output);
+}
+const sampleBuffers = new Map<string, { buffer: AudioBuffer; loop?: ReturnType<typeof prepareChoirLoop> }>();
 const flatNames = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
 const nameForMidi = (midi: number) => `${flatNames[midi % 12]}${Math.floor(midi / 12) - 1}`;
 const quarterBeats = (project: ScoreProject) => (project.timeSignature[0] * 4) / project.timeSignature[1];
@@ -132,7 +156,7 @@ async function fetchBank(name: string): Promise<Bank> {
 async function decodeSample(context: Context, bank: string, midi: number): Promise<AudioBuffer> {
   const key = `${context.sampleRate}:${bank}:${midi}`;
   const existing = sampleBuffers.get(key);
-  if (existing) return existing;
+  if (existing) return existing.buffer;
   const [file, layer] = bank.split(':');
   const samples = await fetchBank(file);
   const name = (layer ? layer + '-' : '') + nameForMidi(Math.max(21, Math.min(108, midi)));
@@ -140,7 +164,8 @@ async function decodeSample(context: Context, bank: string, midi: number): Promi
   if (!data) throw new Error(`本地音色缺少 ${bank}/${name}`);
   const bytes = Uint8Array.from(atob(data.split(',')[1]), (c) => c.charCodeAt(0));
   const decoded = await context.decodeAudioData(bytes.buffer);
-  sampleBuffers.set(key, decoded);
+  const loop = bank === 'choir_aahs' ? prepareChoirLoop(decoded) : undefined;
+  sampleBuffers.set(key, { buffer: decoded, loop });
   return decoded;
 }
 
@@ -264,8 +289,9 @@ function scheduleNote(
       : scheduleDrumHit(context, destination, note.midi, time, attackVolume);
   }
   const [bank, root] = sampleFor(part, note.midi, note.lyric);
-  const buffer = sampleBuffers.get(`${context.sampleRate}:${bank}:${root}`);
-  if (!buffer) return [];
+  const sample = sampleBuffers.get(`${context.sampleRate}:${bank}:${root}`);
+  if (!sample) return [];
+  const { buffer, loop } = sample;
   const source = context.createBufferSource();
   const clamped = Math.max(21, Math.min(108, root));
   source.buffer = buffer;
@@ -293,8 +319,8 @@ function scheduleNote(
   ].includes(bank);
   if (sustained && buffer.duration > 0.8) {
     source.loop = true;
-    source.loopStart = pop ? POP_LOOP.start : buffer.duration * 0.35;
-    source.loopEnd = pop ? POP_LOOP.end : buffer.duration * 0.7;
+    source.loopStart = pop ? POP_LOOP.start : (loop?.start ?? buffer.duration * 0.35);
+    source.loopEnd = pop ? POP_LOOP.end : (loop?.end ?? buffer.duration * 0.7);
   }
   const gain = context.createGain();
   const performed=note as PerformedNote;
@@ -434,10 +460,7 @@ export class PlaybackEngine {
     this.master.connect(compressor);
     // Adjust monitoring after compression. Preview, playback and the click
     // share this bus, while the offline mix keeps its original level.
-    const monitor = context.createGain();
-    monitor.gain.value = 1.2;
-    compressor.connect(monitor);
-    monitor.connect(this.analyser);
+    connectMonitor(context, compressor, this.analyser, 1.2);
     this.analyser.connect(context.destination);
     return context;
   }
@@ -1019,13 +1042,15 @@ export class OnsetPreviewPlayer {
     if (token !== this.generation) return;
     const buffers = await renderOnsetPreviewBuffers(project, part, clip, context.sampleRate);
     if (token !== this.generation) return;
+    const bus = context.createGain();
+    connectMonitor(context, bus, context.destination, 1);
     const build = (mode: OnsetPreviewMode) => {
       const source = context.createBufferSource();
       source.buffer = buffers[mode];
       const gain = context.createGain();
       gain.gain.value = mode === this.mode ? 1 : 0;
       source.connect(gain);
-      gain.connect(context.destination);
+      gain.connect(bus);
       return { source, gain };
     };
     this.nodes = { written: build('written'), measured: build('measured') };

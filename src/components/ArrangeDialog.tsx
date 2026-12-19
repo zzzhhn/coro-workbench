@@ -426,7 +426,11 @@ export default function ArrangeDialog({
           {!!profile.VP && !drums.length && <p>没有可用鼓轨，本次不另写 VP。</p>}
           {analysis.layered && !options.vocalSplit && <p>{options.upperMelody ? '主唱取高声线，原谱保留其他叠唱。' : '主旋律含叠唱，请先试听。'}</p>}
           {(['S','A','T','B'] as const).some(v=>profile[v]>1) &&
-            <p>{options.divisi?.length ? `${options.divisi.join('、')} 适合时分成两线，其余团员齐唱。` : '同声部团员齐唱。'}</p>}
+            <p>{options.divisi?.length
+              ? options.sectionUnison === false
+                ? `${options.divisi.join('、')} 分部演唱，保留各自的休止。`
+                : `${options.divisi.join('、')} 适合时分成两线，其余团员齐唱。`
+              : '同声部团员齐唱。'}</p>}
           {cuts.length > 0 && <div role="radiogroup" aria-label="编配长度">
             <label className="choir-form"><input type="radio" name="length" checked={compact}
               onChange={()=>chooseLength(true)}/>{cuts.join('，')}</label>
@@ -575,6 +579,7 @@ export default function ArrangeDialog({
                   伴唱节奏
                   <FieldSelect value={options.balladPhrasing ?? 'classic'}
                     onChange={event=>customizeMethod({balladPhrasing:event.target.value==='classic'?undefined:event.target.value as ArrangementOptions['balladPhrasing']})}>
+                    <option value="vocal-layers">错拍低音与分层和声</option>
                     <option value="phrase-groups">按乐句分组伴唱（试听）</option>
                     <option value="comping" disabled={!analysis?.compingPart}>弱拍和弦与接唱</option>
                     <option value="source-phrases">随伴奏分句</option>
@@ -813,6 +818,11 @@ export default function ArrangeDialog({
                   {voice}2
                 </label>
               ))}
+              {!!options.divisi?.length && <label title="只跟唱同声部的完整空小节，保留弱起、长音和独立分句。领唱和 VP 不参与。">
+                <SettingSwitch checked={options.sectionUnison !== false}
+                  onChange={checked => customizeMethod({ sectionUnison: checked })} />
+                整小节休止时同部齐唱
+              </label>}
               {options.engine === 'groove' && options.divisi?.includes('S') && (
                 <label>
                   <SettingSwitch checked={options.vocalSplit === 'upper'}

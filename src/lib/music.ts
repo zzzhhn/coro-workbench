@@ -1,5 +1,6 @@
 import { lookupSymbol, signatureAt, validStaffSymbol } from './symbolTools';
 import { canSpeak } from './vocalDelivery';
+import { canReadLyrics, lyricReadings } from './lyricReadings';
 import { frozenFormPlan } from './auditionPlan';
 import { arrangementMethods, validEnsemble, validWrittenSections } from './arrangementEngines';
 import * as ToneMidi from '@tonejs/midi';
@@ -74,6 +75,10 @@ const notationBeatUnit = ([beats, unit]: ScoreProject['timeSignature']): number 
 export const pitchName = (midi: number): string =>
   `${SHARP_NAMES[((Math.round(midi) % 12) + 12) % 12]}${Math.floor(Math.round(midi) / 12) - 1}`;
 const cleanText = (text: string): string => text.replace(/[\r\n\u0000-\u001f]/g, ' ').trim();
+// abcjs can consume a '*' skip on a rest. A blank syllable (~) instead attaches
+// to the next sounding note, just like the text in the other lyric row.
+const abcLyric = (text?: string): string =>
+  text && cleanText(text).replace(/[_*|~\\]/g, '').replace(/-/g, '\\-').replace(/\s+/g, '~') || '~';
 const abcText = (text: string): string => cleanText(text).replace(/["\\]/g, '');
 const xmlText = (text: string | number): string =>
   String(text)
@@ -360,6 +365,10 @@ export function validateProject(project: ScoreProject): string[] {
         problems.push(`${part.name}: 歌词必须是文字。`);
         break;
       }
+      if (!optionalText(note.lyricReading, 160)) {
+        problems.push(`${part.name} 的歌词注音无效。`);
+        break;
+      }
       if (note.confidence !== undefined && !score(note.confidence)) {
         problems.push(`${part.name}: 音符模型分必须在 0–1 之间。`);
         break;
@@ -545,6 +554,7 @@ export function validateProject(project: ScoreProject): string[] {
       audio.duration < 0 ||
       !Number.isFinite(audio.offsetSeconds) ||
       Math.abs(audio.offsetSeconds) > 86400 ||
+      (audio.alignedThroughBar !== undefined && (!Number.isSafeInteger(audio.alignedThroughBar) || audio.alignedThroughBar < 1)) ||
       (audio.tempo !== undefined && (!Number.isFinite(audio.tempo) || audio.tempo < 10 || audio.tempo > 500))
     )
       problems.push('原始音频元数据无效。');
@@ -567,11 +577,12 @@ export function validateProject(project: ScoreProject): string[] {
       (options.ensemble !== undefined && !validEnsemble(options.ensemble)) ||
       (options.policy !== undefined && options.policy !== 'local-1') ||
       (options.upperMelody !== undefined && typeof options.upperMelody !== 'boolean') ||
+      (options.sectionUnison !== undefined && typeof options.sectionUnison !== 'boolean') ||
       (options.trimIntroBars !== undefined && (!Number.isSafeInteger(options.trimIntroBars) || options.trimIntroBars < 1 || options.trimIntroBars > 2048)) ||
       (options.divisi !== undefined && (!Array.isArray(options.divisi) || options.divisi.length > 4 ||
         options.divisi.some(voice => !['S', 'A', 'T', 'B'].includes(voice)) || new Set(options.divisi).size !== options.divisi.length)) ||
       (options.balladPhrasing !== undefined && options.balladPhrasing !== 'source-phrases' &&
-        !(options.engine === 'jazz-ballad' && (options.balladPhrasing === 'comping' || options.balladPhrasing === 'phrase-groups'))) ||
+        !(options.engine === 'jazz-ballad' && ['comping', 'phrase-groups', 'vocal-layers'].includes(options.balladPhrasing))) ||
       (options.sourceInterludes !== undefined && options.sourceInterludes !== 'preserve' && options.sourceInterludes !== 'compact') ||
       (options.variant !== undefined && (!Number.isSafeInteger(options.variant) || options.variant < 0)) ||
       (options.engine !== undefined && !Object.hasOwn(arrangementMethods, options.engine)) ||
@@ -939,6 +950,11 @@ export function toAbc(
   const parts = project.parts.filter((part) => !partIds || partIds.includes(part.id));
   if (!parts.length) throw new Error('请至少选择一个声部。');
   const barLength = beatsPerBar(project);
+  const readings = new Map<string, Map<string, string>>();
+  if (project.layout?.lyricGuides !== false && canReadLyrics(parts)) for (const part of parts) {
+    const guide = lyricReadings(part.notes);
+    if (guide.size) readings.set(part.id, guide);
+  }
   const layoutRange = layout.systemContext ? layout.systemContext.measureRange : layout.measureRange;
   const plan = createEngravingPlan(project, partIds, layoutRange
     ? { start: (layoutRange.start - 1) * barLength, end: layoutRange.end * barLength }
@@ -956,7 +972,7 @@ export function toAbc(
   const denseHarmony = [...chordCounts.values()].some((count) => count > 3);
   const requestedBarsPerSystem = Math.max(1, Math.min(16, Math.round(layout.barsPerSystem ?? 4)));
   const barsPerSystem = plan.dense || denseHarmony ? Math.min(requestedBarsPerSystem, 2) : requestedBarsPerSystem;
-  const staffSep = Math.max(plan.dense ? 52 : 20, Math.min(200, layout.staffSep ?? 62));
+  const staffSep = Math.max(plan.dense ? (readings.size ? 44 : 52) : 20, Math.min(200, layout.staffSep ?? 62));
   const systemSep = Math.max(20, Math.min(250, layout.systemSep ?? 52));
   if (![barsPerSystem, staffSep, systemSep].every(Number.isFinite)) throw new Error('谱面布局数值无效。');
   const voices = plan.staves.map((staff) => ({
@@ -1016,7 +1032,7 @@ export function toAbc(
     .join(' ');
   // abcjs truncates decimal Q values; round the printed mark while playback
   // and exports continue to use the measured project tempo.
-  let abc = `X:1\nT:${cleanText(project.title)}\n${project.composer ? `C:${cleanText(project.composer)}\n` : ''}M:${project.meterDisplay === 'common' ? 'C' : project.meterDisplay === 'cut' ? 'C|' : project.meterDisplay === 'hidden' ? 'none' : project.timeSignature.join('/')}\nL:1/8\nQ:1/4=${Math.round(project.tempo)}\n%%barnumbers 1\n%%score [ ${scoreExpression} ]\n%%staffsep ${staffSep}\n%%sysstaffsep ${systemSep}\n%%vocalspace 12\n%%stretchlast 1\n`;
+  let abc = `X:1\nT:${cleanText(project.title)}\n${project.composer ? `C:${cleanText(project.composer)}\n` : ''}M:${project.meterDisplay === 'common' ? 'C' : project.meterDisplay === 'cut' ? 'C|' : project.meterDisplay === 'hidden' ? 'none' : project.timeSignature.join('/')}\nL:1/8\nQ:1/4=${Math.round(project.tempo)}\n%%barnumbers 1\n%%score [ ${scoreExpression} ]\n%%staffsep ${staffSep}\n%%sysstaffsep ${systemSep}\n%%vocalspace ${readings.size ? 5 : 12}\n%%stretchlast 1\n`;
   const drumNotes = [
     ...new Set(
       parts
@@ -1083,6 +1099,9 @@ export function toAbc(
           abc += `K:${part.role === 'percussion' || clef === 'percussion' ? 'none' : normalizeKey(project.key)}\n`;
         abc += `[V:${id}] `;
         const lyrics: string[] = [];
+        const guides: string[] = [];
+        const guide = readings.get(part.id);
+        let hasGuide = false;
         let hasLyrics = false;
         for (let bar = firstBar; bar < systemEnd; bar++) {
           const start = bar * barLength;
@@ -1234,21 +1253,21 @@ export function toAbc(
             if (pitches.length) {
               const lyric = firstAttack ? first?.lyric : undefined;
               hasLyrics ||= Boolean(lyric);
-              lyrics.push(
-                lyric
-                  ? cleanText(lyric)
-                      .replace(/[_*|~\\]/g, '')
-                      .replace(/-/g, '\\-')
-                      .replace(/\s+/g, '~') || '*'
-                  : '*',
-              );
+              lyrics.push(abcLyric(lyric));
+              if (guide) {
+                const reading = firstAttack && first && lyric ? guide.get(first.id) : undefined;
+                hasGuide ||= Boolean(reading);
+                guides.push(abcLyric(reading));
+              }
             }
           }
           abc += bar === project.measures - 1 ? ' |] ' : ' | ';
           lyrics.push('|');
+          if (guide) guides.push('|');
         }
         abc += '\n';
         if (hasLyrics) abc += `w:${lyrics.join(' ')}\n`;
+        if (hasGuide) abc += `w:${guides.join(' ')}\n`;
       });
       const pedalVoice = pedalVoiceIds.get(voices[staffIndex]);
       if (pedalVoice) {
@@ -1617,6 +1636,7 @@ function xmlNote(
   printedKit = false,
   connections?: XmlConnections,
   graceSlurEnds: number[] = [],
+  reading?: string,
 ): string {
   const pitched = note?.midi !== null && note?.midi !== undefined;
   const duration = Math.max(1, Math.round(segment.duration * divisions));
@@ -1678,7 +1698,8 @@ function xmlNote(
     : '';
   const lyric =
     note?.lyric && !tiedFrom
-      ? `<lyric number="1"><syllabic>single</syllabic><text>${xmlText(note.lyric)}</text></lyric>`
+      ? `<lyric number="1"><syllabic>single</syllabic><text>${xmlText(note.lyric)}</text></lyric>` +
+        (reading ? `<lyric number="2" name="${note.lyricReading ? 'coro-reading' : 'coro-reading-auto'}"><text>${xmlText(reading)}</text></lyric>` : '')
       : '';
   const instrument =
     part.role === 'percussion' && pitched ? `<instrument id="${xmlText(part.id)}-D${note!.midi}"/>` : '';
@@ -1743,6 +1764,7 @@ export function toMusicXml(project: ScoreProject, partIds?: string[]): string {
   const displayedHarmony = harmonyChanges(project);
   const body = parts
     .map((part, partIndex) => {
+      const guide = project.layout?.lyricGuides !== false && canReadLyrics([part]) ? lyricReadings(part.notes) : undefined;
       const staves = plan.staves.filter((staff) => staff.part.id === selected[partIndex].id);
       const connections = xmlConnections(part);
       const symbolEvents = staffSymbolXmlEvents(part, divisions, barLength, project.measures * barLength);
@@ -1844,6 +1866,7 @@ export function toMusicXml(project: ScoreProject, partIds?: string[]): string {
                 printedKit,
                 connections,
                 noteIndex===0 ? graceEnds : [],
+                note ? guide?.get(note.id) : undefined,
               );
             });
           }
@@ -1877,6 +1900,14 @@ const textOf = (node: XmlNode | undefined): string =>
           .map((child) => textOf(child))
           .join('');
 const childText = (node: XmlNode | undefined, name: string): string => textOf(named(kids(node), name));
+// An unlabelled second verse is still a verse. Trust explicitly labelled
+// romanization only alongside an original line, never as its replacement.
+function isReadingLine(line: XmlNode) {
+  const label = (attrs(line)['@_name'] ?? '').trim();
+  if (/^(?:coro-reading|r[oō]maji|romani[sz]ation|pinyin|罗马音|ローマ字|拼音)$/iu.test(label)) return true;
+  const lang = attrs(named(kids(line), 'text'))['@_xml:lang'] ?? attrs(line)['@_xml:lang'];
+  return /^(ko|ja|zh)-Latn(?:-|$)/i.test(lang ?? '');
+}
 const childNumber = (node: XmlNode | undefined, name: string, fallback: number): number => {
   const raw = childText(node, name);
   return raw !== '' && Number.isFinite(Number(raw)) ? Number(raw) : fallback;
@@ -2520,7 +2551,12 @@ export function fromMusicXml(xml: string): ScoreProject {
             const roll = midi === null ? undefined : named(notations, 'arpeggiate');
             const direction = attrs(roll)['@_direction'];
             const number = Number(attrs(roll)['@_number']);
-            const lyricNodes = allNamed(kids(node), 'lyric');
+            const lines = allNamed(kids(node), 'lyric').filter(line => attrs(line)['@_name'] !== 'coro-reading-auto');
+            const guide = lines.length > 1 ? lines.find(isReadingLine) : undefined;
+            const lyricNodes = lines.filter(line => line !== guide);
+            const reading = guide && allNamed(kids(guide), 'text').map(textOf).join('').trim();
+            const lyricReading = reading && reading.length <= 160 ? reading : undefined;
+            if (reading && !lyricReading) warnings.add('过长的歌词读音已略过，原词保留。');
             if (lyricNodes.length > 1) warnings.add('多段歌词仅保留第一段。');
             const lyric = allNamed(kids(lyricNodes[0]), 'text').map(textOf).join('');
             // OMR writes a stable id per recognized note; keep it so edits can be traced to the page.
@@ -2551,6 +2587,7 @@ export function fromMusicXml(xml: string): ScoreProject {
               voice,
               ...(sourceRef ? { sourceRef } : {}),
               ...(lyric ? { lyric } : {}),
+              ...(lyric && lyricReading ? { lyricReading } : {}),
               ...(pendingDynamic ? { dynamic: pendingDynamic, dynamicScope: dynamicKey.endsWith(':*') ? 'staff' as const : 'voice' as const } : {}),
               ...(named(notations, 'fermata') ? { fermata: true } : {}),
               ...(roll ? { arpeggio: true } : {}),

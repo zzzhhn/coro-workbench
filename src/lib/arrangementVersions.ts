@@ -1,10 +1,11 @@
 import { assignGroupResponse, groupMelody } from './groupResponse';
 import { writtenChoirAnswer } from './writtenChoir';
-import { arrangeForVoices, inspectArrangement, recommendLeadPart } from './arrange';
+import { applySectionUnison, arrangeIndependentParts, inspectArrangement, recommendLeadPart } from './arrange';
 import { applyFormCuts, remapFormSections, sourceMeasureNumbers } from './arrangementForm';
 import { analyzeSong, explainDraft, listeningWindow, sounding, upperMelody } from './arrangementAdvisor';
 import { fitRanges, reviseInPlace } from './arrangementFeedback';
 import { validEnsemble } from './arrangementEngines';
+import { recordingBasis, type RecordingBasis } from './recordingArrangement';
 import { beatsPerBar, newId, validateProject } from './music';
 import { audioLeadOwnership, heldLeadTrackId, leadNotesForPolicy, noEligibleLeadMessage, omitLeadInterval } from './leadOwnership';
 import type { ArrangementOptions, MeasureLock, NoteEvent, ScoreProject } from './types';
@@ -128,7 +129,7 @@ export function generateArrangementVersion(source: ScoreProject, options: Arrang
   if (options.ensemble && (!validEnsemble(options.ensemble) ||
       options.divisi?.some(v => options.ensemble![v] < 2) || (options.vpSourceId && !options.ensemble.VP)))
     throw Error('请核对团员人数，分部和人声打击乐需要有对应的歌手。');
-  let next = arrangeForVoices(source, options, toSource
+  let next = arrangeIndependentParts(source, options, toSource
     ? { protectedSpans: reserved, priorMap: previous?.options.sourceInterludes === 'compact' ? previous.measureMap : undefined }
     : undefined);
   if (options.trimIntroBars) {
@@ -147,8 +148,8 @@ export function generateArrangementVersion(source: ScoreProject, options: Arrang
     if (meta.plan) meta.plan.sections = remapFormSections(meta.plan.sections,trimmed.segments,bar);
     meta.report = { ...inspectArrangement(next), changes:[...meta.report.changes, `重复前奏省去前 ${n} 小节。`] };
   }
-  const meta = next.arrangement!;
-  if (options.policy && !meta.measureMap) meta.measureMap = sourceMeasureNumbers(next);
+  const draft = next.arrangement!;
+  if (options.policy && !draft.measureMap) draft.measureMap = sourceMeasureNumbers(next);
   if (current && previous && locks.length) {
     if (options.engine === 'written-choir' && !!options.variant !== !!previous.options.variant) {
       const answer = writtenChoirAnswer(source);
@@ -157,7 +158,7 @@ export function generateArrangementVersion(source: ScoreProject, options: Arrang
     }
     if (current.key !== next.key || current.tempo !== next.tempo ||
         String(current.timeSignature) !== String(next.timeSignature) || previous.options.preset !== options.preset ||
-        previous.options.transpose !== options.transpose || previous.options.leadPartId !== meta.options.leadPartId ||
+        previous.options.transpose !== options.transpose || previous.options.leadPartId !== draft.options.leadPartId ||
         next.parts.length !== current.parts.length || next.parts.some(p => !current.parts.some(old => old.id === p.id)) ||
         (!previous.measureMap && current.measures !== source.measures))
       throw new Error('原谱的调、速度、小节或声部已改变。请先解除段落锁定，再用新设置编配。');
@@ -173,11 +174,14 @@ export function generateArrangementVersion(source: ScoreProject, options: Arrang
       const old = current.parts.find(p => p.id === part.id)!;
       part.notes = restoreNotes(transfer(old.notes), part.notes, mappedRanges);
     }
-    meta.locks = mappedRanges.map(({ start, end }) => ({ first: Math.round(start / bar) + 1, last: Math.round(end / bar) }));
+    draft.locks = mappedRanges.map(({ start, end }) => ({ first: Math.round(start / bar) + 1, last: Math.round(end / bar) }));
     const report = inspectArrangement(next);
-    meta.report = { ...report, changes: meta.report.changes };
+    draft.report = { ...report, changes: draft.report.changes };
   }
   fitRanges(next);
+  // Replay explicit revisions last so a requested rest stays a rest.
+  next = applySectionUnison(next, options);
+  const meta = next.arrangement!;
   if (current && previous && JSON.stringify(sourceMeasureNumbers(current)) === JSON.stringify(sourceMeasureNumbers(next))
     && settingsKey(previous.options) === settingsKey(meta.options)) {
     if (previous.feedback) {
@@ -212,6 +216,9 @@ export function generateArrangementVersion(source: ScoreProject, options: Arrang
 // Change only the writing, never the requested line-up, key, lead or form.
 function alternatives(o: ArrangementOptions) {
   const result = [o];
+  // This writer already falls back per phrase. A whole-song switch to
+  // classic would discard the harmony guide to reduce the rehearsal cost.
+  if (o.engine === 'jazz-ballad' && o.balladPhrasing === 'vocal-layers') return result;
   if (o.engine === 'groove') {
     result.push({ ...o, bassDevelopment: undefined, bassContinuity: 'source' });
     result.push({ ...o, groovePhrasing:'pulse', sopranoDevelopment:'whole-song' });
@@ -287,6 +294,25 @@ function rehearsalCost(project: ScoreProject) {
   return cost;
 }
 
+// A quieter arrangement can pass more rehearsal checks just by omitting
+// the bass motif. Compare attacks once, in source time, without rewarding
+// several people singing the same attack or a busier hi-hat pattern.
+function missedAccents(p: ScoreProject, band: RecordingBasis) {
+  const map = sourceMeasureNumbers(p);
+  const audible = new Set(map);
+  const clock = (n: NoteEvent) => ((map[Math.floor(n.start/4)] ?? NaN)-1)*4 + n.start%4;
+  const entries = p.parts.filter(v=>v.role==='bass'||v.role==='harmony'||v.role==='percussion')
+    .flatMap(v=>v.notes.filter(sounding).map(n=>({ at:clock(n), midi:n.midi, role:v.role })));
+  const kept = (t:number)=>audible.has(Math.floor(t/4)+1);
+  const tolerance = p.tempo*.08/60;
+  const shift = p.arrangement!.options.transpose;
+  const low = entries.filter(e=>e.role==='bass');
+  const lost = band.bass?.notes.filter(sounding).filter(n=>kept(n.start) && n.duration>=.5 &&
+    !low.some(e=>Math.abs(e.at-n.start)<=tolerance && (e.midi-n.midi-shift)%12===0)).length ?? 0;
+  const offbeats = [...band.accents.keys()].filter(t=>kept(t) && !Number.isInteger(t));
+  return lost*.5 + offbeats.filter(t=>!entries.some(e=>Math.abs(e.at-t)<=tolerance)).length*.25;
+}
+
 export function generateRecommendedVersion(source: ScoreProject, options: ArrangementOptions, current?: ScoreProject, other?: ScoreProject) {
   if (options.preset !== 'solo-satb' || !options.policy) return generateArrangementVersion(source,options,current,other);
   const evidence = audioLeadOwnership(source);
@@ -297,6 +323,8 @@ export function generateRecommendedVersion(source: ScoreProject, options: Arrang
     throw Error(noEligibleLeadMessage);
   if (!lead?.notes.some(sounding) || lead.role === 'percussion') throw Error('请先选择可用的主旋律。');
   const analysis = analyzeSong(source, { ...lead, notes });
+  const band = options.engine==='groove' && options.groovePhrasing==='pulse'
+    ? recordingBasis(source,lead) : undefined;
   const seen = new Set<string>();
   const candidates: Array<{ result: ReturnType<typeof generateArrangementVersion>; cost:number }> = [];
   let error: unknown;
@@ -308,7 +336,9 @@ export function generateRecommendedVersion(source: ScoreProject, options: Arrang
       const fingerprint = musicalContent(p);
       if (seen.has(fingerprint)) continue;
       seen.add(fingerprint);
-      candidates.push({ result, cost:rehearsalCost(p) + (i ? Math.max(2,p.measures*.08) : 0) });
+      const fidelity = band?.driven && band.bass?.id === options.bassPartId ?
+        missedAccents(p,band) : (i ? Math.max(2,p.measures*.08) : 0);
+      candidates.push({ result, cost:rehearsalCost(p) + fidelity });
     } catch (e) {
       // An implementation error must not silently replace the recommended arrangement.
       if (e instanceof TypeError || e instanceof ReferenceError) throw e;

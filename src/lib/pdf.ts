@@ -4,14 +4,17 @@ import type { ScoreProject } from './types';
 import { toAbc } from './music';
 import { alignEngravingArpeggios, alignEngravingNoteMarks, alignEngravingStaffNames, fitEngravingSystems, prepareEngravingTune } from './engraving';
 
-let fontPromise: Promise<string> | undefined;
-async function localFont(): Promise<string> {
+const hasHangul = (value: string) => /[\u1100-\u11FF\u3130-\u318F\uAC00-\uD7AF]/u.test(value);
+const fonts = new Map<string, Promise<string>>();
+async function localFont(kr = false): Promise<string> {
+  const family = kr ? 'CoroKR' : 'CoroCJK';
+  let fontPromise = fonts.get(family);
   if (!fontPromise)
-    fontPromise = fetch('/fonts/NotoSansSC-Regular.ttf')
+    fontPromise = fetch(kr ? '/fonts/NotoSansKR-Hangul.ttf' : '/fonts/NotoSansSC-Regular.ttf')
       .then(async (response) => {
-        if (!response.ok) throw new Error('本地 PDF 中文字体未找到。请检查安装。');
+        if (!response.ok) throw new Error('本地 PDF 字体未找到。请检查安装。');
         const bytes = new Uint8Array(await response.arrayBuffer());
-        const browserFont = await new FontFace('CoroCJK', bytes).load();
+        const browserFont = await new FontFace(family, bytes).load();
         document.fonts.add(browserFont);
         const chunks: string[] = [];
         for (let offset = 0; offset < bytes.length; offset += 16384)
@@ -19,9 +22,10 @@ async function localFont(): Promise<string> {
         return btoa(chunks.join(''));
       })
       .catch((error) => {
-        fontPromise = undefined;
+        fonts.delete(family);
         throw error;
       });
+  fonts.set(family, fontPromise);
   return fontPromise;
 }
 
@@ -41,6 +45,11 @@ export async function renderScorePdf(project: ScoreProject, partIds?: string[]):
   pdf.addFileToVFS('CoroCJK.ttf', font);
   for (const style of ['normal', 'bold', 'italic', 'bolditalic'])
     pdf.addFont('CoroCJK.ttf', 'CoroCJK', style);
+  if (project.parts.some(p => (!partIds || partIds.includes(p.id)) && p.notes.some(n => hasHangul(n.lyric ?? '')))) {
+    pdf.addFileToVFS('CoroKR.ttf', await localFont(true));
+    for (const style of ['normal', 'bold', 'italic', 'bolditalic'])
+      pdf.addFont('CoroKR.ttf', 'CoroKR', style);
+  }
   pdf.setFont('CoroCJK', 'normal');
   pdf.setProperties({
     title: project.title,
@@ -126,8 +135,9 @@ export async function renderScorePdf(project: ScoreProject, partIds?: string[]):
       system.style.removeProperty('width');
       system.style.removeProperty('height');
       for (const text of system.querySelectorAll('text, tspan')) {
-        text.setAttribute('font-family', 'CoroCJK');
-        (text as SVGElement).style.fontFamily = 'CoroCJK';
+        const family = hasHangul(text.textContent ?? '') ? 'CoroKR' : 'CoroCJK';
+        text.setAttribute('font-family', family);
+        (text as SVGElement).style.fontFamily = family;
         text.setAttribute('fill', '#111111');
       }
       for (const path of system.querySelectorAll('path'))

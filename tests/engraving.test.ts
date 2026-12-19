@@ -1,10 +1,40 @@
 import { describe, expect, it } from 'vitest';
 import abcjs, { type VoiceItemNote } from 'abcjs';
-import { expandedViewBox, prepareEngravingTune, systemStaffMap } from '../src/lib/engraving';
+import { createEngravingPlan, expandedViewBox, prepareEngravingTune, syllableOffsets, systemStaffMap } from '../src/lib/engraving';
 import { createBlankProject } from '../src/lib/demo';
 import { toAbc } from '../src/lib/music';
 
+it('keeps a singer on one staff when the audition uses piano, without flattening actual keyboards', () => {
+  const project = createBlankProject();
+  const part = project.parts[0];
+  Object.assign(part, { role: 'harmony', name: 'Tenor', shortName: 'T1', clef: 'treble8' });
+  part.notes = [53, 64].map((midi, start) => ({ id: String(start), start, duration: 1, midi, velocity: .7 }));
+  expect(createEngravingPlan(project).staves).toMatchObject([{ shortName: 'T1', clef: 'treble8' }]);
+  project.arrangement = {
+    options: { preset: 'solo-satb', style: 'jazz', difficulty: 'medium', transpose: 0, percussion: false },
+    report: { changes: [], warnings: [], ranges: [] },
+  };
+  expect(toAbc(project).staffMap).toMatchObject([{ clef: 'treble8', staffNumber: 1 }]);
+  part.clef = 'treble';
+  expect(createEngravingPlan(project).staves).toHaveLength(1);
+  part.staves = [{ number: 1, clef: 'treble' }, { number: 2, clef: 'bass' }];
+  expect(createEngravingPlan(project).staves).toHaveLength(2);
+  delete part.staves;
+  delete project.arrangement;
+  Object.assign(part, { name: 'Piano', shortName: 'Pno.' });
+  expect(createEngravingPlan(project).staves.map(s => s.shortName)).toEqual(['Pno. RH', 'Pno. LH']);
+});
+
 describe('engraving clipping protection', () => {
+  it('shares horizontal clearance inside a tight lyric run without shifting the next word', () => {
+    const boxes = [10, 20, 30, 60].map(x => ({ x, width: 10 }));
+    const moves = syllableOffsets(boxes, 10);
+    expect(moves[0]).toBeCloseTo(-3.2);
+    expect(moves[1]).toBeCloseTo(0);
+    expect(moves[2]).toBeCloseTo(3.2);
+    expect(moves[3]).toBe(0);
+    expect(syllableOffsets([{ x: 2, width: 40 }, { x: 15, width: 26 }], 10)).toEqual([-4.2, 4.2]);
+  });
   it('uses the written treble staff for overlapping generated holds in a score window', () => {
     const project = createBlankProject();
     project.measures = 40;
