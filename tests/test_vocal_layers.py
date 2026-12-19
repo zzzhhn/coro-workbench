@@ -153,6 +153,132 @@ def test_no_held_melody_from_just_a_lower_guide_or_stale_decision(change):
     assert not any(l['branch'] == 'stereo' for l in data['phrases'])
 
 
+@pytest.mark.parametrize('primary', [57, 69])
+@pytest.mark.parametrize('edge', ['start', 'release'])
+@pytest.mark.parametrize('drop', ['', 'original', 'lead', 'second', 'wrong', 'outside', 'breath'])
+def test_premature_register_cut_requires_two_live_tracks(primary, edge, drop):
+    from server.vocal_registers import _regions, reconcile
+    support = 126-primary
+    fg, bg = line('pad', 0, 7, support), line('b', 0, 7, support)
+    p, pair, tracks, contours = example([fg], [bg])
+    features = np.zeros((88, 18, 6), bool)
+    features[27:56, 17] = True
+    features[27:56, 17, 4] = primary > support
+    edge_slice = slice(6, 30) if edge == 'start' else slice(56, 81)
+    for name in ('original', 'vocals', 'lead'):
+        tracks[name][29:58, primary-BASE] = 8.
+        tracks[name][edge_slice, primary-BASE] = 8.
+    contours['lead'][29:58] = primary
+    contours['lead'][edge_slice] = primary
+    mask = slice(6, 29) if edge == 'start' else slice(58, 81)
+    if drop in ('original', 'lead'):
+        tracks[drop][mask, primary-BASE] = 0.
+    if drop == 'second':
+        contours['backing'][mask] = np.nan
+    if drop == 'wrong':
+        contours['lead'][mask] = support+4
+    if drop == 'breath':
+        gap = slice(20, 29) if edge == 'start' else slice(58, 68)
+        contours['lead'][gap] = np.nan
+    a, b = (1.1, 2.34) if drop == 'outside' else (0, 3.5)
+    clock = [dict(noteId='pad', sourceStartSeconds=a, sourceEndSeconds=b)]
+    tune, report = reconcile([fg], clock, p['source']['analysis']['rhythm'], _regions(features), [bg])
+    assert tune == [fg] and not report['pairs']
+    before = deepcopy(report)
+    result = decode(p, pair, tracks, contours, registers=report)
+    item, = [r for r in result['phrases'] if r['branch'] == 'stereo']
+    n, = item['notes']
+    assert report == before
+    assert item['register']['distinctFrames'] == report['holds'][0]['distinctFrames']
+    assert n['pairedFrames'] == report['holds'][0]['pairedFrames'] and n['midi'] == primary
+    if drop or edge == 'release':
+        assert n['sourceStartMs'] >= 1100
+    else:
+        assert 200 <= n['sourceStartMs'] <= 340 and n['start'] <= .75
+    if drop or edge == 'start':
+        assert n['sourceEndMs'] <= 2340
+    else:
+        assert 3130 <= n['sourceEndMs'] <= 3260 and n['start']+n['duration'] >= 6.25
+
+
+@pytest.mark.parametrize('loss,continuous', [
+    ('masked', True), ('unvoiced', False), ('partner', False), ('silence', False),
+    ('lead-turn', False), ('sustained', False), ('no-attack', False),
+])
+def test_only_a_masked_estimate_inside_a_sung_vowel_can_be_joined(loss, continuous):
+    p, pair, tracks, contours, report = interrupted(printed='pad')
+    fg = report['holds'][0]['main']
+    contours['lead'][:29] = fg
+    for name in ('original', 'vocals', 'lead'):
+        tracks[name][:29, fg-BASE] = 5.
+    # The separator briefly loses the loudest partial during the lead.
+    tracks['lead'][7:10, fg-BASE] = 0.
+    if loss == 'unvoiced':
+        tracks['vocals'][8, fg-BASE] = 0.
+    if loss == 'partner':
+        contours['backing'][8] = np.nan
+    if loss == 'silence':
+        tracks['original'][8, fg-BASE] = 0.
+    if loss == 'lead-turn':
+        contours['lead'][7:10] = fg-2
+    if loss == 'sustained':
+        tracks['lead'][5:10, fg-BASE] = 0.
+    if loss == 'no-attack':
+        tracks['lead'][:10, fg-BASE] = 0.
+    result = decode(p, pair, tracks, contours, registers=report)
+    item, = [r for r in result['phrases'] if r['branch'] == 'stereo']
+    n, = item['notes']
+    assert (n['sourceStartMs'] == 0) is continuous
+    assert item['register']['contourFrames'] <= (n['sourceEndMs']-n['sourceStartMs'])/40-2
+
+
+@pytest.mark.parametrize('primary', [57, 69])
+@pytest.mark.parametrize('change', ['', 'breath', 'delay', 'role', 'only-one-end', 'guide', 'no-dry-voice'])
+def test_occluding_answer_does_not_end_the_confirmed_foreground(primary, change):
+    from server.vocal_registers import _regions, reconcile
+    q = 126-primary
+    fg, bg = line('low', 0, 7, q), line('b', 0, 7, q)
+    p, pair, tracks, contours = example([fg], [bg])
+    # The separated lead follows an answer in the middle. In the
+    # recording, two independent tunings persist through that answer.
+    features = np.zeros((86, 18, 6), bool)
+    mask = features[:, 17]
+    mask[:64] = True
+    mask[:64, 4] = primary > q
+    mask[:34, 2] = False
+    mask[11:23:2, 2] = True
+    mask[27, [3, 5]] = False
+    for k in ('original', 'vocals', 'lead'):
+        tracks[k][3:66, primary-BASE] = 8.
+    contours['lead'][3:66] = primary
+    contours['lead'][13:25] = primary+4
+    tracks['lead'][13:25, primary-BASE] = 0
+    if change == 'breath':
+        mask[18, 0] = False
+    if change == 'delay':
+        mask[11:23, 3] = False
+    if change == 'role':
+        mask[11:23, 4] = primary < q
+    if change == 'only-one-end':
+        mask[17:23, 3] = False
+    if change == 'guide':
+        contours['backing'][16] = np.nan
+    if change == 'no-dry-voice':
+        tracks['vocals'][22, primary-BASE] = 0
+    regions = _regions(features, contours['lead'][2:88])
+    clock = [dict(noteId='low', sourceStartSeconds=0, sourceEndSeconds=3.5)]
+    tune, report = reconcile([fg], clock, p['source']['analysis']['rhythm'], regions, [bg])
+    assert tune == [fg] and not report['pairs']
+    result = decode(p, pair, tracks, contours, registers=report)
+    item, = [r for r in result['phrases'] if r['branch'] == 'stereo']
+    n, = item['notes']
+    assert n['midi'] == primary
+    assert n['sourceStartMs'] == (1000 if change else 120)
+    assert n['pairedFrames'] == report['holds'][0]['pairedFrames']
+    heard = contours['lead'][round(n['sourceStartMs']/40):int(np.ceil(n['sourceEndMs']/40))]
+    assert item['register']['contourFrames'] == int(np.count_nonzero(heard == primary))
+
+
 def test_harmony_colouring_is_not_automatically_a_solo():
     args = example([line('a', 0, 1, 60), line('b', 1, 1, 62)],
                    [line('x', 0, 1, 64), line('y', 1, 1, 65)])

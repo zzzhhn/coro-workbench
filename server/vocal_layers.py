@@ -137,7 +137,8 @@ def _pads(registers, melody, backing, pair):
     from .vocal_registers import VERSION as register_version
     # Earlier sealed evidence uses the same per-note anchors. Reopening
     # that analysis should not silently erase its recorded backing line.
-    if not registers or registers.get('version') not in (register_version, 'stereo-registers-3', 'stereo-registers-2'):
+    if not registers or registers.get('version') not in (
+            register_version, 'stereo-registers-4', 'stereo-registers-3', 'stereo-registers-2'):
         return []
     raw = {n['id']: n for n in pair['backing']}
     result = []
@@ -161,12 +162,60 @@ def _pads(registers, melody, backing, pair):
     return result
 
 
-def _holds(registers, melody, backing, pair, contours, tracks, floor):
+def _trace(heard, continuous, centred, turns):
+    """A lead stem can lose energy for less than one spectral window.
+    Require direct witnesses on both sides, uninterrupted pitch support
+    in the recording and vocals, and no sustained turn by either singer.
+    Masked samples do not become new votes for the note."""
+    trace = heard.copy()
+    hits = np.flatnonzero(heard)
+    gaps = np.diff(hits)
+    for k in np.flatnonzero((gaps > 1) & (gaps <= 4)):
+        gap = slice(hits[k]+1, hits[k+1])
+        if continuous[gap].all() and centred[gap].any() and np.count_nonzero(~centred[gap]) <= 1:
+            trace[gap] = True
+    for i, j in turns:
+        if 0 < i < j < len(heard) and heard[i-1] and heard[j] and continuous[i:j].all():
+            trace[i:j] = True
+    return trace
+
+
+def _edges(span, src, anchor, heard, continuous, centred, origin, beat):
+    """Trace from the core only through both independently voiced tracks.
+    Stop at a breath, another word or a change of register. Quantize
+    inwards so the score cannot lead an observed entrance."""
+    lo, hi = span['within']
+    left = max(lo, src['sourceStartMs']/1000, origin+max(src['start'], anchor['start'])*beat)
+    right = min(hi, src['sourceEndMs']/1000, origin+min(_end(src), _end(anchor))*beat)
+    # A witness from an adjacent word must never close a gap at this edge.
+    local = heard.copy()
+    local[:max(0, int(np.ceil(left*FPS-EPS)))] = False
+    local[max(0, int(np.ceil(right*FPS-EPS))):] = False
+    trace = _trace(local, continuous, centred, span.get('turns', ()))
+    t, u = span['start'], span['end']
+    a, b = span['guide']['start'], _end(span['guide'])
+    i, j = int(np.ceil(t*FPS-EPS)), int(np.ceil(u*FPS-EPS))
+    if i < len(trace) and trace[i]:
+        while i > 0 and trace[i-1]:
+            i -= 1
+        first = np.ceil((i/FPS-origin)*4/beat-EPS)/4
+        if first <= a-.25+EPS:
+            t, a = i/FPS, float(first)
+    if 0 < j <= len(trace) and trace[j-1]:
+        while j < len(trace) and j+1 <= right*FPS+EPS and trace[j]:
+            j += 1
+        last = np.floor((j/FPS-origin)*4/beat+EPS)/4
+        if last >= b+.25-EPS:
+            u, b = j/FPS, float(last)
+    return t, u, dict(span['guide'], start=a, duration=b-a)
+
+
+def _holds(registers, melody, backing, pair, contours, tracks, floor, origin, beat):
     """A moving response may win the monophonic transcription. A sustained
     lead is a *separate* event only if both measured fundamentals coexist
     in the isolated signals and the original also contains them."""
     from .vocal_registers import VERSION as register_version
-    if not registers or registers.get('version') != register_version:
+    if not registers or registers.get('version') not in (register_version, 'stereo-registers-4'):
         return []
     candidates = {}
     raw = {n['id']: n for n in pair['backing']}
@@ -186,14 +235,22 @@ def _holds(registers, melody, backing, pair, contours, tracks, floor):
                 or not any(m['id'] == n['id'] and m['midi'] == q and m['start'] <= a+EPS and _end(m) >= b-EPS
                            for m in guide_anchors)):
             continue
-        sl = slice(max(0, int(np.ceil(t*FPS))), int(np.ceil(u*FPS)))
-        heard = ((np.abs(contours['lead'][sl]-p) <= .55) & (np.abs(contours['backing'][sl]-q) <= .55))
-        for side, pitch in [('lead', p), ('backing', q)]:
-            for k in ('vocals', 'original', side):
-                heard &= tracks[k][sl, pitch-BASE] >= floor
-        count = int(heard.sum())
-        if count < max(.2*FPS, .15*len(heard)):
+        sl = slice(max(0, int(np.ceil(t*FPS-EPS))), int(np.ceil(u*FPS-EPS)))
+        centred = np.abs(contours['lead']-p) <= .55
+        continuous = (np.abs(contours['backing']-q) <= .55) & (tracks['backing'][:, q-BASE] >= floor)
+        for pitch in (p, q):
+            for k in ('vocals', 'original'):
+                continuous &= tracks[k][:, pitch-BASE] >= floor
+        heard = continuous & centred & (tracks['lead'][:, p-BASE] >= floor)
+        count = int(heard[sl].sum())
+        if count < max(.2*FPS, .15*len(heard[sl])):
             continue
+        if 'within' in span and len(anchors) == 1 and anchors[0]['midi'] == q:
+            first, last, proposed = _edges(span, n, anchors[0], heard, continuous, centred, origin, beat)
+            a, b = proposed['start'], _end(proposed)
+            if _anchors(melody, a, b) == anchors and _anchors(backing, a, b) == guide_anchors:
+                t, u, guide = first, last, proposed
+                count = int(heard[int(np.ceil(t*FPS-EPS)):int(np.ceil(u*FPS-EPS))].sum())
         # One onset per guide. Never connect through an unverified gap.
         if n['id'] in candidates and candidates[n['id']][0] >= count:
             continue
@@ -215,7 +272,7 @@ def decode(project, pair, tracks, contours, check=lambda: None, *, registers=Non
     floor = max(.15, float(np.percentile(tracks['vocals'].max(axis=1), 82))*.022)
     phrases = _pads(registers, melody, backing['notes'], pair)
     reserved = {p['notes'][0]['id'] for p in phrases}
-    held = _holds(registers, melody, backing['notes'], pair, contours, tracks, floor)
+    held = _holds(registers, melody, backing['notes'], pair, contours, tracks, floor, origin, beat)
     reserved.update(p['register']['guideId'] for p in held)
     phrases.extend(held)
     withheld = Counter()

@@ -13,7 +13,7 @@ from scipy.fft import rfft
 
 from .backing_spectrum import FPS, pitch_at
 
-VERSION = 'stereo-registers-4'
+VERSION = 'stereo-registers-5'
 
 
 def record(report, registers):
@@ -187,6 +187,30 @@ def _paired_runs(hits, continuous, series):
     return np.split(hits, gaps)
 
 
+def _masked_turns(lead_pitch, main, both, active, series, independent, reverse):
+    """Where a short answer captures the separator, the two original
+    harmonic series may still be audible. Keep only interior spans bounded
+    by the same measured pitch. These can never initiate a duet."""
+    if lead_pitch is None:
+        return []
+    hits = np.flatnonzero(abs(lead_pitch-main) < .55)
+    turns = []
+    gaps = np.diff(hits)-1
+    # Anything as long as an independently detectable hold needs its own
+    # evidence. Shorter gaps still need stereo witnesses in *both* halves.
+    for k in np.flatnonzero((gaps >= 3) & (gaps < .6*FPS)):
+        i, j = hits[k]+1, hits[k+1]
+        mid = (i+j)//2
+        if not both[i:j].all() or active[i:j].mean() < .4 or reverse[i:j].sum() >= 4:
+            continue
+        distinct = active[i:j] & series[i:j] & independent[i:j]
+        if distinct.sum() >= 3 and distinct[:mid-i].any() and distinct[mid-i:].any():
+            # Translate the centre of the four-hop stereo window to the
+            # padded analysis clock. Only store indices, never audio.
+            turns.append((int(i)+2, int(j)+2))
+    return turns
+
+
 def _regions(measured, lead_pitch=None):
     out = []
     for k in range(measured.shape[1]):
@@ -204,6 +228,9 @@ def _regions(measured, lead_pitch=None):
                 agrees = (abs(lead_pitch-main) < .55) & both & series & independent
                 foreground |= agrees & (~position | (upper == high))
             continuous = both & foreground
+            turns = _masked_turns(lead_pitch, main, both, active, series, independent,
+                                  both & position & (upper != high))
+            last = None
             for group in _paired_runs(hits, continuous, series):
                 if len(group) < .36*FPS:
                     continue
@@ -218,10 +245,20 @@ def _regions(measured, lead_pitch=None):
                 # note gets only the evidence actually inside its own span.
                 frames = dict(supportFrames=(np.flatnonzero(both[i:j])+i).tolist(),
                               pairedFrames=group.tolist(), distinctFrames=group[distinct].tolist())
-                out.append(dict(start=round((int(i)+1.5)/FPS, 4), end=round((int(j)+1.5)/FPS, 4),
-                                frames=frames, centre=_continuation(foreground, i, j),
-                                main=main, support=support, pairedFrames=len(group),
-                                distinctFrames=int(distinct.sum()), supportFrames=int(both[i:j].sum())))
+                item = dict(start=round((int(i)+1.5)/FPS, 4), end=round((int(j)+1.5)/FPS, 4),
+                            frames=frames, centre=_continuation(foreground, i, j),
+                            main=main, support=support, pairedFrames=len(group),
+                            distinctFrames=int(distinct.sum()), supportFrames=int(both[i:j].sum()))
+                # The two sides must each qualify on their own. A weak
+                # middle can sustain a pad, never establish a new one.
+                if (last is not None and 0 < i-last < .5*FPS and both[last:i].all()
+                        and not (position[last:i] & (upper[last:i] != high)).any()
+                        and foreground[last:i].mean() >= .68):
+                    item['continuousFrom'] = out[-1]['end']
+                if turns:
+                    item['turns'] = turns
+                last = j
+                out.append(item)
     return sorted(out, key=lambda item: item['start'])
 
 
@@ -273,7 +310,7 @@ def _continues(region, t, u):
 def _pair(region, lo, hi, guide):
     if hi <= lo:
         return None
-    pair = {k: v for k, v in region.items() if k not in ('frames', 'centre')}
+    pair = {k: v for k, v in region.items() if k not in ('frames', 'centre', 'continuousFrom', 'turns')}
     if 'frames' in region:
         counts = {k: _in_span(values, lo, hi) for k, values in region['frames'].items()}
         if counts['distinctFrames'] < 3:
@@ -313,7 +350,35 @@ def _independent_holds(regions, backing, origin, beat, notes, timing, linked, us
                                   or timing[n['id']]['sourceStartSeconds'] >= b
                                   or timing[n['id']]['sourceEndSeconds'] <= a for n in active)):
                 continue
+            if len(active) == 1 and active[0]['midi'] == r['support']:
+                # Two separated contours can later locate the edges *inside*
+                # this sustained note. Do not borrow from another syllable.
+                row = timing[active[0]['id']]
+                span['within'] = [row['sourceStartSeconds'], row['sourceEndSeconds']]
+                span['turns'] = [[i, j] for i, j in r.get('turns', ())
+                                 if span['within'][0]*FPS <= i-1 and j < span['within'][1]*FPS]
             yield {**span, 'anchors': [n['id'] for n in active]}
+
+
+def _same_pad(pairs, region, piece, active, timing):
+    """Join two confirmed pieces only inside a single already established
+    sung event and a single backing note. The middle adds no stereo votes."""
+    start = region['continuousFrom']
+    if not pairs or len(active) != 1 or abs(start-pairs[-1]['end']) > 1/FPS:
+        return
+    prev = pairs[-1]
+    note, = active
+    row = timing[note['id']]
+    if (prev['anchors'] != [note['id']] or prev['main'] != region['main']
+            or prev['guide']['id'] != piece['guide']['id'] or piece['start'] > region['start']+1/FPS
+            or row['sourceStartSeconds'] > prev['end'] or row['sourceEndSeconds'] < piece['start']):
+        return
+    gap = round((region['start']-start)*FPS)
+    prev['guide']['duration'] = piece['guide']['start']+piece['guide']['duration']-prev['guide']['start']
+    prev['end'] = piece['end']
+    for k in ('distinctFrames', 'pairedFrames', 'supportFrames'):
+        prev[k] += piece[k]
+    prev['supportFrames'] += gap
 
 
 def _connected(n, m, timing, beat):
@@ -381,9 +446,10 @@ def reconcile(notes, clock, grid, regions, backing):
                 continue
             # A pad covering most of the note does not certify the lead's
             # exposed attack or release. Check both ends independently.
-            if n['midi'] != region['main'] and not _continues(region, t, u):
-                continue
             start = origin+n['start']*beat
+            if n['midi'] != region['main'] and (not _continues(region, t, u)
+                    or not _continues(region, start, start+n['duration']*beat)):
+                continue
             if min(start+n['duration']*beat, b)-max(start, a) <= 0:
                 continue
             candidates.append(n)
@@ -393,7 +459,7 @@ def reconcile(notes, clock, grid, regions, backing):
                 continue
             anchored = set()
             for lo, hi, guide in spans:
-                if guide['id'] in used:
+                if guide['id'] in used and 'continuousFrom' not in region:
                     continue
                 left = max(guide['start'], candidates[0]['start'])
                 right = min(guide['start']+guide['duration'], candidates[-1]['start']+candidates[-1]['duration'])
@@ -406,6 +472,9 @@ def reconcile(notes, clock, grid, regions, backing):
                 guide.update(start=left, duration=right-left)
                 pair = _pair(region, max(lo, origin+left*beat), min(hi, origin+right*beat), guide)
                 if not pair:
+                    continue
+                if guide['id'] in used:
+                    _same_pad(audit['pairs'], region, pair, active, timing)
                     continue
                 for n in active:
                     anchored.add(n['id'])

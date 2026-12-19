@@ -273,6 +273,44 @@ def test_width_flicker_is_not_a_breath(interruption, expected):
     assert all(r['main'] == 52 for r in spans)
 
 
+@pytest.mark.parametrize('barrier', ['', 'breath', 'reverse', 'new-word', 'missing', 'unconfirmed', 'long'])
+def test_two_separately_confirmed_sides_of_the_same_vowel(barrier):
+    from server.vocal_registers import _regions
+    # The quiet harmonics disappear briefly along with the stereo width.
+    # Both fundamentals remain in the mix. A vowel formant alone is insufficient.
+    data = np.zeros((86, 18, 6), bool)
+    sound = data[:, 17]
+    sound[8:72] = True
+    sound[32:42, 1:4] = False
+    if barrier == 'breath':
+        sound[37, 0] = False
+    if barrier == 'reverse':
+        sound[34:40, 2] = True
+        sound[34:40, 4] = False
+    if barrier == 'missing':
+        sound[32:42, 5] = False
+    if barrier == 'unconfirmed':
+        sound[42:, 3] = False
+    if barrier == 'long':
+        sound[42:52, 1:4] = False
+    lead = dict(id='sung', midi=69, start=0, duration=6.5, origin='transcribed')
+    lines = [lead] if barrier != 'new-word' else [
+        {**lead, 'duration': 3}, {**lead, 'id': 'new', 'start': 3, 'duration': 3.5}]
+    backing = [{**lead, 'midi': 57, 'id': 'answer', 'sourceStartMs': 0, 'sourceEndMs': 3250}]
+    clock = [dict(noteId=m['id'], sourceStartSeconds=m['start']/2,
+                  sourceEndSeconds=(m['start']+m['duration'])/2) for m in lines]
+    before = deepcopy(lines)
+    out, report = reconcile(lines, clock, dict(offsetSeconds=0, bpm=120), _regions(data), backing)
+    assert out == lines == before
+    pair, = report['pairs']
+    if barrier:
+        assert pair['end'] <= 1.5 and pair['pairedFrames'] <= 24
+    else:
+        assert pair['end'] > 2.8 and pair['guide']['duration'] > 4
+        assert pair['pairedFrames'] == pair['distinctFrames'] == 54
+        assert pair['supportFrames'] == 64
+
+
 def test_a_lower_fifth_can_put_its_third_partial_in_the_octave_bin(tmp_path):
     """The lead and this harmony both have a partial near 2f. Nobody sings 2f."""
     rate = 16000
