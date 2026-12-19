@@ -1,7 +1,7 @@
 import { relayLead } from './leadRelay';
 import { beatsPerBar } from './music';
 import { scoreClock } from './scoreClock';
-import type { NoteEvent, ScorePart, ScoreProject, VocalLayer } from './types';
+import type { BackingPhrase, NoteEvent, ScorePart, ScoreProject, VocalLayer } from './types';
 import { awkwardVocalLeap, phraseLimitSeconds, vocalPhrases } from './vocalBreathing';
 import { hasPitch, vocalPitchRange } from './vocalDelivery';
 
@@ -157,6 +157,37 @@ export function overlapsVocalLayer(
       ),
     ),
   );
+}
+
+/** Both recognizers can agree on a single syllable and hear different
+ * continuations. Only keep intact observed lines after that shared syllable.
+ * Never break ornamental turns or let an inferred bridge become an entry. */
+export function unclaimedPhrases(phrases: BackingPhrase[], layers: VocalLayer[]): BackingPhrase[] {
+  if (!layers.length) return phrases;
+  const result: BackingPhrase[] = [];
+  for (const phrase of phrases) {
+    if (!overlapsVocalLayer(phrase.notes, layers)) {
+      result.push(phrase);
+      continue;
+    }
+    if (phrase.kind !== 'parallel') continue;
+    let run: BackingPhrase['notes'] = [];
+    function finish() {
+      const notes = run;
+      run = [];
+      if (notes.length < 3 || notes.every((n) => n.midi === notes[0].midi)) return;
+      const a = notes[0].start,
+        b = end(notes.at(-1)!);
+      const anchors = phrase.anchors.filter((n) => n.start < b - eps && end(n) > a + eps);
+      result.push({ ...phrase, notes, anchors });
+    }
+    for (const n of phrase.notes) {
+      if (!n.observed || overlapsVocalLayer([n], layers)) finish();
+      else run.push(n);
+    }
+    finish();
+  }
+  return result.sort((a, b) => a.notes[0].start - b.notes[0].start);
 }
 
 export function layerNotes(

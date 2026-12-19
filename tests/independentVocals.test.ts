@@ -1,15 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { createBlankProject } from '../src/lib/demo';
+import { recording } from './fixtures/vocalRecording';
 import { recommendDraft, smallChoir } from '../src/lib/arrangementAdvisor';
 import {
   generateArrangementVersion,
   generateRecommendedVersion,
   musicalContent,
 } from '../src/lib/arrangementVersions';
-import { currentVocalLayers, overlapsVocalLayer } from '../src/lib/independentVocals';
+import { currentVocalLayers, overlapsVocalLayer, unclaimedPhrases } from '../src/lib/independentVocals';
 import { fillSectionUnisons } from '../src/lib/sectionUnison';
 import { validateProject } from '../src/lib/music';
-import type { EnsembleProfile, NoteEvent, ScorePart, ScoreProject, VocalLayer } from '../src/lib/types';
+import type { BackingPhrase, EnsembleProfile, NoteEvent, ScoreProject } from '../src/lib/types';
 
 const roster: EnsembleProfile = { ...smallChoir, Solo: 2, S: 2, A: 2, VP: 1 };
 const line = (p: ScoreProject) =>
@@ -23,99 +23,36 @@ const shape = (line: NoteEvent[]) => line.map((n) => [n.start, n.duration, n.mid
 const end = (n: NoteEvent) => n.start + n.duration;
 const clone = <T>(value: T) => JSON.parse(JSON.stringify(value)) as T;
 
-function recording(tempo = 100) {
-  const p = createBlankProject();
-  p.measures = 12;
-  p.tempo = tempo;
-  p.timeSignature = [4, 4];
-  p.key = 'C';
-  let serial = 0;
-  const note = (start: number, midi: number, duration: number): NoteEvent => ({
-    id: 'n' + ++serial,
-    start,
-    midi,
-    duration,
-    velocity: 0.75,
-    origin: 'transcribed',
-  });
-  const starts = Array.from({ length: p.measures }, (_, i) => i * 4);
-  const track = (id: string, role: ScorePart['role'], events: (t: number) => NoteEvent[]): ScorePart => ({
-    ...p.parts[0],
-    id,
-    sourceId: id,
-    role,
-    roleSource: 'model',
-    name: id,
-    shortName: id,
-    notes: starts.flatMap(events),
-  });
-  p.chords = starts.map((t) => ({ start: t, duration: 4, symbol: 'C6', pitches: [48, 52, 55, 57] }));
-  const melody = track('tune', 'lead', (t) => [note(t, 60, 0.5), note(t + 0.5, 64, 0.5), note(t + 1, 67, 1)]);
-  melody.notes[0].lyric = 'a';
-  melody.notes.at(-1)!.lyric = 'stay';
-  const guide = track('layer', 'harmony', (t) => (t === 0 || t === 20 ? [note(t + 0.5, 72, 1.5)] : []));
-  const layer = (n: NoteEvent): VocalLayer => ({
-    branch: 'backing',
-    kind: 'duet',
-    anchors: melody.notes.filter((m) => m.start < end(n) && end(m) > n.start).map((m) => ({ ...m })),
-    backingAnchors: [{ ...n }],
-    notes: [
-      {
-        id: n.id,
-        start: n.start,
-        duration: n.duration,
-        midi: n.midi!,
-        sourceStartMs: Math.round((n.start * 60000) / tempo),
-        sourceEndMs: Math.round((end(n) * 60000) / tempo),
-        supportFrames: 15,
-        pairedFrames: 12,
-      },
-    ],
-  });
-  p.parts = [
-    melody,
-    guide,
-    track('bass', 'bass', (t) => [note(t, 36, 1), note(t + 1.5, 43, 1)]),
-    track('kit', 'percussion', (t) => [
-      note(t, 36, 0.25),
-      note(t + 0.75, 46, 0.5),
-      note(t + 1.5, 38, 0.25),
-      note(t + 2, 36, 0.25),
-      note(t + 3.5, 38, 0.25),
-    ]),
-  ];
-  p.source = {
-    kind: 'audio',
-    warnings: [],
-    analysis: {
-      rhythm: { bpm: tempo, offsetSeconds: 0, method: 'measured' },
-      transforms: [],
-      quality: {
-        arrangementDraftVersion: 'recording-arrangement-draft-1',
-        accompanimentHarmonyVersion: 'accompaniment-segments-1',
-        harmonyCoverage: 1,
-        bassLineVersion: 'periodic-bass-1',
-        bassPeriodicShare: 0.9,
-        drumHitVersion: 'stem-kit-hits-1',
-      },
-      independentVocals: {
-        version: 'independent-vocals-1',
-        partId: 'tune',
-        backingPartId: 'layer',
-        bpm: tempo,
-        offsetSeconds: 0,
-        phrases: guide.notes.map(layer),
-      },
-    },
-  };
-  return p;
-}
 function write(p: ScoreProject, members = roster) {
   const options = recommendDraft(p, p.parts[0], members);
   return generateRecommendedVersion(p, options).project;
 }
 
 describe('Independent voices in a real first draft', () => {
+  it('keeps complete observed words on either side of one shared tone without joining across it', () => {
+    const phrase: BackingPhrase = {
+      kind: 'parallel',
+      notes: [69, 67, 65, 60, 65, 67, 65].map((midi, i) => ({
+        start: i / 2,
+        midi,
+        duration: 0.5,
+        observed: true,
+      })),
+      anchors: Array.from({ length: 7 }, (_, i) => ({ id: 'v' + i, midi: 57, start: i / 2, duration: 0.5 })),
+    };
+    const layers = recording().source.analysis!.independentVocals!.phrases;
+    const before = structuredClone(phrase);
+    const cues = unclaimedPhrases([phrase], layers);
+    expect(phrase).toEqual(before);
+    expect(cues.map((p) => p.notes)).toEqual([phrase.notes.slice(0, 3), phrase.notes.slice(4)]);
+    expect(cues.map((p) => p.anchors)).toEqual([phrase.anchors.slice(0, 3), phrase.anchors.slice(4)]);
+    expect(unclaimedPhrases([phrase], [])).toEqual([phrase]);
+    expect(unclaimedPhrases([{ ...phrase, kind: 'turn' }], layers)).toEqual([]);
+    phrase.notes[1].observed = false;
+    phrase.notes[5].midi = 65;
+    expect(unclaimedPhrases([phrase], layers)).toEqual([]);
+  });
+
   it('retains both musical lines once across relay, divisi, save and normal regeneration', () => {
     const source = recording();
     const before = structuredClone(source);

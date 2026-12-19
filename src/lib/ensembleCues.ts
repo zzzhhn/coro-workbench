@@ -5,7 +5,7 @@ import type { ChoirVoice, NoteEvent, ScorePart, ScoreProject } from './types';
 import { awkwardVocalLeap, MIN_BREATH_SECONDS, vocalPhrases } from './vocalBreathing';
 import { hasPitch } from './vocalDelivery';
 import { writtenAnswers } from './vocalSketch';
-import { currentVocalLayers, layerNotes, overlapsVocalLayer } from './independentVocals';
+import { currentVocalLayers, layerNotes, unclaimedPhrases } from './independentVocals';
 import { writeSectionParts } from './sectionParts';
 
 const end = (n: NoteEvent) => n.start + n.duration;
@@ -129,7 +129,7 @@ export function ensembleCues(
       notes: layerNotes(l, o.transpose, 'recorded-harmony'),
     }));
   const written = writtenAnswers(source, lead.id).flatMap((v) => answers(v, seconds));
-  const heard: Cue[] = currentPhrases(source, lead).flatMap((phrase) => {
+  const heard: Cue[] = unclaimedPhrases(currentPhrases(source, lead), measured).flatMap((phrase) => {
     const line = singPhrase(phrase, 'S', sung, o.transpose, 3);
     if (
       !line.length ||
@@ -140,7 +140,6 @@ export function ensembleCues(
       )
     )
       return [];
-    if (overlapsVocalLayer(phrase.notes, measured)) return [];
     if (
       p.parts.some(
         (v) =>
