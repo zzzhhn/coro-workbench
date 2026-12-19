@@ -6,6 +6,7 @@ import { analyzeSong, explainDraft, listeningWindow, sounding, upperMelody } fro
 import { fitRanges, reviseInPlace } from './arrangementFeedback';
 import { validEnsemble } from './arrangementEngines';
 import { recordingBasis, type RecordingBasis } from './recordingArrangement';
+import { currentVocalLayers } from './independentVocals';
 import { beatsPerBar, newId, validateProject } from './music';
 import { audioLeadOwnership, heldLeadTrackId, leadNotesForPolicy, noEligibleLeadMessage, omitLeadInterval } from './leadOwnership';
 import type { ArrangementOptions, MeasureLock, NoteEvent, ScoreProject } from './types';
@@ -144,6 +145,8 @@ export function generateArrangementVersion(source: ScoreProject, options: Arrang
     const map = sourceMeasureNumbers(next);
     if (!Number.isInteger(n) || n < 1 || n >= next.measures || map[n] !== n + 1 ||
         reserved.some(r => r.start < n*bar)) throw Error('前奏包含锁定小节或原谱已变化，请保留原谱长度。');
+    if (next.parts.some(p => p.role === 'lead' && p.notes.some(m => sounding(m) && m.start < n*bar)))
+      throw Error('缩短前奏会删去主唱，请保留原谱长度。');
     const meta = next.arrangement!;
     if (meta.report.leadOwnership?.intervals.some(interval =>
       interval.startBeat < n * bar && omitLeadInterval(interval, options.leadOwnershipPolicy)))
@@ -183,8 +186,17 @@ export function generateArrangementVersion(source: ScoreProject, options: Arrang
     const leadRanges = union([...mappedRanges, ...heldLead.map(n => ({start:n.start, end:n.start+n.duration}))]);
     for (const part of next.parts) {
       const old = current.parts.find(p => p.id === part.id)!;
-      part.notes = restoreNotes(transfer(old.notes), part.notes,
-        part.role === 'lead' && options.ensemble?.Solo === 2 ? leadRanges : mappedRanges);
+      const relay = part.role === 'lead' && options.ensemble?.Solo === 2;
+      const kept = transfer(old.notes);
+      if (relay && options.vocalWriting === 'ensemble-2') {
+        // Only the single tune moves between singers. A held countervoice
+        // occupies its own singer, never the other singer's next attack.
+        const base = restoreNotes(kept, part.notes.filter(n => n.vocalTask !== 'countervoice'), leadRanges);
+        const partner = part.notes.filter(n => n.vocalTask === 'countervoice' &&
+          !mappedRanges.some(r => n.start < r.end && n.start+n.duration > r.start) &&
+          !base.some(m => n.start < m.start+m.duration && n.start+n.duration > m.start));
+        part.notes = [...base, ...partner].sort((a,b)=>a.start-b.start);
+      } else part.notes = restoreNotes(kept, part.notes, relay ? leadRanges : mappedRanges);
     }
     draft.locks = mappedRanges.map(({ start, end }) => ({ first: Math.round(start / bar) + 1, last: Math.round(end / bar) }));
     const report = inspectArrangement(next);
@@ -222,6 +234,7 @@ export function generateArrangementVersion(source: ScoreProject, options: Arrang
   }
   const errors = validateProject(next);
   if (errors.length) throw new Error(errors.join('；'));
+  if (options.vocalWriting === 'ensemble-2') verifyDraft(source,next,current);
   return { project: next, identical };
 }
 
@@ -251,6 +264,25 @@ function verifyDraft(source: ScoreProject, project: ScoreProject, current?: Scor
   const material = { ...lead, notes: leadNotesForPolicy(source, lead.id, o.leadOwnershipPolicy) };
   const bar = beatsPerBar(source);
   const map = sourceMeasureNumbers(project);
+  if (o.vocalWriting === 'ensemble-2') {
+    const evidence = currentVocalLayers(source,material).filter(p => p.kind === 'duet')
+      .flatMap(p => p.notes);
+    const seen = new Set<string>();
+    for (const part of project.parts.filter(p => p.role === 'lead')) {
+      for (const n of part.notes.filter(n => n.vocalTask === 'countervoice')) {
+        if (meta.locks?.some(l => n.start < l.last*bar && n.start+n.duration > (l.first-1)*bar)) continue;
+        const event = evidence.find(e => e.id === n.sourceRef);
+        const i = Math.floor(n.start/bar);
+        const measure = map[i];
+        if (!event || !measure || seen.has(event.id) || !sounding(n) ||
+            n.midi !== event.midi + o.transpose || n.vocalDelivery === 'spoken' ||
+            Math.abs(n.start + (measure-1-i)*bar - event.start) > 1e-5 ||
+            Math.abs(n.duration - event.duration) > 1e-5)
+          throw Error('叠唱与录音候选不一致，请核对声线和位置。');
+        seen.add(event.id);
+      }
+    }
+  }
   const line = o.vocalSplit || o.upperMelody ? upperMelody(material) : material.notes;
   let expected: NoteEvent[] = line.filter(sounding).map(n => {
     const i = Math.floor(n.start/bar);
@@ -280,8 +312,10 @@ function verifyDraft(source: ScoreProject, project: ScoreProject, current?: Scor
 }
 
 // A relay still owns exactly one melody, including spoken syllables.
+// Score-backed countervoices have their own check above.
 function leadLine(project: ScoreProject) {
-  return project.parts.filter(p => p.role === 'lead').flatMap(p => p.notes);
+  return project.parts.filter(p => p.role === 'lead').flatMap(p => p.notes)
+    .filter(n => project.arrangement?.options.vocalWriting !== 'ensemble-2' || n.vocalTask !== 'countervoice');
 }
 
 // Rank comparable performances locally. A small difference in note density is
@@ -347,7 +381,7 @@ export function generateRecommendedVersion(source: ScoreProject, options: Arrang
     try {
       const result = generateArrangementVersion(source,choice,current,other);
       const p = result.project;
-      verifyDraft(source,p,current);
+      if (choice.vocalWriting !== 'ensemble-2') verifyDraft(source,p,current);
       const fingerprint = musicalContent(p);
       if (seen.has(fingerprint)) continue;
       seen.add(fingerprint);

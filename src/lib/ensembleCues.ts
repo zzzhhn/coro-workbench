@@ -5,12 +5,14 @@ import type { ChoirVoice, NoteEvent, ScorePart, ScoreProject } from './types';
 import { awkwardVocalLeap, MIN_BREATH_SECONDS, vocalPhrases } from './vocalBreathing';
 import { hasPitch } from './vocalDelivery';
 import { writtenAnswers } from './vocalSketch';
+import { currentVocalLayers, layerNotes, overlapsVocalLayer } from './independentVocals';
+import { writeSectionParts } from './sectionParts';
 
 const end = (n: NoteEvent) => n.start + n.duration;
 const overlap = (a: NoteEvent, b: NoteEvent) => Math.min(end(a), end(b)) - Math.max(a.start, b.start);
 const byTime = (a: NoteEvent, b: NoteEvent) => a.start - b.start;
 type Upper = Exclude<ChoirVoice, 'B'>;
-type Cue = { notes: NoteEvent[]; kind: 'written' | 'heard' | 'composed' };
+type Cue = { notes: NoteEvent[]; kind: 'written' | 'recorded' | 'heard' | 'composed' };
 const eps = 1e-5;
 
 /** The full written phrase owns its consonants, connections and rhythm.
@@ -112,7 +114,20 @@ export function ensembleCues(
   if (!o.vocalWriting || !lead || !solo || !seats.length) return reserved;
   const { seconds } = scoreClock(p);
   const meter = beatsPerBar(p);
-  const sung = solo.notes.filter(hasPitch);
+  const soloists = p.parts
+    .filter((v) => v.role === 'lead')
+    .flatMap((v) => v.notes)
+    .sort(byTime);
+  const melody = soloists.filter((n) => n.vocalTask !== 'countervoice');
+  const sung = soloists.filter(hasPitch);
+  const claimed = new Set(soloists.filter((n) => n.vocalTask === 'countervoice').map((n) => n.sourceRef));
+  const measured = o.vocalWriting === 'ensemble-2' ? currentVocalLayers(source, lead) : [];
+  const recorded: Cue[] = measured
+    .filter((l) => !l.notes.some((n) => claimed.has(n.id)))
+    .map((l) => ({
+      kind: 'recorded',
+      notes: layerNotes(l, o.transpose, 'recorded-harmony'),
+    }));
   const written = writtenAnswers(source, lead.id).flatMap((v) => answers(v, seconds));
   const heard: Cue[] = currentPhrases(source, lead).flatMap((phrase) => {
     const line = singPhrase(phrase, 'S', sung, o.transpose, 3);
@@ -125,6 +140,7 @@ export function ensembleCues(
       )
     )
       return [];
+    if (overlapsVocalLayer(phrase.notes, measured)) return [];
     if (
       p.parts.some(
         (v) =>
@@ -135,18 +151,29 @@ export function ensembleCues(
       return [];
     return [{ kind: 'heard' as const, notes: line }];
   });
-  const counts = { written: 0, heard: 0, composed: 0 };
+  const counts = { written: 0, recorded: 0, heard: 0, composed: 0 };
   const placed: NoteEvent[] = [];
   const backing = p.parts
     .filter((v) => v.role === 'harmony' || v.role === 'bass')
     .flatMap((v) => v.notes.filter(hasPitch));
-  const candidates = [...written, ...heard, ...cadences(p, solo.notes)];
-  for (const [k, cue] of candidates.entries()) {
+  const observed = [...written, ...recorded, ...heard];
+  const fallback = cadences(p, melody);
+  function place(cue: Cue, k: number) {
     const line = cue.notes;
-    if (line.some((n, i) => i > 0 && n.start < end(line[i - 1]) - eps)) continue;
+    if (
+      cue.kind === 'recorded' &&
+      line.every((n) => backing.some((m) => m.midi === n.midi && overlap(n, m) >= n.duration - eps))
+    )
+      return;
+    if (line.some((n, i) => i > 0 && n.start < end(line[i - 1]) - eps)) return;
     const from = line[0].start,
       to = end(line.at(-1)!);
-    if (cue.kind === 'composed' && placed.some((n) => n.start < to + eps && end(n) > from - eps)) continue;
+    if (
+      cue.kind === 'composed' &&
+      (placed.some((n) => n.start < to + eps && end(n) > from - eps) ||
+        soloists.some((n) => n.vocalTask === 'countervoice' && n.start < to - eps && end(n) > from + eps))
+    )
+      return;
     const audition = seats.flatMap((v) => {
       const existing = reserved[v];
       if (existing.some((n) => n.start < to - eps && end(n) > from + eps)) return [];
@@ -181,7 +208,7 @@ export function ensembleCues(
       });
     });
     const best = audition.sort((a, b) => a.cost - b.cost)[0];
-    if (!best) continue;
+    if (!best) return;
     const ids = new Map(best.mapped.map((n, i) => [n.id, `cue-${best.v}-${k}-${i}`]));
     for (const [i, n] of best.mapped.entries()) {
       const item: NoteEvent = {
@@ -201,9 +228,21 @@ export function ensembleCues(
     reserved[best.v].sort(byTime);
     counts[cue.kind]++;
   }
-  if (candidates.length)
+  observed.forEach(place);
+  // Reserve actual singers before filling spare space with parallel harmony.
+  // Otherwise a returning tune claims every inner syncopation as a cadence.
+  if (o.vocalWriting === 'ensemble-2') {
+    writeSectionParts(source, p, seats, ranges, reserved);
+    placed.push(
+      ...Object.values(reserved)
+        .flat()
+        .filter((n) => n.vocalTask === 'upper-answer' || n.vocalTask === 'inner-pulse'),
+    );
+  }
+  fallback.forEach((cue, k) => place(cue, observed.length + k));
+  if (observed.length || fallback.length)
     meta.report.changes.push(
-      `分部接唱了 ${counts.written} 句谱上人声、${counts.heard} 句录音提示和 ${counts.composed} 句新写的句尾和声。`,
+      `分部接唱了 ${counts.written} 句谱上人声、${counts.heard + counts.recorded} 句录音提示和 ${counts.composed} 句新写的句尾和声。`,
     );
   if (counts.written < written.length)
     meta.report.warnings.push(

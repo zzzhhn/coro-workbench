@@ -98,7 +98,7 @@ function writePart(
   const place = ORDER.indexOf(id);
   const { name, range, center } = VOICES[voice];
   const splits = ORDER.map((partId) => sounds(parts.get(partId)));
-  const lead = sounds(project.parts.find((part) => part.id === 'solo' && part.role === 'lead'));
+  const lead = project.parts.filter(part => part.role === 'lead').flatMap(sounds).sort((a,b) => a.start-b.start);
   const parent = sounds(primary);
   const minimum = Math.max(Math.min(0.75, bar / 2), project.tempo * 0.38 / 60);
   const step = Math.min(0.25, bar / 4);

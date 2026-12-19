@@ -8,7 +8,7 @@ const end = (n: NoteEvent) => n.start + n.duration;
 
 // Assign a single written melody. This does not attempt to identify the
 // voices on a recording. An isolated syllable is not a good hand-off.
-export function relayLead(project: ScoreProject) {
+export function relayLead(project: ScoreProject, duets: Array<{ start: number; end: number }> = []) {
   const meta = project.arrangement!;
   const solo = project.parts.find((p) => p.role === 'lead');
   if (!solo || project.parts.some((p) => p !== solo && p.role === 'lead')) return;
@@ -28,6 +28,7 @@ export function relayLead(project: ScoreProject) {
       audible &&
       prior &&
       i > protectedThrough &&
+      !duets.some((d) => d.start < n.start && d.end > n.start) &&
       !prior.lyric?.trim().endsWith('-') &&
       !(n.sourceTuplet && n.sourceTuplet.index > 0)
     ) {
@@ -72,7 +73,7 @@ export function relayLead(project: ScoreProject) {
   }
   const turns: number[] = [];
   for (let j = row.length - 1; j > 0; j = row[j].from) turns.unshift(row[j].i);
-  if (turns.length < 2) {
+  if (turns.length < 2 && !duets.length) {
     meta.report.warnings.push('没有合适的乐句交接处，主旋律由一人演唱。');
     return;
   }
@@ -89,5 +90,6 @@ export function relayLead(project: ScoreProject) {
     ...(i ? { symbols: undefined } : {}),
   }));
   project.parts.splice(project.parts.indexOf(solo), 1, ...parts);
-  meta.report.changes.push(`两位领唱按乐句接唱，共交接 ${turns.length - 1} 次。保留原主旋律、念白和连线。`);
+  if (turns.length > 1)
+    meta.report.changes.push(`两位领唱按乐句接唱，共交接 ${turns.length - 1} 次。保留原主旋律、念白和连线。`);
 }

@@ -7,6 +7,7 @@ import { arrangeLyrical } from './arrangeLyrical';
 import { arrangeDivisi } from './arrangeDivisi';
 import { fillSectionUnisons } from './sectionUnison';
 import { relayLead } from './leadRelay';
+import { assignDuets } from './independentVocals';
 import { sketchHarmony, vocalSketch } from './vocalSketch';
 import { ensembleVP, vocalPercussionPart } from './arrangeVocalPercussion';
 import type {
@@ -477,7 +478,7 @@ function endAfterBar(draft: ScoreProject, last: number, context?: InterludeConte
   if (last === draft.measures) return draft;
   const bar = beatsPerBar(draft);
   const tail = { start: last * bar, end: draft.measures * bar };
-  if (draft.parts.find(p => p.id === 'solo')?.notes.some(n => n.midi !== null && n.start + n.duration > tail.start + 1e-6))
+  if (draft.parts.some(p => p.role === 'lead' && p.notes.some(n => n.midi !== null && n.start + n.duration > tail.start + 1e-6)))
     throw new Error('结束位置会截断主唱。请选择主唱唱完后的小节。');
   if (context?.protectedSpans?.some(span => span.end > tail.start + 1e-6))
     throw new Error('结束位置会截断锁定乐句。请保留该段或先解除锁定。');
@@ -607,6 +608,7 @@ function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, inte
       base.arrangement!.report.changes.push('原稿没有伴奏，和弦与低音按人声旋律推断，念白只参与节奏。');
       base.arrangement!.report.warnings.push('和弦和低音为编配建议，请核对原曲。');
     }
+    assignDuets(source,base);
     const project = arrangeDivisi(base, options.divisi ?? [], source);
     const vp = options.vocalWriting ? ensembleVP(source,project,options,sketch)
       : options.vpSourceId ? vocalPercussionPart(source,project,options.vpSourceId,options.difficulty) : undefined;

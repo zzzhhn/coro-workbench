@@ -274,7 +274,8 @@ export function recommendDraft(
   const sketch = vocalSketch(project, lead.id);
   const recording = !reliable && lead.role === 'lead' && !!project.source.analysis?.quality;
   const voices = sketch || (writtenAnswers(project,lead.id).length > 0 && !layers) || recording;
-  if (voices) o.vocalWriting = 'ensemble-1';
+  if (voices) o.vocalWriting = recording && project.source.analysis?.quality?.arrangementDraftVersion
+    ? 'ensemble-2' : 'ensemble-1';
   if (sketch) o.engine = 'v2';
   const split = sectionsSATB.filter(
     (v) =>
