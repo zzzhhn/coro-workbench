@@ -86,8 +86,12 @@ function melodyPath(
   range: [number, number],
   busy: Pitched[],
   parent: Pitched[],
+  held: Pitched[] = [],
 ) {
   type Path = { cost: number; pitches: number[] };
+  // A newly written inner line must not sing over the upper voice in
+  // the recording. Real descants have already been seated separately.
+  const top = held.length ? Math.max(...held.map((n) => n.midi)) - 1 : range[1];
   let paths: Path[] = [{ cost: 0, pitches: [] }];
   for (const slot of slots) {
     const chords = p.chords.filter((c) => c.pitches.length && touches(slot, c));
@@ -101,10 +105,11 @@ function melodyPath(
     const sounding = busy.filter((n) => touches(n, slot));
     const peers = parent.filter((n) => touches(n, slot));
     const next: Path[] = [];
-    for (let pitch = range[0]; pitch <= range[1]; pitch++) {
+    for (let pitch = range[0]; pitch <= Math.min(top, range[1]); pitch++) {
       if (
         !chords.every((c) => c.pitches.some((m) => (m - pitch) % 12 === 0)) ||
         sounding.some((n) => Math.abs(n.midi - pitch) % 12 === 1 || Math.abs(n.midi - pitch) % 12 === 11) ||
+        held.some((n) => (n.midi - pitch) % 12 === 0) ||
         peers.some((n) => n.midi === pitch)
       )
         continue;
@@ -118,7 +123,7 @@ function melodyPath(
       for (const path of paths) {
         const previous = path.pitches.at(-1);
         const step = previous === undefined ? 0 : Math.abs(previous - pitch);
-        if (step > 7) continue;
+        if (step > (held.length ? 5 : 7)) continue;
         const missesTurn =
           previous !== undefined && slot.direction && direction(previous, pitch) !== slot.direction;
         const repeats = previous === pitch;
@@ -144,6 +149,37 @@ function melodyPath(
   return path.pitches;
 }
 
+/** Let the harmony move under two sustained vowels. Never use a new
+ * syllable, a chord gap or an extra octave as a substitute for a line. */
+function sustainedTurn(p: ScoreProject, note: Pitched, pad: Pitched, unit: number, minimum: number): Slot[] {
+  const onset = Math.max(note.start, pad.start);
+  const until = Math.min(end(note), end(pad)) - unit / 4;
+  const chords = p.chords.filter((c) => c.start < until && end(c) > onset + unit);
+  if (chords.length < 2 || chords.some((c) => !c.pitches.length)) return [];
+  // Adjacent spellings of the same harmony are one vowel, even across
+  // a barline. Do not re-attack a fraction of a beat after a chord change.
+  const moving: Slot[] = [];
+  let previous = '';
+  for (const c of chords) {
+    const colour = [...new Set(c.pitches.map((m) => m % 12))].sort().join(',');
+    const last = moving.at(-1);
+    if (last && Math.abs(end(last) - c.start) > eps) return [];
+    const stop = Math.min(until, end(c));
+    if (last && colour === previous) last.duration = stop - last.start;
+    else {
+      const start = c.start >= onset + minimum - eps ? c.start : onset + unit;
+      moving.push({ start, duration: stop - start, direction: 0, strength: 0.41 });
+    }
+    previous = colour;
+  }
+  if (moving[0].duration < minimum - eps) moving.shift();
+  if (moving.length && moving.at(-1)!.duration < minimum - eps) moving.pop();
+  const turn = moving.slice(-3);
+  if (turn.length < 2 || turn.some((n) => n.duration < minimum - eps)) return [];
+  turn[0].strength = 0.48;
+  return turn;
+}
+
 export function writeSectionParts(
   source: ScoreProject,
   p: ScoreProject,
@@ -152,8 +188,9 @@ export function writeSectionParts(
   reserved: Record<ChoirVoice, NoteEvent[]>,
 ) {
   const { options, report } = p.arrangement!;
-  const leads = p.parts
-    .filter((v) => v.role === 'lead')
+  const solos = p.parts.filter((v) => v.role === 'lead');
+  const singer = new Map(solos.flatMap((v) => v.notes.map((n) => [n, v.id] as const)));
+  const leads = solos
     .flatMap((v) => v.notes)
     .filter((n) => n.midi !== null && n.velocity > 0)
     .sort(order);
@@ -172,10 +209,71 @@ export function writeSectionParts(
       accents.set(n.start, Math.max(accents.get(n.start) ?? 0, n.velocity));
     }
   }
-  const busy = [...p.parts.flatMap((part) => part.notes), ...Object.values(reserved).flat()].filter(hasPitch);
+  const busy = [
+    ...p.parts.filter((v) => v.role !== 'percussion').flatMap((part) => part.notes),
+    ...Object.values(reserved).flat(),
+  ].filter(hasPitch);
   const tasks = { S: 0, A: 0 };
   const cadence = { S: -Infinity, A: -Infinity };
-  const phrases = vocalPhrases(tune, seconds);
+  function reserve(v: Seat, slots: Slot[], index: number, held: Pitched[] = []) {
+    const parent = p.parts.find((part) => part.id === 'voice-' + v.toLowerCase())!;
+    if (slots.length < 2 || slots.some((n) => n.duration < minimum - eps)) return false;
+    const from = slots[0].start,
+      to = end(slots.at(-1)!);
+    if (reserved[v].some((n) => n.start < to + breath - eps && end(n) > from - breath + eps)) return false;
+    const interrupts = (n: NoteEvent) => (held.length ? !held.some((h) => h === n) : supportingSolo(n));
+    if (leads.some((n) => interrupts(n) && n.start < to - eps && end(n) > from + eps)) return false;
+    const range = options.ensemble?.ranges?.[v] ?? ranges[v].range;
+    const notes = melodyPath(p, slots, v, range, busy, parent.notes.filter(hasPitch), held);
+    if (!notes.length) return false;
+    const line = slots.map((s, i): NoteEvent => ({
+      id: 'section-' + v + '-' + index + '-' + i,
+      start: s.start,
+      duration: s.duration,
+      midi: notes[i],
+      velocity: s.strength,
+      origin: 'arranged',
+      vocalTask: v === 'S' ? 'upper-answer' : 'inner-pulse',
+      lyric: v === 'S' ? (i ? undefined : 'Ooh') : i && !Number.isInteger(s.start / unit) ? 'dn' : 'Dm',
+    }));
+    const joined = [...reserved[v], ...line].sort(order);
+    if (
+      joined.some(
+        (n, i) =>
+          i &&
+          (line.includes(n) || line.includes(joined[i - 1])) &&
+          awkwardVocalLeap(
+            parent,
+            joined[i - 1],
+            n,
+            n.start - end(joined[i - 1]),
+            seconds(n.start) - seconds(end(joined[i - 1])),
+            bar,
+          ),
+      ) ||
+      vocalPhrases(joined, seconds).some(
+        (s) =>
+          s.start < to &&
+          s.end > from &&
+          seconds(s.end) - seconds(s.start) > phraseLimitSeconds(options.difficulty),
+      )
+    )
+      return false;
+    reserved[v] = joined;
+    busy.push(...line.filter(hasPitch));
+    return true;
+  }
+  // A relay can run for dozens of seconds without a rest in the
+  // combined melody. Give each singer's turn its own response window.
+  const phrases = vocalPhrases(tune, seconds).flatMap(({ first, last }) => {
+    const turns = [];
+    for (let i = first; i <= last; i++) {
+      if (i < last && singer.get(tune[i]) === singer.get(tune[i + 1])) continue;
+      turns.push({ first, last: i, start: tune[first].start, end: end(tune[i]) });
+      first = i + 1;
+    }
+    return turns;
+  });
   for (const [index, phrase] of phrases.entries()) {
     const caller = tune.slice(phrase.first, phrase.last + 1);
     if (caller.length < 2) continue;
@@ -189,7 +287,6 @@ export function writeSectionParts(
     );
     for (const v of ['S', 'A'] as const) {
       if (!seats.includes(v) || phrase.start < cadence[v] - eps) continue;
-      const parent = p.parts.find((part) => part.id === 'voice-' + v.toLowerCase())!;
       const next = phrases[index + 1]?.start;
       const slots =
         v === 'S'
@@ -206,57 +303,25 @@ export function writeSectionParts(
               unit,
               minimum,
             );
-      if (slots.length < 2 || slots.some((n) => n.duration < minimum - eps)) continue;
-      const from = slots[0].start,
-        to = end(slots.at(-1)!);
-      if (
-        reserved[v].some((n) => n.start < to + breath - eps && end(n) > from - breath + eps) ||
-        leads.some((n) => supportingSolo(n) && n.start < to - eps && end(n) > from + eps)
-      )
-        continue;
-      const range = options.ensemble?.ranges?.[v] ?? ranges[v].range;
-      const notes = melodyPath(p, slots, v, range, busy, parent.notes.filter(hasPitch));
-      if (!notes.length) continue;
-      const line = slots.map((s, i): NoteEvent => ({
-        id: 'section-' + v + '-' + index + '-' + i,
-        start: s.start,
-        duration: s.duration,
-        midi: notes[i],
-        velocity: s.strength,
-        origin: 'arranged',
-        vocalTask: v === 'S' ? 'upper-answer' : 'inner-pulse',
-        lyric: v === 'S' ? (i ? undefined : 'Ooh') : i && !Number.isInteger(s.start / unit) ? 'dn' : 'Dm',
-      }));
-      const joined = [...reserved[v], ...line].sort(order);
-      if (
-        joined.some(
-          (n, i) =>
-            i &&
-            (line.includes(n) || line.includes(joined[i - 1])) &&
-            awkwardVocalLeap(
-              parent,
-              joined[i - 1],
-              n,
-              n.start - end(joined[i - 1]),
-              seconds(n.start) - seconds(end(joined[i - 1])),
-              bar,
-            ),
-        ) ||
-        vocalPhrases(joined, seconds).some(
-          (s) =>
-            s.start < to &&
-            s.end > from &&
-            seconds(s.end) - seconds(s.start) > phraseLimitSeconds(options.difficulty),
-        )
-      )
-        continue;
-      reserved[v] = joined;
-      busy.push(...line.filter(hasPitch));
-      cadence[v] = to + (section?.kind === 'chorus' || (section?.energy ?? 0) >= 4 ? breath : bar / 2);
+      if (!reserve(v, slots, index)) continue;
+      cadence[v] =
+        end(slots.at(-1)!) + (section?.kind === 'chorus' || (section?.energy ?? 0) >= 4 ? breath : bar / 2);
       tasks[v]++;
     }
   }
-  if (tasks.S)
-    report.changes.push('S2 从领唱句尾取节奏和走向，在长音或换气处新写了 ' + tasks.S + ' 句回答。');
+  if (seats.includes('S')) {
+    const still = (n: NoteEvent): n is Pitched =>
+      hasPitch(n) && !n.sourceTuplet && !n.slurTo && !n.tieTo && !n.ornament && n.duration >= 2 * unit;
+    const held = leads.filter(supportingSolo).filter(still);
+    for (const [k, n] of tune.entries()) {
+      if (!still(n)) continue;
+      const partners = held.filter((m) => touches(n, m));
+      if (partners.length !== 1 || partners[0].midi === n.midi) continue;
+      const pad = partners[0];
+      const slots = sustainedTurn(p, n, pad, unit, Math.max(minimum, unit / 2));
+      if (reserve('S', slots, phrases.length + k, [n, pad])) tasks.S++;
+    }
+  }
+  if (tasks.S) report.changes.push('S2 顺着领唱句尾或长音下的和弦变化，新写了 ' + tasks.S + ' 句回答。');
   if (tasks.A) report.changes.push('A2 取低音和鼓的切分重音，用和弦内声新写了 ' + tasks.A + ' 句律动。');
 }
