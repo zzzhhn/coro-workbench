@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { access, readFile } from 'node:fs/promises';
@@ -7,6 +8,18 @@ import path from 'node:path';
 import { createServer } from 'vite';
 import { publishScore } from '../scripts/audition-score.mjs';
 import { backendMismatch, corePorts, runtimeIdentity, supportedNode } from '../scripts/runtime.mjs';
+
+test('independent checkouts can compare a public draft without a project library or a listening reference', () => {
+  const run = () => JSON.parse(execFileSync(process.execPath, ['scripts/arrangement-check.mjs'], { encoding:'utf8' }));
+  const first = run();
+  assert.deepEqual(first, run());
+  assert.equal(first.input, 'Blue Hour');
+  assert.equal(first.lines.filter(p => p.role === 'lead' && p.events).length, 2);
+  assert.equal(first.lines.filter(p => p.role === 'percussion' && p.events).length, 1);
+  assert.equal(first.live, undefined);
+  assert.ok(!JSON.stringify(first).includes(process.cwd()));
+  for (const k of ['frontend', 'backend', 'voice', 'score']) assert.match(first[k], /^[a-f0-9]{64}$/);
+});
 
 test('rejects wrong workspace, stale source and legacy unidentified servers', () => {
   const root = mkdtempSync(path.join(tmpdir(), 'coro-runtime-'));
