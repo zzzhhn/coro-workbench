@@ -100,3 +100,63 @@ def test_unsupported_register_is_not_written(tmp_path, change):
     assert regions
     result, audit = reconcile(notes, clock, GRID, regions, [{**BACKING[0], **change}])
     assert result == notes and audit['pairs'] == []
+
+
+@pytest.mark.parametrize('front', [57, 69])
+def test_split_guide_compares_the_same_sounding_interval(tmp_path, front):
+    notes, clock = line(126-front)
+    regions = measure(*fixture(tmp_path, front=front), notes, GRID)
+    whole = {**BACKING[0], 'midi': 126-front}
+    split = [dict(whole, id='a', duration=1.5, sourceEndMs=1250),
+             dict(whole, id='b', start=3.5, duration=1.5, sourceStartMs=1250)]
+    melody, audit = reconcile(notes, clock, GRID, regions, split)
+    assert melody == reconcile(notes, clock, GRID, regions, [whole])[0]
+    assert melody[0]['midi'] == front
+    assert [p['guide']['id'] for p in audit['pairs']] == ['a', 'b']
+    assert len(audit['changes']) == 1
+    for pair, n in zip(audit['pairs'], split):
+        guide = pair['guide']
+        assert n['start'] <= guide['start'] < guide['start'] + guide['duration'] <= n['start'] + n['duration']
+        assert 3 <= pair['distinctFrames'] <= pair['pairedFrames'] <= pair['supportFrames']
+    # Counting the same evidence twice must never meet the coverage requirement.
+    assert reconcile(notes, clock, GRID, regions, [split[0], dict(split[0], id='copy')])[0] == notes
+
+
+def test_a_centred_sustain_can_continue_after_the_partner_releases(tmp_path):
+    notes, clock = line()
+    paths = fixture(tmp_path)
+    for path in paths:
+        stereo, rate = sf.read(path)
+        # Recover the centre from the known test panning after the pad leaves.
+        i = round(1.38*rate)
+        fg = (stereo[i:, 1]+.42*stereo[i:, 0]) / 1.37
+        stereo[i:] = np.stack([fg, fg*.95], axis=1)
+        sf.write(path, stereo, rate)
+    regions = measure(*paths, notes, GRID)
+    melody, audit = reconcile(notes, clock, GRID, regions, BACKING)
+    assert melody[0]['midi'] == 69
+    pair, = audit['pairs']
+    assert pair['end'] < 1.49 and pair['guide']['start'] + pair['guide']['duration'] <= 4.0
+    # A short pair followed by silence is not a sustained lead.
+    for path in paths:
+        stereo, rate = sf.read(path)
+        stereo[round(1.38*rate):] = 0
+        sf.write(path, stereo, rate)
+    assert reconcile(notes, clock, GRID, measure(*paths, notes, GRID), BACKING)[0] == notes
+
+
+@pytest.mark.parametrize('interruption,expected', [('narrow', 1), ('silence', 2), ('reversal', 2)])
+def test_width_flicker_is_not_a_breath(interruption, expected):
+    from server.vocal_registers import _regions
+    # The identical pair stays audible; it briefly loses width during a vowel.
+    data = np.ones((48, 1, 6), dtype=bool)
+    if interruption == 'silence':
+        data[18:30] = False
+    elif interruption == 'reversal':
+        data[18:30, :, 4] = False
+    else:
+        data[18:30, :, 2] = False
+    spans = _regions(data)
+    assert len(spans) == expected
+    assert sum(r['pairedFrames'] for r in spans) == 36
+    assert all(r['main'] == 52 for r in spans)

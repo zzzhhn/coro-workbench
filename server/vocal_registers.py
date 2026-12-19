@@ -13,7 +13,7 @@ from scipy.fft import rfft
 
 from .backing_spectrum import FPS
 
-VERSION = 'stereo-registers-1'
+VERSION = 'stereo-registers-2'
 
 
 def record(report, registers):
@@ -86,15 +86,19 @@ def _observe(spec, mix, rows, midi, scale):
     r = np.arange(len(rows))
     principal = upper.astype(int)
     pad = 1-principal
-    position = ((wide[r, pad] - wide[r, principal] > .23) & (wide[r, principal] < .37)
-                & (mid[r, principal] > 1.2*mid[r, pad]))
+    centred = ((wide[r, principal] < .37) & (mid[r, principal] > 1.2*mid[r, pad]))
+    position = (wide[r, pad] - wide[r, principal] > .23) & centred
+    # One singer can enter earlier or keep singing after the pad releases.
+    # Track the centre with its own fundamental and at least one overtone.
+    sustain = (centred & present[r, principal] & (relative[r, principal] > .14) & (level > 1.e-3)
+               & (coherent[r, principal+2] | coherent[r, principal+4]))
     # A strong centre voice can mask its partner at 2f. Check the two
     # third partials separately where the upper note's fundamental is shared.
     thirds = (supported[:, 2] & supported[:, 5]
               & (np.where(upper, wide[:, 2]-wide[:, 5], wide[:, 5]-wide[:, 2]) > .23))
     independent = ((abs(drift[:, 0]-drift[:, 1]) > .065)
                    | (thirds & (abs(drift[:, 2]-drift[:, 5]) > .065)))
-    return both, series, position, independent, upper
+    return both, series, position, independent, upper, sustain
 
 
 def measure(vocals, original, notes, grid, check=lambda: None):
@@ -122,7 +126,7 @@ def measure(vocals, original, notes, grid, check=lambda: None):
             for low in (p, p-12):
                 if 40 <= low < 74:
                     candidates[max(0, round(a*FPS)-4):max(0, round(b*FPS)+1), low-40] = True
-        measured = np.zeros((*candidates.shape, 5), bool)
+        measured = np.zeros((*candidates.shape, 6), bool)
         for i in range(0, count, 64):
             check()
             span = min(count-i, 64)
@@ -134,14 +138,35 @@ def measure(vocals, original, notes, grid, check=lambda: None):
     return _regions(measured)
 
 
+def _continuation(sustain, i, j):
+    """Find adjacent foreground frames. A gap longer than one analysis
+    window breaks the line. Masked frames never count towards coverage."""
+    left, right = i, j
+    while left and sustain[max(0, left-4):left].any():
+        left -= 1
+    while right < len(sustain) and sustain[right:right+4].any():
+        right += 1
+    return (np.flatnonzero(sustain[left:right]) + left).tolist()
+
+
+def _paired_runs(hits, continuous):
+    """An effect can narrow the sound without changing either singer.
+    Bridge only when BOTH series and centre direction persist throughout.
+    Such frames do not become independent votes for the pair."""
+    gaps = [k for k in np.flatnonzero(np.diff(hits) > FPS*.24)+1
+            if not continuous[hits[k-1]+1:hits[k]].all()]
+    return np.split(hits, gaps)
+
+
 def _regions(measured):
     out = []
     for k in range(measured.shape[1]):
-        both, series, position, independent, upper = measured[:, k].T
+        both, series, position, independent, upper, sustain = measured[:, k].T
         for high in (False, True):
             active = both & position & (upper == high)
             hits = np.flatnonzero(active)
-            for group in np.split(hits, np.flatnonzero(np.diff(hits) > FPS*.24)+1):
+            continuous = both & series & sustain & (upper == high)
+            for group in _paired_runs(hits, continuous):
                 if len(group) < .36*FPS:
                     continue
                 i, j = group[0], group[-1]+1
@@ -152,16 +177,22 @@ def _regions(measured):
                         or series[group].sum() < .28*len(group) or distinct.sum() < max(3, .12*len(group))):
                     continue
                 main, support = (k+52, k+40) if high else (k+40, k+52)
+                # Frame indices stay local to this analysis. Each resulting
+                # note gets only the evidence actually inside its own span.
+                frames = dict(supportFrames=(np.flatnonzero(both[i:j])+i).tolist(),
+                              pairedFrames=group.tolist(), distinctFrames=group[distinct].tolist())
                 out.append(dict(start=round((int(i)+1.5)/FPS, 4), end=round((int(j)+1.5)/FPS, 4),
+                                frames=frames, centre=_continuation(sustain & (upper == high), i, j),
                                 main=main, support=support, pairedFrames=len(group),
                                 distinctFrames=int(distinct.sum()), supportFrames=int(both[i:j].sum())))
     return sorted(out, key=lambda item: item['start'])
 
 
-def _guide(region, backing, origin, beat):
-    """A pad must also have a timed note in the independently decoded guide.
-    Never stretch a short response across the whole foreground event."""
+def _guides(region, backing, origin, beat):
+    """A separated pad can be split at different syllables from the lead.
+    Intersect both clocks and count the union, never the sum of duplicates."""
     a, b = region['start'], region['end']
+    spans = []
     for n in backing:
         if (n['midi'] != region['support'] or n.get('vocalDelivery') == 'spoken'
                 or n.get('origin') == 'manual' or n.get('velocity', 1) <= 0):
@@ -169,12 +200,47 @@ def _guide(region, backing, origin, beat):
         t = origin+n['start']*beat
         u = t+n['duration']*beat
         left, right = n['sourceStartMs']/1000, n['sourceEndMs']/1000
-        if min(u, right, b)-max(t, left, a) < .65*(b-a):
+        lo, hi = max(t, left, a), min(u, right, b)
+        if hi <= lo:
             continue
-        start = max(n['start'], round((max(left, a)-origin)/beat*4)/4)
-        stop = min(n['start']+n['duration'], round((min(right, b)-origin)/beat*4)/4)
+        start = max(n['start'], round((lo-origin)/beat*4)/4)
+        stop = min(n['start']+n['duration'], round((hi-origin)/beat*4)/4)
         if stop-start >= .5:
-            return dict(id=n['id'], start=start, duration=stop-start)
+            spans.append((lo, hi, dict(id=n['id'], start=start, duration=stop-start)))
+    spans.sort(key=lambda s: s[0])
+    edge, covered = a, 0.
+    for lo, hi, _ in spans:
+        if lo < edge-1e-5:
+            return []  # ambiguous overlapping notes in the supposedly monophonic guide
+        covered += hi-lo
+        edge = hi
+    return spans if covered >= .65*(b-a) else []
+
+
+def _in_span(frames, start, stop):
+    return sum(start*FPS <= f+2 < stop*FPS for f in frames)
+
+
+def _continues(region, t, u):
+    """Check each exposed end on its own. A clear attack cannot vouch for
+    an unvoiced release and the reverse is equally unsafe."""
+    centre = region.get('centre', ())
+    for start, stop in [(t, min(region['start'], u)), (max(region['end'], t), u)]:
+        if (stop-start)*FPS >= 4 and _in_span(centre, start, stop) < .54*(stop-start)*FPS:
+            return False
+    return _in_span(centre, t, u) >= .54*(u-t)*FPS
+
+
+def _pair(region, lo, hi, guide):
+    if hi <= lo:
+        return None
+    pair = {k: v for k, v in region.items() if k not in ('frames', 'centre')}
+    if 'frames' in region:
+        counts = {k: _in_span(values, lo, hi) for k, values in region['frames'].items()}
+        if counts['distinctFrames'] < 3:
+            return None
+        pair.update(counts)
+    return {**pair, 'start': lo, 'end': hi, 'guide': guide}
 
 
 def reconcile(notes, clock, grid, regions, backing):
@@ -186,10 +252,11 @@ def reconcile(notes, clock, grid, regions, backing):
     linked = {n.get(key) for n in notes for key in ('tieTo', 'slurTo')}
     origin, beat = grid['offsetSeconds'], 60/grid['bpm']
     used = set()
+    assigned = {}
     for region in regions:
         a, b = region['start'], region['end']
-        guide = _guide(region, backing, origin, beat)
-        if not guide or guide['id'] in used:
+        spans = _guides(region, backing, origin, beat)
+        if not spans:
             continue
         candidates = []
         covered = 0.
@@ -206,7 +273,7 @@ def reconcile(notes, clock, grid, regions, backing):
                     or n.get('ornament') or n.get('graceBefore') or n.get('velocity', 1) <= 0
                     or n.get('midi') not in (region['main'], region['support'])):
                 break
-            if n['midi'] != region['main'] and overlap < .54*(u-t):
+            if n['midi'] != region['main'] and overlap < .54*(u-t) and not _continues(region, t, u):
                 continue
             start = origin+n['start']*beat
             if min(start+n['duration']*beat, b)-max(start, a) <= 0:
@@ -216,18 +283,26 @@ def reconcile(notes, clock, grid, regions, backing):
         else:
             if covered < .57*(b-a) or any(p['end'] > a for p in audit['pairs']):
                 continue
-            left = max(guide['start'], candidates[0]['start'])
-            right = min(guide['start']+guide['duration'], candidates[-1]['start']+candidates[-1]['duration'])
-            # The guide may enter mid-word. Do not write over the pickup
-            # or over another pitch that will stay in the foreground.
-            if (right-left < .5 or any(n not in candidates for n in answer
-                                       if n['start'] < right-1e-5 and n['start']+n['duration'] > left+1e-5)):
-                continue
-            guide.update(start=left, duration=right-left)
-            for n in candidates:
-                if n['midi'] != region['main']:
-                    audit['changes'].append(dict(noteId=n['id'], before=n['midi'], after=region['main']))
-                    n['midi'] = region['main']
-            used.add(guide['id'])
-            audit['pairs'].append({**region, 'guide': guide, 'anchors': [n['id'] for n in candidates]})
+            for lo, hi, guide in spans:
+                if guide['id'] in used:
+                    continue
+                left = max(guide['start'], candidates[0]['start'])
+                right = min(guide['start']+guide['duration'], candidates[-1]['start']+candidates[-1]['duration'])
+                if right-left < .5:
+                    continue
+                active = [n for n in answer if n['start'] < right-1e-5 and n['start']+n['duration'] > left+1e-5]
+                if not active or any(n not in candidates or assigned.get(n['id'], region['main']) != region['main']
+                                     for n in active):
+                    continue
+                guide.update(start=left, duration=right-left)
+                pair = _pair(region, max(lo, origin+left*beat), min(hi, origin+right*beat), guide)
+                if not pair:
+                    continue
+                for n in active:
+                    assigned[n['id']] = region['main']
+                    if n['midi'] != region['main']:
+                        audit['changes'].append(dict(noteId=n['id'], before=n['midi'], after=region['main']))
+                        n['midi'] = region['main']
+                used.add(guide['id'])
+                audit['pairs'].append({**pair, 'anchors': [n['id'] for n in active]})
     return answer, audit
