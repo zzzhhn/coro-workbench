@@ -115,6 +115,9 @@ def review_scoops(notes, timing, raw_events, contour, *, seconds_per_beat,
             vetoes.append('score-map')
             continue
         left, right, timing_left, timing_right = matched
+        if left.get('vocalDelivery') == 'spoken' or right.get('vocalDelivery') == 'spoken':
+            vetoes.append('spoken')
+            continue
         row['scoreNoteId'] = right['id']
         row['oldNotes'] = [deepcopy(left)] if left == right else [deepcopy(left), deepcopy(right)]
         if (left != right and order[right['id']] != order[left['id']] + 1) or any(
@@ -187,7 +190,7 @@ def preview_onsets(notes, timing, raw_events, contour, *, owns_span, reattack_at
         row = by_id.get(note['id'])
         ids = row['sourceIds'] if row else []
         if (not ids or any(source_id not in raw or source_counts[source_id] != 1 for source_id in ids)
-                or note.get('midi') is None):
+                or note.get('midi') is None or note.get('vocalDelivery') == 'spoken'):
             continue
         begin = min(raw[source_id]['start'] for source_id in ids)
         end = max(raw[source_id]['end'] for source_id in ids)

@@ -11,6 +11,10 @@ def acoustic_evidence(wave, sr, contour):
     with np.load(contour,allow_pickle=False) as stored:
         times=stored['time'];activation=stored['activation'];f0=stored['f0']
     pitches=69+12*np.log2(np.maximum(f0,1)/440)
+    def vocal_delivery(timing, grid):
+        from .vocal_delivery import infer_delivery
+        voiced = (activation >= .5) & np.isfinite(pitches) & (f0 > 0)
+        return infer_delivery(timing, times, pitches, voiced, grid, attack)
     def pitch_support(start,end,midi):
         mask=(times>=start)&(times<end)
         valid=mask&(activation>=.5)&np.isfinite(pitches)&(f0>0)

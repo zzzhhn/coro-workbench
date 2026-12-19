@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import math
 
-VERSION = 'polyphonic-bounded25ms-2'
+from .percussion_timing import hit_beat, repeated_hit_grids
+
+VERSION = 'polyphonic-bounded25ms-3'
 TICKS = 960
 
 
@@ -40,7 +42,13 @@ def quantize_polyphonic_events(events: list, grid: dict, duration: float, part_i
             raise ValueError('Polyphonic event cannot fit the score timeline within 25ms')
         return min(options)[1]
 
-    starts = [choose(row[0]) for row in rows]
+    drum_grids = repeated_hit_grids(((row[0] - offset) / spb for row in rows), spb) if percussion else {}
+    starts = []
+    for row in rows:
+        at = (row[0] - offset) / spb
+        beat = hit_beat(at, spb)
+        size = drum_grids.get(beat)
+        starts.append(beat + round((at - beat) * size) / size if size else choose(row[0]))
     ends = [choose(row[1]) for row in rows]
     by_pitch = {}
     for index, row in enumerate(rows):
@@ -79,7 +87,10 @@ def quantize_polyphonic_events(events: list, grid: dict, duration: float, part_i
         next_attack = dict(zip(attacks, attacks[1:]))
         for i, a in enumerate(starts):
             gap = min(1., next_attack.get(a, a + 1.) - a)
-            value = next((v for v in (1., .5, .25, .125, .0625, .03125) if v <= gap + 1e-7), gap)
+            if math.floor(a) in drum_grids and i not in fine_indices:
+                value = min(gap, math.floor(a) + 1 - a)
+            else:
+                value = next((v for v in (1., .5, .25, .125, .0625, .03125) if v <= gap + 1e-7), gap)
             ends[i] = a + max(1 / TICKS, value)
     notes, changes = [], []
     for index, ((start, end, pitch, strength), a) in enumerate(zip(rows, starts), 1):

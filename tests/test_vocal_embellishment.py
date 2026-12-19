@@ -34,6 +34,14 @@ def fixture(*, first=60, last=62, plate=.02, merged=False, breaks=False, reattac
         owns_span=lambda *_: {'status': ownership}, reattack_at=lambda _: reattack, boundary=boundaries)
 
 
+@pytest.mark.parametrize('index', [0, 1])
+def test_a_spoken_attack_cannot_become_a_sung_scoop(index):
+    notes, timings, events, contour, options = fixture()
+    notes[index]['vocalDelivery'] = 'spoken'
+    candidate, _ = review_scoops(notes, timings, events, contour, **options)
+    assert candidate == notes
+
+
 @pytest.mark.parametrize('first,last', [(60, 62), (62, 60)])
 def test_voiced_passage_becomes_a_scoop_on_the_same_score_cell(first, last):
     notes, timings, events, contour, options = fixture(first=first, last=last)
