@@ -23,12 +23,39 @@ BASE, TOP = 36, 88
 WINDOW_FN = np.hanning(WINDOW).astype(np.float32)
 
 
-def pitch_at(contour, grid):
-    """Nearest voiced observations on the recording clock, never across a gap."""
+def backing_contour(directory):
+    """Read the partner pitch only if it belongs to this transcription."""
+    from .separator_stems import file_sha256
+    from .storage import read_json
+
+    folder = directory/'backing'
+    path = folder/'vocals-fcpe.npz'
+    if read_json(folder/'score-evidence.json').get('contourSha256') != file_sha256(path):
+        raise ValueError('Missing or stale singing partner contour')
+    with np.load(path, allow_pickle=False) as stored:
+        result = {key: stored[key] for key in ('time', 'f0', 'activation')}
+    # Reject broken time axes before any optional phrase correction begins.
+    _check_clock(result)
+    return result
+
+
+def sustained_100hz(mask, seconds):
+    """Require a continuous run. Separate fragments do not add up."""
+    edges = np.flatnonzero(np.diff(np.r_[False, mask, False]))
+    return bool(np.any(edges[1::2]-edges[::2] >= round(100*seconds)))
+
+
+def _check_clock(contour):
     times, f0, activation = (contour[k] for k in ('time', 'f0', 'activation'))
     if (times.ndim != 1 or not len(times) or times.shape != f0.shape or f0.shape != activation.shape
             or not np.isfinite(times).all() or np.any(np.diff(times) <= 0)):
         raise ValueError('Invalid pitch clock')
+    return times, f0, activation
+
+
+def pitch_at(contour, grid):
+    """Nearest voiced observations on the recording clock, never across a gap."""
+    times, f0, activation = _check_clock(contour)
     idx = np.clip(np.searchsorted(times, grid), 0, len(times)-1)
     idx -= (idx > 0) & (np.abs(times[idx]-grid) > np.abs(times[idx-1]-grid))
     voiced = ((np.abs(times[idx]-grid) <= .015) & (activation[idx] >= .5) & np.isfinite(activation[idx])

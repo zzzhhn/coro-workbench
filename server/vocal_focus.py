@@ -14,7 +14,7 @@ import math
 import numpy as np
 
 from .singing_score import estimate_vocal_phase, infer_score_rhythm
-from .backing_spectrum import BASE, FPS, RATE, _spectrum
+from .backing_spectrum import BASE, FPS, RATE, _spectrum, backing_contour
 from .lead_recovery import recover_phrases
 from .narration import mark_narration
 from .refrain import reconcile_refrain
@@ -451,11 +451,17 @@ def _restore_line(directory, status, meter, mixed, before, isolated, report, ana
     passages = []
     if check_refrain:
         status.check_cancelled()
+        partner = None
+        if isolated_contour:
+            try:
+                partner = backing_contour(directory)
+            except (OSError, ValueError, KeyError, TypeError):
+                logging.warning('Partner contour unavailable, preserving decoded syllable pitches')
         try:
             notes, clock, passages = reconcile_refrain(
                 mixed, (notes, clock), isolated, read_json(directory/'backing/raw.json')['events'],
                 contour, *levels, protected={e['noteId'] for e in recovery['events']},
-                isolated_contour=isolated_contour)
+                isolated_contour=isolated_contour, backing_contour=partner)
         except (ValueError, KeyError, TypeError, IndexError, OSError):
             logging.exception('Unable to corroborate repeated vocal passages')
     if passages:
@@ -486,6 +492,9 @@ def _restore_line(directory, status, meter, mixed, before, isolated, report, ana
             analysis['transforms'].append(
                 f"根据前后重复乐句重新选择主线，核对 {len(recovered)} 个音。"
                 f"换入 {len(new_ids-old_ids)} 个起音，换出 {len(old_ids-new_ids)} 个。分轨归属仍可按句校对。")
+            crossed = sum('beforeCrossingMidi' in e for row in passages for e in row['events'])
+            if crossed:
+                analysis['transforms'].append(f"加花与重复句同时出现，按本次总人声的音高复核并调整 {crossed} 个音。")
         else:
             analysis['transforms'].append(
                 f"从总人声找回 {len(recovery['phrases'])} 段主唱候选，共 {len(recovered)} 个音。"

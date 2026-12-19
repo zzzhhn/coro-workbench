@@ -97,3 +97,79 @@ def test_neither_a_repeating_part_nor_a_separators_pitch_is_enough(issue):
 def test_one_repeat_and_a_clear_entry_are_not_a_running_pattern():
     args,other = performance(repeats=2)
     assert reconcile_refrain(*args, isolated_contour=other) == (*args[1],[])
+
+
+def crossed_attack(shift, beat, low, fault=None):
+    args, other = performance(shift=shift, beat=beat, swap=low)
+    mix, _, feature, guide, audible = args[:5]
+    # The note decoder jumped to the other singer for one syllable, but the
+    # contour of the mix still follows the recurring line.
+    i = 8
+    row, timing = mix[0][i], mix[1][i]
+    pitch = row['midi']
+    row['midi'] = feature[0][i]['midi']
+    partner = deepcopy(audible)
+    t = audible['time']
+    active = (t >= timing['sourceStartSeconds']) & (t < timing['sourceEndSeconds'])
+    if fault == 'performed-change':
+        audible['f0'][active] = other['f0'][active]
+    if fault == 'other-guide':
+        partner['f0'][active] = other['f0'][active]
+    if fault == 'slur':
+        mix[0][i-1]['slurTo'] = row['id']
+    if fault == 'late':
+        guide[i]['end'] += .13
+    if fault == 'ambiguous':
+        guide.append(guide[i].copy())
+    if fault == 'harmonic':
+        row['midi'] = pitch+12
+        other['f0'][active] = audible['f0'][active]*2
+    if fault == 'inconsistent':
+        other['f0'][active] = audible['f0'][active]*1.05
+    if fault == 'sparse':
+        audible['activation'][active] = 0
+        audible['activation'][np.flatnonzero(active)[::3]] = .9
+    if fault == 'different-cell':
+        # The partner is real but comes from a different musical idea.
+        partner['f0'][active] *= 2**(-4/12)
+        audible['f0'][active] = partner['f0'][active]
+        guide[i]['midi'] -= 4
+    return args, other, partner, i, pitch
+
+
+@pytest.mark.parametrize('shift,beat,low', [(0,.45,False), (2,.72,True), (-4,.35,False)])
+def test_crossed_pitch_is_decided_on_the_actual_vowel_and_audited(shift, beat, low):
+    args, other, partner, i, pitch = crossed_attack(shift, beat, low)
+    mix = deepcopy(args[0])
+    unchanged = reconcile_refrain(*args, isolated_contour=other)
+    assert unchanged[0][i] == mix[0][i]
+    notes, timing, report = reconcile_refrain(*args, isolated_contour=other, backing_contour=partner)
+    old = mix[0][i]
+    assert notes[i] == {**old, 'midi': pitch}
+    assert notes[:i]+notes[i+1:] == unchanged[0][:i]+unchanged[0][i+1:]
+    assert timing == unchanged[1] and args[0] == mix
+    audit = report[0]['events'][i]
+    assert audit['noteId'] == old['id'] and audit['midi'] == pitch
+    assert audit['beforeCrossingMidi'] == old['midi']
+
+
+@pytest.mark.parametrize('fault', ['performed-change', 'other-guide', 'slur', 'late', 'ambiguous',
+                                   'harmonic', 'inconsistent', 'sparse', 'different-cell'])
+def test_repetition_cannot_overwrite_a_distinct_or_uncertain_note(fault):
+    args, other, partner, i, _ = crossed_attack(0, .45, False, fault)
+    unchanged = reconcile_refrain(*args, isolated_contour=other)
+    assert unchanged[2] and unchanged[0][i] == args[0][0][i]
+    assert reconcile_refrain(*args, isolated_contour=other, backing_contour=partner) == unchanged
+
+
+def test_malformed_partner_clock_is_rejected_before_it_can_affect_a_refrain(tmp_path):
+    from server.backing_spectrum import backing_contour
+    from server.separator_stems import file_sha256
+    from server.storage import atomic_json
+    folder = tmp_path/'backing'
+    folder.mkdir()
+    path = folder/'vocals-fcpe.npz'
+    np.savez(path, time=[0., .01, .01], f0=[440., 440., 440.], activation=[1., 1., 1.])
+    atomic_json(folder/'score-evidence.json', {'contourSha256': file_sha256(path)})
+    with pytest.raises(ValueError, match='clock'):
+        backing_contour(tmp_path)

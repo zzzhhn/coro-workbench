@@ -8,15 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .backing_spectrum import pitch_at
-from .storage import read_json
-from .separator_stems import file_sha256
-
-
-def _spans(mask, seconds):
-    # All comparisons below use a 10 ms clock. Separate fragments do not add up.
-    edges = np.flatnonzero(np.diff(np.r_[False, mask, False]))
-    return bool(np.any(edges[1::2]-edges[::2] >= round(100*seconds)))
+from .backing_spectrum import backing_contour, pitch_at, sustained_100hz
 
 
 def _witness(pair, times, lead, mixed, backing, guides):
@@ -30,7 +22,7 @@ def _witness(pair, times, lead, mixed, backing, guides):
             continue
         pitch = n['midi']
         stable = (np.abs(b-pitch) <= .6) & (t >= lo) & (t < hi)
-        if not _spans(stable, .12):
+        if not sustained_100hz(stable, .12):
             continue
         gap = np.abs(a-b)
         distinct = (gap > 1.5) & (np.abs(gap-12) > .8) & (np.abs(gap-19) > .8) & (gap < 23)
@@ -39,7 +31,7 @@ def _witness(pair, times, lead, mixed, backing, guides):
         for exposed, masked in (pair, pair[::-1]):
             first = (t >= exposed[0]) & (t < exposed[1])
             second = (t >= masked[0]) & (t < masked[1])
-            if (_spans(first & follows, .06) and _spans(second & covered, .08)
+            if (sustained_100hz(first & follows, .06) and sustained_100hz(second & covered, .08)
                     and np.ptp(a[second & covered]) >= 1):
                 return n['id']
     return None
@@ -101,10 +93,4 @@ def resolve(notes, clock, isolated, contour, mixed, backing, guides, protected):
 def reconcile(directory, notes, clock, isolated, contour, mixed, guides, protected):
     if not (isolated['details'].get('vocalDelivery') or {}).get('rapidPairs') or not mixed or not guides:
         return notes, []
-    folder = directory/'backing'
-    path = folder/'vocals-fcpe.npz'
-    if read_json(folder/'score-evidence.json').get('contourSha256') != file_sha256(path):
-        raise ValueError('Missing or stale singing partner contour')
-    with np.load(path, allow_pickle=False) as stored:
-        backing = {key: stored[key] for key in ('time', 'f0', 'activation')}
-    return resolve(notes, clock, isolated, contour, mixed, backing, guides, protected)
+    return resolve(notes, clock, isolated, contour, mixed, backing_contour(directory), guides, protected)

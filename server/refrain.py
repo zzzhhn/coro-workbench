@@ -1,7 +1,7 @@
 """Reconcile a foreground/background switch across two sung statements.
 
-The backing stem can corroborate attacks, but never supplies notes. Both
-occurrences keep their own mix timing, pitches, articulations and breaths.
+The backing stem can corroborate attacks, but never supplies notes. Each
+occurrence uses its own mix pitch, timing, articulation and breaths.
 """
 from bisect import bisect_left
 from collections import defaultdict
@@ -9,7 +9,7 @@ from collections import defaultdict
 import numpy as np
 
 from .lead_recovery import _rows, _rms
-from .backing_spectrum import pitch_at
+from .backing_spectrum import BASE, TOP, pitch_at, sustained_100hz
 
 VERSION = 'refrain-switch-1'
 OVERLAP_VERSION = 'overlapping-refrain-1'
@@ -208,6 +208,48 @@ def _overlaid(blocks, contour, isolated):
                 yield min(indices), max(indices)+1, witness
 
 
+def _crossings(line, guides, mixed, isolated, partner, linked):
+    """Within an established overlap, a note decoder may follow the ad lib.
+
+    Determine the sung pitch on this vowel from the unsplit vocal contour.
+    Require the same pitch and gate in a separate decode, the displaced
+    pitch on the other line and two occurrences of the same rhythmic cell.
+    A repetition alone must never correct a variation.
+    """
+    updates = {}
+    for r in line:
+        n, a, b = r['note'], r['start'], r['end']
+        if (n['id'] in linked or n.get('slurTo') or n.get('vocalDelivery') or n.get('sourceTuplet')
+                or not .12 <= b-a <= 1.0):
+            continue
+        matches = [g for g in guides if abs(g['start']-a) <= .05 and abs(g['end']-b) <= .05]
+        if len(matches) != 1 or matches[0]['midi'] == r['midi']:
+            continue
+        times = np.arange(a, b, .01)
+        mix = pitch_at(mixed, times)
+        voiced = mix[np.isfinite(mix)]
+        if not len(voiced):
+            continue
+        pitch = round(float(np.median(voiced)))
+        gap = abs(pitch-r['midi'])
+        if (pitch != matches[0]['midi'] or not BASE <= pitch <= TOP
+                or gap < 2 or gap >= 23 or gap in (12, 19)):
+            continue
+        same = {int(s['note']['start']//4) for s in line if s['midi'] == pitch
+                and abs(s['note']['start']%4-n['start']%4) <= .20}
+        same.discard(int(n['start']//4))
+        if len(same) < 2:
+            continue
+        tune = (np.abs(mix-pitch) <= .7) & (np.abs(pitch_at(partner, times)-pitch) <= .7)
+        other = np.abs(pitch_at(isolated, times)-r['midi']) <= .7
+        if (tune.sum() >= .7*len(voiced) and sustained_100hz(tune, .06)
+                and sustained_100hz(other, .08) and np.any(tune & other)
+                and not sustained_100hz(np.abs(mix-r['midi']) <= .7, .06)):
+            updates[n['id']] = {**r, 'midi': pitch, 'note': {**n, 'midi': pitch},
+                                'beforeCrossingMidi': r['midi']}
+    return updates
+
+
 def _keep_articulation(current, line, backing, isolated):
     """Keep the existing notation of unchanged attacks if their group fits."""
     prior = {r['note']['id']:r for r in current}
@@ -283,7 +325,7 @@ def _splice(current, line):
 
 
 def reconcile_refrain(mixed, selected, isolated, backing, contour, lead, vocal, recording, beat,
-                      *, protected=frozenset(), isolated_contour=None):
+                      *, protected=frozenset(), isolated_contour=None, backing_contour=None):
     """Return the unchanged inputs unless both clocks and both statements agree."""
     unchanged = (*selected, [])
     if not contour or not backing or not 0 < beat <= 3:
@@ -328,11 +370,19 @@ def reconcile_refrain(mixed, selected, isolated, backing, contour, lead, vocal, 
         if method == OVERLAP_VERSION and {r['note']['id'] for r in line} <= {u['note']['id'] for u in result[1]}:
             continue
         current, displaced = result
+        if method == OVERLAP_VERSION and backing_contour:
+            linked = {r['note'].get('slurTo') for r in rows}
+            updates = _crossings(line, backing, contour, isolated_contour, backing_contour, linked)
+            if updates:
+                current = [updates.get(r['note']['id'], r) for r in current]
+                line = [updates.get(r['note']['id'], r) for r in line]
         used.update(range(begin, end))
         changes.append(dict(method=method, startSeconds=line[0]['start'], endSeconds=line[-1]['end'],
                             witnessSeconds=blocks[partner]['line'][0]['start'],
                             displaced=[dict(note=r['note'], timing=r['clock']) for r in displaced],
                             events=[dict(noteId=r['note']['id'], midi=r['midi'], startBeat=r['note']['start'],
                                          endBeat=r['stop'], startSeconds=r['start'], endSeconds=r['end'],
-                                         sourceIds=r['clock']['sourceIds']) for r in line]))
+                                         sourceIds=r['clock']['sourceIds'],
+                                         **({'beforeCrossingMidi': r['beforeCrossingMidi']}
+                                            if 'beforeCrossingMidi' in r else {})) for r in line]))
     return [r['note'] for r in current], [r['clock'] for r in current], changes
