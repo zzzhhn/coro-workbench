@@ -86,6 +86,7 @@ try {
     '/src/lib/arrangementVersions.ts',
   );
   const { sourceMeasureNumbers } = await vite.ssrLoadModule('/src/lib/arrangementForm.ts');
+  const { currentVocalLayers } = await vite.ssrLoadModule('/src/lib/independentVocals.ts');
   const input = values.source === undefined ? null : readFileSync(values.source);
   const source = input ? JSON.parse(input.toString('utf8')) : createDemoProject();
   if (
@@ -103,6 +104,11 @@ try {
   if (JSON.stringify(source) !== original || validateProject(project).length)
     throw new Error('原谱改变或编配校验失败。');
   const { tempo, timeSignature, key, chords, parts } = project;
+  const layers = currentVocalLayers(source, lead);
+  const tasks = ['countervoice', 'recorded-harmony', 'upper-answer', 'inner-pulse'];
+  const roles = Object.fromEntries(tasks.map((task) => [
+    task, parts.reduce((n, part) => n + part.notes.filter(event => event.vocalTask === task).length, 0),
+  ]));
   const score = digest(
     JSON.stringify([
       tempo,
@@ -126,6 +132,14 @@ try {
         input: input ? digest(input) : 'Blue Hour',
         ensemble,
         method: project.arrangement.options.engine,
+        writing: project.arrangement.options.vocalWriting,
+        ...(options.vocalWriting === 'ensemble-2' ? {
+          vocals: {
+            evidence: source.source.analysis?.independentVocals?.version ?? null,
+            currentPhrases: layers.length,
+            events: roles,
+          },
+        } : {}),
         score,
         lines: parts.map((p) => ({ role: p.role, events: p.notes.length })),
       },
