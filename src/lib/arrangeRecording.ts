@@ -1,5 +1,6 @@
 import type { ArrangementOptions, ArrangementSectionPlan, NoteEvent, ScorePart, ScoreProject } from './types';
 import { currentPhrases, singPhrase } from './sungPhrases';
+import { currentVocalLayers, overlapsVocalLayer } from './independentVocals';
 import { planVocalBreaths } from './vocalBreathing';
 import { hasPitch } from './vocalDelivery';
 import type { RecordingBasis } from './recordingArrangement';
@@ -160,7 +161,12 @@ function takeAnswers(
   const rest = (0.2 * p.tempo) / 60;
   let taken = 0,
     until = -1;
+  const available = options.ensemble?.Solo === 2 || options.divisi?.some(v => v !== 'B');
+  const reserved = options.vocalWriting === 'ensemble-2' && available
+    ? currentVocalLayers(source, lead).filter(layer => options.divisi?.length || layer.kind === 'duet')
+    : [];
   for (const phrase of currentPhrases(source, lead)) {
+    if (overlapsVocalLayer(phrase.notes, reserved)) continue;
     const start = phrase.notes[0].start,
       stop = end(phrase.notes.at(-1)!);
     if (

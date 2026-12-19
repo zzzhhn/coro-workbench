@@ -200,6 +200,9 @@ export function fillSectionUnisons(project: ScoreProject) {
         const prior = runs.at(-1);
         let choice: (Run & { tail: Edge; sung: number }) | undefined;
         for (const { part: donor } of others) {
+          // An assigned answer is for this singer only. Do not give the
+          // answer back to the caller, or undo a written exchange on replay.
+          if (bars.get(donor)![i].some(n => n.vocalTask)) continue;
           const fit = fitBar(bars.get(donor)![i], starts.get(donor)!, part, timing, from, previous,
             heads[cursor], prior?.donor === donor && prior.to === from);
           if (!fit) continue;

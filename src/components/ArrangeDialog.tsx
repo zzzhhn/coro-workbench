@@ -10,6 +10,7 @@ import type { ArrangementOptions, EnsembleProfile, MeasureLock, ScorePart, Score
 import { analyzeSong, choirFor, explainDraft, recommendDraft, upperMelody } from '../lib/arrangementAdvisor';
 import { sourceMeasureNumbers, proposeInterludeCuts } from '../lib/arrangementForm';
 import { ChoirSetup, ChoirRanges } from './ChoirSetup';
+import { currentVocalLayers } from '../lib/independentVocals';
 import {
   arrangementLeadChoices, changeArrangementLead, changeArrangementMethod, initialArrangementOptions,
   isSourceChant, preferredArrangementLead,
@@ -214,6 +215,16 @@ export default function ArrangeDialog({
   const assignedLead = useMemo(() => lead && ownership ? { ...lead, notes:ownership.eligibleNotes } : lead, [lead,ownership]);
   const analysis = useMemo(() => lead && analyzeSong(project,lead), [project,lead]);
   const recommendation = useMemo(() => lead && recommendDraft(project,lead,profile,analysis), [project,lead,profile,analysis]);
+  const duets = useMemo(() => assignedLead && options.vocalWriting === 'ensemble-2' && !options.vocalSplit
+    ? currentVocalLayers(project,assignedLead).filter(phrase => phrase.kind === 'duet').length : 0,
+    [project, assignedLead, options.vocalWriting, options.vocalSplit]);
+  const expanded = duets > 0 && !locked && followRecommendation && profile.Solo === 1 &&
+    profile.S === 1 && profile.A === 1
+    ? { ...profile, Solo:2 as const, S:2, A:2, VP:drums.length ? 1 as const : profile.VP } : undefined;
+  const quality = project.source.analysis?.quality;
+  const missedVocalCheck = project.source.kind === 'audio' && quality?.arrangementDraftVersion &&
+    !project.source.analysis?.independentVocals && !options.vocalSplit &&
+    (quality.foregroundStatus === 'unavailable' || quality.independentVocalStatus === 'unavailable');
   const confirmMaterial = !keeping && !!analysis?.uncertain && (!previous || previous.leadPartId !== lead?.id);
   const sourceMap = current && sourceMeasureNumbers(current);
   const lockedTail = locks.some(l => (sourceMap?.[l.last-1] ?? l.last) > (analysis?.tailEnd ?? project.measures));
@@ -425,7 +436,14 @@ export default function ArrangeDialog({
           <div><strong>{followRecommendation ? '推荐' : previous ? '当前设置' : '自选'} · {arrangementMethods[engine]}</strong>
             {!followRecommendation && <button className="text-button" onClick={()=>useSuggested(recommendation)}>采用推荐方式</button>}</div>
           <p>{explainDraft(options,analysis)}</p>
-          {profile.Solo === 2 && <p>Solo A、B 在换气处接唱同一条主旋律。没有合适的交接处时保留独唱。</p>}
+          {!!missedVocalCheck && <p role="status">这份底稿未完成叠唱核对。请先试听主旋律，或重新导入录音。</p>}
+          {expanded && <div><span>录音中有 {duets} 处可能的叠唱。</span>
+            <button type="button" className="text-button" onClick={()=>changeProfile(expanded)}>
+              试用双主唱和分部（{expanded.Solo+expanded.S+expanded.A+expanded.T+expanded.B+expanded.VP} 人）
+            </button></div>}
+          {profile.Solo === 2 && <p>{duets
+            ? '两位主唱按句接唱，能听出独立声线且音域合适时叠唱。'
+            : 'Solo A、B 在换气处接唱同一条主旋律。没有合适的交接处时保留独唱。'}</p>}
           {!!profile.VP && !drums.length && <p>{options.percussion && options.vocalWriting
             ? '没有鼓轨，按人声重音和低音写一条 VP 建议。' : '没有可用鼓轨，本次不另写 VP。'}</p>}
           {analysis.layered && !options.vocalSplit && <p>{options.upperMelody ? '主唱取高声线，原谱保留其他叠唱。' : '主旋律含叠唱，请先试听。'}</p>}
@@ -497,7 +515,9 @@ export default function ArrangeDialog({
         {confirmMaterial && <div className="choir-confirm">
           <button className="secondary-button" onClick={()=>void togglePreview(true)}>{previewing==='band'?'停止试听':'试听原谱合奏'}</button>
           <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>
-            我已核对主旋律、节拍和和声依据</label>
+            {options.vocalWriting === 'ensemble-2'
+              ? '按录音底稿试编，主旋律、节拍和和声仍待听校'
+              : '我已核对主旋律、节拍和和声依据'}</label>
         </div>}
         <details className="workflow-details">
           <summary>{sourceChant ? '伴奏与编配设置' : '编配设置'}</summary>

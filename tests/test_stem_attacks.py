@@ -1,0 +1,67 @@
+"""The same drum can have a strong high attack and a low ringing body."""
+import numpy as np
+import pytest
+import soundfile as sf
+
+from server.drum_hits import KICK, RATE, STEM_PROPOSAL_VERSION, resolve_hits
+
+
+def strokes(tmp_path, kind, times, gain=1.):
+    audio = np.zeros(round((times[-1]+.4)*RATE))
+    t = np.arange(round(.28*RATE))/RATE
+    low = np.sin(2*np.pi*57*t)
+    skin = np.sin(2*np.pi*208*t)
+    for onset in times:
+        tone = low * np.exp(-15*t)
+        head = skin * np.exp(-75*t)
+        if kind == 'tom':
+            head = skin * np.exp(-14*t)
+        if kind == 'bass':
+            tone = low * np.clip((.25-t)*50, 0, 1)
+        if kind == 'click':
+            tone, head = low*np.exp(-160*t), skin*np.exp(-160*t)
+        if kind == 'shell':
+            tone = .01*tone
+        frame = round(onset*RATE)
+        audio[frame:frame+len(t)] = gain*(.32*tone+.48*head)
+    path = tmp_path/'kit.wav'
+    sf.write(path, audio, RATE)
+    return path
+
+
+ATTACKS = (.39, .912, 1.288, 1.991, 2.595, 3.048, 3.905, 4.307)
+
+
+@pytest.mark.parametrize('gain', [1., .08])
+def test_stem_follows_irregular_two_band_kicks_even_without_any_previous_labels(tmp_path, gain):
+    path = strokes(tmp_path, 'kick', ATTACKS, gain)
+    events, report = resolve_hits([], path, from_stem=True)
+    assert [e['start'] for e in events] == pytest.approx(ATTACKS, abs=.025)
+    assert all(e['midi'] == 36 and e['evidenceOrigins'] == [STEM_PROPOSAL_VERSION] for e in events)
+    assert report['proposalVersion'] == STEM_PROPOSAL_VERSION
+    assert [r['seconds'] for r in report['recovered'] if r['reason'] == 'two_band_decay'] == [
+        e['start'] for e in events]
+    assert resolve_hits([], path)[0] == []
+
+
+@pytest.mark.parametrize('kind', ['tom', 'bass', 'click', 'shell', 'one'])
+def test_a_ringing_shell_flat_bass_or_lone_transient_does_not_prove_a_kick(tmp_path, kind):
+    path = strokes(tmp_path, kind, ATTACKS if kind != 'one' else ATTACKS[:1])
+    events, _ = resolve_hits([], path, from_stem=True)
+    assert not any(e['midi'] in KICK for e in events)
+
+
+def test_kick_evidence_does_not_move_a_hat_or_fill_a_missing_pulse(tmp_path):
+    path = strokes(tmp_path, 'kick', ATTACKS)
+    audio, rate = sf.read(path)
+    t = np.arange(round(rate*.13))/rate
+    hats = (.616, 1.62, 2.31, 2.833, 3.57)
+    for position in hats:
+        a = round(position*rate)
+        audio[a:a+len(t)] += .52*np.sin(2*np.pi*5200*t)*np.exp(-55*t)
+    sf.write(path, audio, rate)
+    events, report = resolve_hits([], path, from_stem=True)
+    assert len(events) == len(ATTACKS)+len(hats)
+    for midi, expected in [(36, ATTACKS), (42, hats)]:
+        assert [e['start'] for e in events if e['midi'] == midi] == pytest.approx(expected, abs=.025)
+    assert len(report['recovered']) == len(ATTACKS)

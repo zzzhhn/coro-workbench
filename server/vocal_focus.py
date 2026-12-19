@@ -14,14 +14,14 @@ import math
 import numpy as np
 
 from .singing_score import estimate_vocal_phase, infer_score_rhythm
-from .backing_spectrum import BASE, FPS, RATE, _spectrum
+from .backing_spectrum import BASE, FPS, RATE, _spectrum, backing_contour
 from .lead_recovery import recover_phrases
 from .narration import mark_narration
 from .refrain import reconcile_refrain
 from .stem_signal import samples
 from .storage import Cancelled, atomic_json, read_json
 
-VERSION = 'foreground-path-5'
+VERSION = 'foreground-path-8'
 
 
 def _events(line):
@@ -425,7 +425,8 @@ def choose_line(mix, isolated, contour, lead, backing, grid, peaks=None, mixed_c
     return notes, clock, report
 
 
-def _restore_line(directory, status, meter, mixed, before, isolated, report, analysis, contour, lead, beat):
+def _restore_line(directory, status, meter, mixed, before, isolated, report, analysis, contour, lead, beat,
+                  *, isolated_contour=None):
     from .lead_phrase_review import _envelope
 
     missing = {w['noteId'] for w in report['withheld'] if w['reason'] == 'foreground_absent'}
@@ -450,10 +451,17 @@ def _restore_line(directory, status, meter, mixed, before, isolated, report, ana
     passages = []
     if check_refrain:
         status.check_cancelled()
+        partner = None
+        if isolated_contour:
+            try:
+                partner = backing_contour(directory)
+            except (OSError, ValueError, KeyError, TypeError):
+                logging.warning('Partner contour unavailable, preserving decoded syllable pitches')
         try:
             notes, clock, passages = reconcile_refrain(
                 mixed, (notes, clock), isolated, read_json(directory/'backing/raw.json')['events'],
-                contour, *levels, protected={e['noteId'] for e in recovery['events']})
+                contour, *levels, protected={e['noteId'] for e in recovery['events']},
+                isolated_contour=isolated_contour, backing_contour=partner)
         except (ValueError, KeyError, TypeError, IndexError, OSError):
             logging.exception('Unable to corroborate repeated vocal passages')
     if passages:
@@ -484,6 +492,9 @@ def _restore_line(directory, status, meter, mixed, before, isolated, report, ana
             analysis['transforms'].append(
                 f"根据前后重复乐句重新选择主线，核对 {len(recovered)} 个音。"
                 f"换入 {len(new_ids-old_ids)} 个起音，换出 {len(old_ids-new_ids)} 个。分轨归属仍可按句校对。")
+            crossed = sum('beforeCrossingMidi' in e for row in passages for e in row['events'])
+            if crossed:
+                analysis['transforms'].append(f"加花与重复句同时出现，按本次总人声的音高复核并调整 {crossed} 个音。")
         else:
             analysis['transforms'].append(
                 f"从总人声找回 {len(recovery['phrases'])} 段主唱候选，共 {len(recovered)} 个音。"
@@ -536,7 +547,8 @@ def resolve_foreground(directory, project, request, status):
         notes, clock = _restore_line(directory, status, project.get('timeSignature'),
                                      (lead['notes'], score['details']['timing']), (notes, clock),
                                      (alt['notes'], alt['details']['timing']), report, analysis,
-                                     mixed_contour, levels[0][0], 60/info['rhythm']['bpm'])
+                                     mixed_contour, levels[0][0], 60/info['rhythm']['bpm'],
+                                     isolated_contour=contour if request.get('mode') == 'arrangement' else None)
         restored = {e['noteId'] for e in report.get('phraseRecovery', {}).get('events', [])}
         notes, narration = mark_narration(notes, clock, 60/info['rhythm']['bpm'], directory,
                                           status.check_cancelled, mixed_contour,
@@ -549,8 +561,64 @@ def resolve_foreground(directory, project, request, status):
                 "保留原音高和时值，可在属性中切回按音高唱。")
         status.check_cancelled()
         if request.get('mode') == 'arrangement':
+            from . import masked_delivery, vocal_calls
             from .group_response import group_entries
             harmony = next((p['notes'] for p in result['parts'] if p['id'] == 'harmony-backing'), [])
+            backing = decoded['source']['analysis'][branch.FIELD].get('backing', [])
+            try:
+                notes, spoken = masked_delivery.reconcile(directory, notes, clock, alt, contour,
+                                                           mixed_contour, backing, restored)
+            except Cancelled:
+                raise
+            except (OSError, ValueError, KeyError, TypeError, IndexError):
+                logging.exception('Overlapping speech evidence unavailable')
+                report['maskedDelivery'] = {'status': 'unavailable'}
+            else:
+                if spoken:
+                    report['maskedDelivery'] = {'status': 'measured', 'phrases': spoken}
+                    analysis['transforms'].append(
+                        f"有 {len(spoken)} 处念白与唱音重叠。念白保留原始音高，可在属性中切回按音高唱。")
+            # A separator can put two voices in the same branch. Resolve
+            # the register *before* generating any dependent note anchors.
+            from . import vocal_registers
+            try:
+                regions = vocal_registers.measure(directory/'stem-vocals.wav', directory/'analysis.wav',
+                                                  notes+backing, info['rhythm'], status.check_cancelled,
+                                                  contour=contour)
+                notes, clock, registers = vocal_registers.align_entrances(
+                    notes, clock, info['rhythm'], regions, backing, (lead['notes'], score['details']['timing']), report)
+                vocal_registers.record(report, registers)
+                analysis['quality']['stereoRegisterVersion'] = registers['version']
+                if registers.get('entrances'):
+                    analysis['transforms'].append(
+                        f"根据总人声、伴唱起点与原唱连续的主声，找回 {len(registers['entrances'])} 处被截掉的主唱字头。")
+                if registers['pairs']:
+                    analysis['transforms'].append(
+                        f"从立体声人声和伴唱分轨核对到 {len(registers['pairs'])} 处八度叠唱候选，"
+                        f"重新判定 {len(registers['changes'])} 个主唱音的音区。请对照原唱确认主次。")
+            except Cancelled:
+                raise
+            except (OSError, ValueError, KeyError, RuntimeError, TypeError, IndexError):
+                logging.exception('Stereo register evidence unavailable')
+                report['stereoRegisters'] = {'status': 'unavailable'}
+            status.check_cancelled()
+            try:
+                # Never fill a withheld attack. Check both decodes, including
+                # the one which did not win the foreground path.
+                occupied = [*score['details']['timing'], *alt['details']['timing']]
+                occupied.extend(dict(sourceStartSeconds=n['sourceStartMs']/1000,
+                                     sourceEndSeconds=n['sourceEndMs']/1000) for n in backing)
+                notes, clock, calls = vocal_calls.recover_calls(
+                    notes, clock, info['rhythm'], contour, mixed_contour, peaks, occupied)
+            except (ValueError, KeyError, TypeError, IndexError):
+                logging.exception('Ungated vocal evidence unavailable')
+            else:
+                if calls:
+                    report['spokenCalls'] = calls
+                    report['scoreNotes'] = len(notes)
+                    analysis['transforms'].append(
+                        f"总人声与主唱分轨里另有 {len(calls)} 处独立滑落或扬起的声音，"
+                        "暂记为节奏念白。请听原唱核对。")
             try:
                 groups = group_entries(notes, clock, harmony, directory/'stem-vocals.wav', levels[1][0],
                                        60/info['rhythm']['bpm'], status.check_cancelled)
@@ -566,7 +634,7 @@ def resolve_foreground(directory, project, request, status):
         evidence['foregroundPath'] = {**report, 'mixedNotesBefore': lead['notes']}
         evidence['mixedSingingScore'] = score
         summary = {**score['summary'], 'scoreNotes': len(notes), 'foregroundVersion': VERSION}
-        if narration:
+        if narration or report.get('maskedDelivery', {}).get('phrases') or report.get('spokenCalls'):
             summary['spokenNotes'] = sum(n.get('vocalDelivery') == 'spoken' for n in notes)
         updated = {'summary': summary, 'details': {**score['details'], 'timing': clock,
                    'vocalPhase': {'applied': bool(report['phaseSeconds']), 'method': VERSION,
@@ -587,6 +655,9 @@ def resolve_foreground(directory, project, request, status):
         raise
     except (ValueError, OSError, KeyError, TypeError, IndexError):
         logging.exception('Foreground reconciliation unavailable')
-        analysis['quality']['foregroundStatus'] = 'unavailable'
+        # Discard staged claims about a line that never made it into the
+        # score, including any restored phrases and octave reassignments.
+        result = copy.deepcopy(current)
+        result['source']['analysis']['quality']['foregroundStatus'] = 'unavailable'
         result['source']['warnings'].append('主唱分轨核对未完成，保留总人声主旋律。')
     return result

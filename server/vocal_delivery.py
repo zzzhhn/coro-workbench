@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-VERSION = 'spoken-contours-3'
+VERSION = 'spoken-contours-4'
 
 
 @dataclass(frozen=True)
@@ -214,17 +214,24 @@ def infer_delivery(timing, times, pitches, voiced, grid=None, attack=None):
                     'driftSemitones': round(vowel.motion, 2), 'stableMs': round(1000 * vowel.locked)})
                 matched.setdefault(vowel, row)
                 break
-    pairs = _rapid_inflections(nuclei, timing, attack)
+    pairs = list(_rapid_inflections(nuclei, timing, attack))
     known = {note['noteId'] for note in audit['notes']}
+    gates = {}
     for key, vowel, at in _rapid_events(pairs, timing, times, voiced):
         # The vowel is accounted for. A gate *inside* it must not become
         # a new pulse anchor for reconstructing a missing count-in.
         matched.setdefault(vowel, {})
         if key not in known:
+            gates.setdefault(vowel, []).append(key)
             audit['notes'].append({'noteId': key, 'startSeconds': round(at, 4),
                 'driftSemitones': round(vowel.motion, 2), 'stableMs': round(1000 * vowel.locked),
                 'reason': 'rapid-inflections'})
             known.add(key)
+    # Keep the *observed* two attacks together. Counting separated note
+    # gates later would turn one long pitch bend into several syllables.
+    connected = [[gates[a], gates[b]] for a, b in pairs if a in gates and b in gates]
+    if connected:
+        audit['rapidPairs'] = connected
     if grid and attack:
         for vowel, start, length in _missing(groups, matched, timing, grid, attack):
             matched[vowel] = {'scoreStartSeconds': start}

@@ -1,0 +1,455 @@
+"""Preserve independent vocal attacks after choosing the monophonic foreground.
+
+A separator estimates two signals, not two named singers. Either signal can
+carry the tune. Count support only where the candidate, the actual recording
+and (during a duet) the other voice agree on the *same* frames. Never copy
+another section's notes to make up a missing line.
+"""
+from __future__ import annotations
+
+from collections import Counter
+
+import numpy as np
+import soundfile as sf
+
+from .backing_spectrum import BASE, FPS, TOP, pitch_at
+from .branch_score_review import VERSION as PAIR_VERSION
+from .storage import read_json
+
+VERSION = 'independent-vocals-1'
+EPS = 1e-5
+
+
+def _end(n):
+    return n['start'] + n['duration']
+
+
+def _overlaps(notes, start, end):
+    return [n for n in notes if n['start'] < end-EPS and _end(n) > start+EPS]
+
+
+def _anchors(notes, start, end):
+    return [{k: n[k] for k in ('id', 'midi', 'start', 'duration', 'vocalDelivery') if k in n}
+            for n in _overlaps(notes, start, end)]
+
+
+def _sample(path, count):
+    """FCPE at the spectral centres. Never interpolate across unvoiced gaps."""
+    with np.load(path, allow_pickle=False) as data:
+        return pitch_at(data, np.arange(count)/FPS)
+
+
+def _observe(n, side, lead, tracks, contours, floor, origin, beat, *, refrain=frozenset()):
+    """Return a directly observed note, or the reason the observation cannot be used."""
+    other = 'backing' if side == 'lead' else 'lead'
+    pitch = n['midi']
+    if n.get('vocalDelivery') == 'spoken' or not BASE <= pitch <= TOP:
+        return None, 'unpitched'
+    a, b = n['sourceStartMs']/1000, n['sourceEndMs']/1000
+    # Allow a small notation/recording phase difference, but never extend a
+    # brief sound into a sustained partner just because the score has space.
+    start, end = origin+n['start']*beat, origin+_end(n)*beat
+    if min(b, end)-max(a, start) < .4 * max(end-start, b-a) or end-start < .12:
+        return None, 'timing'
+    idx = np.arange(max(0, round(FPS*a)), min(len(contours[side]), round(FPS*b)))
+    if len(idx) < 3:
+        return None, 'brief'
+    col = pitch - BASE
+    branch = tracks[side][idx, col]
+    spill = tracks[other][idx, col]
+    backing = tracks['instrument'][idx, col] if 'instrument' in tracks else 0.
+    body = np.minimum(tracks['vocals'][idx, col], tracks['original'][idx, col]*1.6)
+    supported = ((np.abs(contours[side][idx]-pitch) <= .7)
+                 & (branch >= floor) & (body >= np.maximum(.18*branch, floor*.6))
+                 & (branch >= .32*spill) & (branch >= .3*backing))
+    paired = np.zeros(len(idx), bool)
+    separate = np.zeros(len(idx), bool)
+    tracked = False
+    same = np.zeros(len(idx), bool)
+    covered = _overlaps(lead, n['start'], _end(n))
+    recurrent = side == 'lead' and covered and all(m['id'] in refrain for m in covered)
+    if supported.sum() < 3 or (not recurrent and supported.sum() < len(idx)*.32):
+        return None, 'weak'
+    seconds = idx/FPS
+    for m in covered:
+        hot = (seconds >= origin+m['start']*beat) & (seconds < origin+_end(m)*beat)
+        if not hot.any():
+            continue
+        # A spoken foreground can have a simultaneous sung response. Never
+        # take a spoken syllable's saved pitch as evidence of that response.
+        if m.get('vocalDelivery') == 'spoken':
+            audible = tracks[other][idx].max(axis=1) >= floor
+            paired |= hot & audible & (branch > 1.5*spill)
+            continue
+        p = m['midi']
+        gap = abs(pitch-p)
+        if gap <= 1:
+            same |= hot
+            continue
+        if not BASE <= p <= TOP:
+            continue
+        partner = tracks[other][idx, p-BASE]
+        carried = (partner >= floor) & (tracks['vocals'][idx, p-BASE] >= floor*.5)
+        distinct = ((np.abs(contours[other][idx]-p) <= .85)
+                    | ((partner >= floor*3) & (partner > tracks[side][idx, p-BASE]*1.8)))
+        if gap in (12, 19, 24, 28, 31):
+            # A doubled harmonic or octave error follows the same envelope.
+            # Require a separate attack or release AND branch-selective f0.
+            if abs(n['start']-m['start']) < .12 and abs(_end(n)-_end(m)) < .12:
+                continue
+            distinct = ((np.abs(contours[other][idx]-p) <= .65) & (branch > 1.6*spill)
+                        & (partner > 1.6*tracks[side][idx, p-BASE]))
+        elif recurrent:
+            separate |= hot & carried & distinct & supported
+            tracked |= bool(np.any(hot & carried & supported & (np.abs(contours[other][idx]-p) <= .85)))
+        paired |= hot & carried & distinct
+    simultaneous = int((supported & paired).sum())
+    if (same & supported).sum() > .32*supported.sum():
+        return None, 'doubling'
+    # Consonants in repeated words can take up most of a gate. Assess
+    # simultaneous support over voiced frames if the entrance is independently
+    # verified. The same octave, spectral and spill tests still apply.
+    required = max(2, supported.sum()*.25) if recurrent else max(2, len(idx)*.17)
+    result = {k: n[k] for k in ('id', 'start', 'duration', 'midi', 'sourceStartMs', 'sourceEndMs')}
+    if covered and simultaneous < required:
+        # A response can sound most clearly between two sung syllables.
+        # Defer it for a direct neighbour check. Never count it as overlap.
+        exposed = supported & ~np.isfinite(contours[other][idx]) & (branch > 2*spill)
+        exposed &= branch > .5*tracks['vocals'][idx].max(axis=1)
+        if not recurrent or not np.any(exposed[:-2] & exposed[1:-1] & exposed[2:]):
+            return None, 'ambiguous'
+        simultaneous = 0
+        result['_exposed'] = True
+    elif tracked and separate.sum() >= 3:
+        result['_independent'] = True
+    if not covered and (side == 'lead' or np.median(branch) <= np.median(spill)):
+        return None, 'foreground-gap'
+    return {**result, 'supportFrames': int(supported.sum()), 'pairedFrames': simultaneous}, None
+
+
+def _answer_groups(group, withheld):
+    """A single exposed reattack may follow or precede a verified pitch.
+    Keep separate receipts for a pitched entrance and a simultaneous one.
+    Check the raw clock too: snapping must not bridge an actual rest."""
+    run = []
+    for i, n in enumerate(group):
+        if n.get('_exposed') and not any(
+                other.get('_independent') and other['midi'] == n['midi']
+                and max(n['sourceStartMs'], other['sourceStartMs'])
+                - min(n['sourceEndMs'], other['sourceEndMs']) <= 320
+                for other in group[max(i-1, 0):i+2]):
+            withheld['unconfirmed-answer'] += 1
+            if run:
+                yield run
+                run = []
+            continue
+        run.append(n)
+    if run:
+        yield run
+
+
+def _role(group, lead):
+    start, end = group[0]['start'], _end(group[-1])
+    active = _overlaps(lead, start, end)
+    paired = sum(n['pairedFrames'] for n in group)
+    support = sum(n['supportFrames'] for n in group)
+    if not paired:
+        # One isolated fragment in a gap may be a breath or a missed
+        # foreground attack. Do not let it become a second solo.
+        if len(group) >= 2 and support >= .24*FPS and not active:
+            return 'response'
+        return None
+    if len(group) == 1 and (paired < .20*FPS or paired < .4*support):
+        return None
+    independent = any(m.get('vocalDelivery') == 'spoken' for m in active)
+    for n in group:
+        across = _overlaps(active, n['start'], _end(n))
+        if n['pairedFrames'] and (len(across) > 1 or not any(abs(n['start']-m['start']) < .12 for m in across)
+                                   or any(abs(n['midi']-m['midi']) == 12 for m in across)):
+            independent = True
+    # Synchronous parallel thirds belong with the sections. A different
+    # rhythm, a held countervoice or a late octave entrance can be a duet.
+    return 'duet' if independent and paired >= .20*FPS else 'harmony'
+
+
+def _pads(registers, melody, backing, pair):
+    """The independently observed part of a pad, not a transposed lead.
+    Retain the guide identity even if its printed note began earlier."""
+    from .vocal_registers import VERSION as register_version
+    # Earlier sealed evidence uses the same per-note anchors. Reopening
+    # that analysis should not silently erase its recorded backing line.
+    if not registers or registers.get('version') not in (
+            register_version, 'stereo-registers-5', 'stereo-registers-4', 'stereo-registers-3', 'stereo-registers-2'):
+        return []
+    raw = {n['id']: n for n in pair['backing']}
+    result = []
+    for span in registers['pairs']:
+        guide = span['guide']
+        a, b = guide['start'], _end(guide)
+        other = raw.get(guide['id'])
+        if (not other or span['support'] != other['midi'] or other.get('vocalDelivery') == 'spoken'
+                or a < other['start']-EPS or b > _end(other)+EPS or abs(span['main']-span['support']) != 12):
+            continue
+        anchors = _anchors(melody, a, b)
+        if (not anchors or any(n['id'] not in span['anchors'] or n['midi'] != span['main']
+                               or n.get('vocalDelivery') == 'spoken' for n in anchors)):
+            continue
+        note = dict(**guide, midi=span['support'], supportFrames=span['supportFrames'],
+                    pairedFrames=span['pairedFrames'], sourceStartMs=max(other['sourceStartMs'], round(1000*span['start'])),
+                    sourceEndMs=min(other['sourceEndMs'], round(1000*span['end'])))
+        result.append(dict(kind='duet', branch='backing', notes=[note], anchors=anchors,
+                           register=dict(main=span['main'], distinctFrames=span['distinctFrames']),
+                           backingAnchors=_anchors(backing, a, b)))
+    return result
+
+
+def _trace(heard, continuous, centred, turns):
+    """A lead stem can lose energy for less than one spectral window.
+    Require direct witnesses on both sides, uninterrupted pitch support
+    in the recording and vocals, and no sustained turn by either singer.
+    Masked samples do not become new votes for the note."""
+    trace = heard.copy()
+    hits = np.flatnonzero(heard)
+    gaps = np.diff(hits)
+    for k in np.flatnonzero((gaps > 1) & (gaps <= 4)):
+        gap = slice(hits[k]+1, hits[k+1])
+        if continuous[gap].all() and centred[gap].any() and np.count_nonzero(~centred[gap]) <= 1:
+            trace[gap] = True
+    for i, j in turns:
+        if 0 < i < j < len(heard) and heard[i-1] and heard[j] and continuous[i:j].all():
+            trace[i:j] = True
+    return trace
+
+
+def _edges(span, src, anchor, heard, continuous, centred, origin, beat):
+    """Trace from the core only through both independently voiced tracks.
+    Stop at a breath, another word or a change of register. Quantize
+    inwards so the score cannot lead an observed entrance."""
+    lo, hi = span['within']
+    left = max(lo, src['sourceStartMs']/1000, origin+max(src['start'], anchor['start'])*beat)
+    right = min(hi, src['sourceEndMs']/1000, origin+min(_end(src), _end(anchor))*beat)
+    # A witness from an adjacent word must never close a gap at this edge.
+    local = heard.copy()
+    local[:max(0, int(np.ceil(left*FPS-EPS)))] = False
+    local[max(0, int(np.ceil(right*FPS-EPS))):] = False
+    trace = _trace(local, continuous, centred, span.get('turns', ()))
+    t, u = span['start'], span['end']
+    a, b = span['guide']['start'], _end(span['guide'])
+    i, j = int(np.ceil(t*FPS-EPS)), int(np.ceil(u*FPS-EPS))
+    if i < len(trace) and trace[i]:
+        while i > 0 and trace[i-1]:
+            i -= 1
+        first = np.ceil((i/FPS-origin)*4/beat-EPS)/4
+        if first <= a-.25+EPS:
+            t, a = i/FPS, float(first)
+    if 0 < j <= len(trace) and trace[j-1]:
+        while j < len(trace) and j+1 <= right*FPS+EPS and trace[j]:
+            j += 1
+        last = np.floor((j/FPS-origin)*4/beat+EPS)/4
+        if last >= b+.25-EPS:
+            u, b = j/FPS, float(last)
+    return t, u, dict(span['guide'], start=a, duration=b-a)
+
+
+def _holds(registers, melody, backing, pair, contours, tracks, floor, origin, beat):
+    """A moving response may win the monophonic transcription. A sustained
+    lead is a *separate* event only if both measured fundamentals coexist
+    in the isolated signals and the original also contains them."""
+    from .vocal_registers import VERSION as register_version
+    if not registers or registers.get('version') not in (register_version, 'stereo-registers-5', 'stereo-registers-4'):
+        return []
+    candidates = {}
+    raw = {n['id']: n for n in pair['backing']}
+    for span in registers.get('holds', []):
+        guide, p, q = span['guide'], span['main'], span['support']
+        n = raw.get(guide['id'])
+        t, u = span['start'], span['end']
+        a, b = guide['start'], _end(guide)
+        if (not n or n['midi'] != q or n.get('vocalDelivery') == 'spoken'
+                or not (BASE <= p <= TOP and BASE <= q <= TOP and abs(p-q) == 12)
+                or n['sourceStartMs'] > 1000*t+EPS or n['sourceEndMs'] < 1000*u-EPS):
+            continue
+        anchors = _anchors(melody, a, b)
+        guide_anchors = _anchors(backing, a, b)
+        if (not anchors or [m['id'] for m in anchors] != span['anchors']
+                or any(m.get('vocalDelivery') == 'spoken' or abs(m['midi']-p) <= 1 for m in anchors)
+                or not any(m['id'] == n['id'] and m['midi'] == q and m['start'] <= a+EPS and _end(m) >= b-EPS
+                           for m in guide_anchors)):
+            continue
+        sl = slice(max(0, int(np.ceil(t*FPS-EPS))), int(np.ceil(u*FPS-EPS)))
+        centred = np.abs(contours['lead']-p) <= .55
+        continuous = (np.abs(contours['backing']-q) <= .55) & (tracks['backing'][:, q-BASE] >= floor)
+        for pitch in (p, q):
+            for k in ('vocals', 'original'):
+                continuous &= tracks[k][:, pitch-BASE] >= floor
+        heard = continuous & centred & (tracks['lead'][:, p-BASE] >= floor)
+        count = int(heard[sl].sum())
+        if count < max(.2*FPS, .15*len(heard[sl])):
+            continue
+        if 'within' in span and len(anchors) == 1 and anchors[0]['midi'] == q:
+            first, last, proposed = _edges(span, n, anchors[0], heard, continuous, centred, origin, beat)
+            a, b = proposed['start'], _end(proposed)
+            if _anchors(melody, a, b) == anchors and _anchors(backing, a, b) == guide_anchors:
+                t, u, guide = first, last, proposed
+                count = int(heard[int(np.ceil(t*FPS-EPS)):int(np.ceil(u*FPS-EPS))].sum())
+        # One onset per guide. Never connect through an unverified gap.
+        if n['id'] in candidates and candidates[n['id']][0] >= count:
+            continue
+        note = dict(**{**guide, 'id': 'stereo-'+n['id']}, midi=p, supportFrames=span['supportFrames'],
+                    pairedFrames=span['pairedFrames'], sourceStartMs=round(1000*t), sourceEndMs=round(1000*u))
+        candidates[n['id']] = count, dict(kind='duet', branch='stereo', notes=[note], anchors=anchors,
+            backingAnchors=guide_anchors, register=dict(main=p, guideId=n['id'], contourFrames=count,
+                                                       distinctFrames=span['distinctFrames']))
+    return [r for _, r in candidates.values()]
+
+
+def _shared_holds(directory, melody, backing, raw, phrases, tracks, contour, floor, origin, beat, check):
+    """A second reading of a long guide cannot displace a trusted line."""
+    from . import vocal_blend
+    from .vocal_registers import _plain
+
+    occupied = [n for p in phrases for n in p['notes']]
+    linked = {n.get(k) for n in melody+backing for k in ('tieTo', 'slurTo')}
+    guides = {n['id']: n for n in backing if _plain(n, linked)}
+    candidates = [n for n in raw if n['duration']*beat >= 1 and n['id'] in guides
+                  and n.get('vocalDelivery') != 'spoken'
+                  and all(n[k] == guides[n['id']][k] for k in ('midi', 'start', 'duration'))
+                  and not _overlaps(occupied, n['start'], _end(n))]
+    clock_path = directory/'game/score-evidence.json'
+    if not candidates:
+        return
+    clock = {row['noteId']: row for row in read_json(clock_path)['details']['timing']
+             if isinstance(row, dict) and row.get('fallback') is False}
+    for note, register in vocal_blend.measure(directory, candidates, tracks, contour, floor, origin, beat, check):
+        a, b = note['start'], _end(note)
+        t, u = origin+a*beat, origin+b*beat
+        guide = guides[register['guideId']]
+        active = _overlaps(melody, a, b)
+        if (not any(n['midi'] == guide['midi'] for n in active) or _overlaps(backing, a, b) != [guide]
+                or any(not _plain(n, linked) or abs(n['midi']-note['midi']) <= 1 or n['id'] not in clock
+                       or clock[n['id']]['sourceStartSeconds'] >= u or clock[n['id']]['sourceEndSeconds'] <= t
+                       for n in active)):
+            continue
+        yield dict(kind='duet', branch='stereo', notes=[note], anchors=_anchors(active, a, b),
+                   backingAnchors=_anchors([guide], a, b), register=register)
+
+
+def _repeated(melody, switches):
+    """Trust the reallocated role only while every selected event still matches."""
+    from .refrain import OVERLAP_VERSION
+    index = {n['id']: n for n in melody}
+    live = set()
+    for row in switches:
+        if row.get('method') != OVERLAP_VERSION:
+            continue
+        events = row['events']
+        for event in events:
+            n = index.get(event['noteId'])
+            if (not n or n.get('origin') != 'transcribed' or n.get('lyric')
+                    or n.get('vocalDelivery') == 'spoken' or n['midi'] != event['midi']
+                    or n['start'] != event['startBeat'] or abs(_end(n)-event['endBeat']) > EPS):
+                break
+        else:
+            live.update(e['noteId'] for e in events)
+    return live
+
+
+def decode(project, pair, tracks, contours, check=lambda: None, *, registers=None, directory=None, switches=()):
+    grid = project['source']['analysis']['rhythm']
+    origin, beat = grid['offsetSeconds'], 60/grid['bpm']
+    lead, = [p for p in project['parts'] if p['role'] == 'lead']
+    backing, = [p for p in project['parts'] if p['id'] == 'harmony-backing']
+    melody = sorted((n for n in lead['notes'] if n.get('midi') is not None and n.get('velocity', 1) > 0),
+                    key=lambda n: n['start'])
+    floor = max(.15, float(np.percentile(tracks['vocals'].max(axis=1), 82))*.022)
+    refrain = _repeated(melody, switches)
+    phrases = _pads(registers, melody, backing['notes'], pair)
+    reserved = {p['notes'][0]['id'] for p in phrases}
+    held = _holds(registers, melody, backing['notes'], pair, contours, tracks, floor, origin, beat)
+    reserved.update(p['register']['guideId'] for p in held)
+    phrases.extend(held)
+    withheld = Counter()
+    for side in ('lead', 'backing'):
+        group = []
+
+        def emit(group):
+            start, end = group[0]['start'], _end(group[-1])
+            role = _role(group, melody)
+            if role == 'harmony' and side == 'lead' and len(group) > 1:
+                active = _overlaps(melody, start, end)
+                # Synchronized entries can be independent lines. The exposed
+                # restatement tells us which singer has the persistent tune.
+                if (active and all(n['id'] in refrain for n in active)
+                        and (sum(n['pairedFrames'] for n in group) >= .20*FPS
+                             or any(n.get('_exposed') for n in group))):
+                    role = 'duet'
+            if role:
+                for note in group:
+                    note.pop('_exposed', None)
+                    note.pop('_independent', None)
+                phrases.append(dict(kind=role, branch=side, notes=list(group),
+                                    anchors=_anchors(melody, start, end),
+                                    backingAnchors=_anchors(backing['notes'], start, end)))
+            else:
+                withheld['fragment'] += len(group)
+
+        def finish():
+            for run in _answer_groups(group, withheld):
+                emit(run)
+            group.clear()
+
+        for i, n in enumerate(pair[side]):
+            if i % 64 == 0:
+                check()
+            if n['id'] in reserved:
+                finish()
+                continue
+            note, reason = _observe(n, side, melody, tracks, contours, floor, origin, beat, refrain=refrain)
+            if reason:
+                withheld[reason] += 1
+                finish()
+                continue
+            if group:
+                gap = (note['start']-_end(group[-1]))*beat
+                if (gap > .32 or gap < -EPS or abs(note['midi']-group[-1]['midi']) > 9
+                        or (_end(note)-group[0]['start'])*beat > 6):
+                    finish()
+            group.append(note)
+        finish()
+    from .vocal_registers import VERSION as register_version
+    if directory is not None and registers and registers.get('version') == register_version:
+        # An old or partially archived job can lack the stereo files or
+        # detailed attack clock. Preserve the independently measured lines.
+        try:
+            held = list(_shared_holds(directory, melody, backing['notes'], pair['backing'], phrases,
+                                      tracks, contours['backing'], floor, origin, beat, check))
+        except (OSError, sf.SoundFileError, ValueError, TypeError, KeyError):
+            withheld['shared-unavailable'] += 1
+        else:
+            phrases.extend(held)
+    phrases.sort(key=lambda p: p['notes'][0]['start'])
+    return dict(version=VERSION, partId=lead['id'], backingPartId=backing['id'],
+                bpm=grid['bpm'], offsetSeconds=origin, phrases=phrases, withheld=dict(withheld))
+
+
+def analyze(directory, project, tracks, check):
+    """Reuse the verified pair generated inside the current analysis job."""
+    pair = read_json(directory/'branch-scores/result.json')
+    info = project['source']['analysis']
+    grid = info['rhythm']
+    if (pair['version'] != PAIR_VERSION or pair['status'] != 'ready'
+            or info['quality'].get('foregroundStatus') != 'measured'
+            or pair['bpm'] != grid['bpm'] or pair['offsetSeconds'] != grid['offsetSeconds']
+            or pair['timeSignature'] != project['timeSignature'] or pair['steps'] != 8
+            or pair['uploadSha256'] != read_json(directory/'request.json')['uploadSha256']):
+        raise ValueError('Vocal evidence does not match the current recording and beat grid')
+    count = len(tracks['vocals'])
+    contours = {side: _sample(directory / folder / 'vocals-fcpe.npz', count)
+                for side, folder in [('lead', 'branch-scores'), ('backing', 'backing')]}
+    registers, switches = None, ()
+    if info['quality'].get('stereoRegisterVersion') or info['quality'].get('leadRecoveredPhrases'):
+        register_report = read_json(directory/'quality-evidence.json')['foregroundPath']
+        if info['quality'].get('stereoRegisterVersion'):
+            registers = register_report.get('stereoRegisters')
+        switches = register_report.get('refrainSwitches', ())
+    return decode(project, pair, tracks, contours, check, registers=registers, directory=directory, switches=switches)

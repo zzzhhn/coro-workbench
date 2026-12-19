@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createDemoProject } from '../src/lib/demo';
 import { generateArrangementVersion } from '../src/lib/arrangementVersions';
-import { vocalPercussionPart, vpSources } from '../src/lib/arrangeVocalPercussion';
+import { ensembleVP, vocalPercussionPart, vpSources } from '../src/lib/arrangeVocalPercussion';
 import type { ArrangementOptions, ScorePart } from '../src/lib/types';
 
 const settings: ArrangementOptions = { preset: 'solo-satb', style: 'pop', difficulty: 'medium', transpose: 0, percussion: true };
@@ -15,6 +15,29 @@ function source() {
   return project;
 }
 describe('one vocal percussionist reading a source part', () => {
+  it('does not lose syncopation when the same kit writes a longer cymbal gate', () => {
+    for (const [beats, unit] of [[3, 4], [4, 4], [6, 8]]) {
+      const score = source();
+      score.timeSignature = [beats, unit];
+      const kit = score.parts.at(-1)!;
+      for (const tempo of [78, 116, 146]) {
+        score.tempo = tempo;
+        for (const duration of [0.25, 0.5, 1]) {
+          kit.notes = [
+            { id: 'kick', midi: 36, start: 0, duration: 0.5, velocity: 0.8 },
+            { id: 'hat', midi: 42, start: 1.5, duration, velocity: 0.5 },
+            { id: 'snare', midi: 38, start: 2.5, duration: 0.5, velocity: 0.7 },
+          ];
+          const options = { ...settings, vpSourceId: kit.id };
+          const original = vocalPercussionPart(score, score, kit.id, settings.difficulty);
+          const written = ensembleVP(score, score, options, false)!;
+          expect(written.notes).toEqual(original.notes);
+          expect(written.notes.map(n => n.start)).toEqual([0, 1.5, 2.5]);
+          expect(kit.notes[1].duration).toBe(duration);
+        }
+      }
+    }
+  });
   it('preserves the choir, source attacks and silence, and reduces drum stacks to one mouth', () => {
     const score = source();
     const baseline = generateArrangementVersion(score, {...settings, percussion: false}).project;

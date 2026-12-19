@@ -12,7 +12,7 @@ from scipy.spatial import cKDTree
 from .stem_signal import samples
 
 VERSION = 'stem-kit-hits-1'
-STEM_PROPOSAL_VERSION = 'drum-stem-attacks-1'
+STEM_PROPOSAL_VERSION = 'drum-stem-attacks-2'
 RATE, FPS = 24000, 200
 KICK = {35, 36}
 TOM = {41, 43, 45, 47, 48, 50}
@@ -70,10 +70,27 @@ def _attacks(bands, floor):
     return peaks[(peaks >= 9) & (peaks+20 < len(bands))], novelty
 
 
-def _propose_stem_attacks(bands, ref, floor, check):
+def _kick_body(bands, frame, floor, *, unlabelled=False):
+    """A kick can briefly peak in the shell band before the low body rings out."""
+    if frame < 14 or frame+28 >= len(bands):
+        return False
+    hit = bands[frame-6:frame+14]
+    at = frame - 6 + int(hit[:, 0].argmax())
+    low = bands[at, 0]
+    if low < floor[0]-6 or low - bands[frame-14:frame-3, 0].min() < 10:
+        return False
+    bottom, upper = np.median(bands[at+6:at+14, :2], axis=0)
+    if bottom < low-12 or bottom-upper < 12 or hit[:, 1].max()-upper < 10:
+        return False
+    # Without a kit label also reject a flat bass note and a shell with
+    # only a faint low partial. Compare absolute as well as normalized levels.
+    return not unlabelled or (bottom <= low-1 and low >= hit[:, 1].max()-6)
+
+
+def _propose_stem_attacks(bands, ref, floor, report, check):
     """Seed only well-supported kick, snare and hat candidates from stem attacks."""
     peaks, _ = _attacks(bands, floor)
-    candidates = []
+    candidates, bodies = [], []
     for frame in peaks:
         check()
         peak = bands[frame-3:frame+7].max(axis=0)
@@ -82,16 +99,25 @@ def _propose_stem_attacks(bands, ref, floor, check):
         # A quiet overtone can top its own band without dominating the attack.
         weight = relative + .5*np.clip(rise, 0, 20) + .35*(peak-peak.max())
         runner_up, band = np.argsort(weight)[-2:]
+        target = candidates
         if (band == 1 or ref[band] < -63 or relative[band] < -12
                 or rise[band] < 9 or weight[band] - weight[runner_up] < 4):
-            continue
-        tail = np.median(bands[frame+7:frame+14], axis=0)
-        if band == 0 and tail[0] < peak[0]-16:
+            # Only reconsider an ambiguous low/shell attack. Never replace
+            # an identified snare or hat, or infer a hit from metric position.
+            if ({band, runner_up} != {0, 1} or min(ref[:2]) < -63 or rise[0] < 12 or rise[1] < 9
+                    or not _kick_body(bands, frame-2, floor, unlabelled=True)):
+                continue
+            band, target = 0, bodies
+        elif band == 0 and np.median(bands[frame+7:frame+14, 0]) < peak[0]-16:
             continue
         pitch = {0:36, 2:38, 3:42}[band]
         onset = round((frame-2)/FPS, 4)
-        candidates.append(dict(start=onset, end=onset+.01, midi=pitch, program=128, isDrum=True,
-                               velocity=.65, evidenceOrigins=[STEM_PROPOSAL_VERSION]))
+        target.append(dict(start=onset, end=onset+.01, midi=pitch, program=128, isDrum=True,
+                           velocity=.65, evidenceOrigins=[STEM_PROPOSAL_VERSION]))
+    if len(bodies) >= 4:
+        report['recovered'].extend(dict(seconds=e['start'], midi=e['midi'], reason='two_band_decay')
+                                   for e in bodies)
+        return sorted(candidates+bodies, key=lambda e: e['start'])
     return candidates
 
 
@@ -125,7 +151,6 @@ def _recurrences(events, bands, floor, report, check):
     Only measured transients are eligible. The neighbours are always original
     observations, never our own additions. A missing beat stays missing.
     """
-    report['recovered'] = []
     peaks, novelty = _attacks(bands, floor)
     if len(peaks) < 12:
         return events
@@ -250,15 +275,7 @@ def _check_kick_bodies(events, bands, floor, report):
     strong, votes = [], []
     for group in groups:
         frame = round(group[0]['start'] * FPS)
-        if frame < 14 or frame+28 >= len(bands):
-            continue
-        hit = bands[frame-6:frame+14]
-        at = frame - 6 + int(hit[:, 0].argmax())
-        low = bands[at, 0]
-        if low < floor[0]-6 or low - bands[frame-14:frame-3, 0].min() < 10:
-            continue
-        bottom, upper = np.median(bands[at+6:at+14, :2], axis=0)
-        if bottom < low-12 or bottom-upper < 12 or hit[:, 1].max()-upper < 10:
+        if not _kick_body(bands, frame, floor, unlabelled='proposalVersion' in report):
             continue
         strong.append(group)
         votes.extend(e['midi'] for e in group if e['midi'] in KICK)
@@ -307,7 +324,7 @@ def _limit_accents(events, bands):
 
 def resolve_hits(events: list[dict], path: Path, check=lambda: None, *, from_stem=False) -> tuple[list[dict], dict]:
     """Keep independent simultaneous instruments; reconcile competing shell labels."""
-    report = dict(version=VERSION, status='insufficient', withheld=[], shortened=[], measured=[],
+    report = dict(version=VERSION, status='insufficient', withheld=[], shortened=[], measured=[], recovered=[],
                   claimsInstrumentTruth=False)
     if not events and not from_stem:
         return events, report
@@ -320,7 +337,7 @@ def resolve_hits(events: list[dict], path: Path, check=lambda: None, *, from_ste
         return events, report
     floor = np.maximum(ref, max(ref.max()-28, -75))
     if from_stem:
-        events = _propose_stem_attacks(bands, ref, floor, check)
+        events = _propose_stem_attacks(bands, ref, floor, report, check)
         report.update(proposalVersion=STEM_PROPOSAL_VERSION, sourceCount=len(events), proposedEvents=events)
         if not events:
             return events, report

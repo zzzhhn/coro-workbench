@@ -89,7 +89,12 @@ def transcribe_backing_line(directory: Path, project: dict, request: dict, statu
         notes = [dict(n, id=f"backing-{n['id']}") for n in notes]
         audit.update(status='complete', rawEvents=len(events), scoreNotes=len(notes), notationVersion=details['version'],
                      inference={k: v for k, v in raw.items() if k not in ('events', 'segments')})
-        atomic_json(destination / 'score-evidence.json', {'summary': audit, 'details': details})
+        evidence = {'summary': audit, 'details': details}
+        contour = destination / 'vocals-fcpe.npz'
+        if contour.is_file():
+            from .separator_stems import file_sha256
+            evidence['contourSha256'] = file_sha256(contour)
+        atomic_json(destination / 'score-evidence.json', evidence)
     except Cancelled:
         raise
     except Exception as error:  # noqa: BLE001 - an optional part must not fail the upload
@@ -121,14 +126,15 @@ def attach_phrases(directory: Path, project: dict, audit: dict, status) -> dict:
     if not mix.is_file() or not lead.is_file() or project.get('timeSignature') != [4, 4]:
         return project
     try:
-        from .backing_phrases import VERSION as phrase_version, analyze
+        from .backing_phrases import VERSION as phrase_version, decode, read_tracks
         grid = project['source']['analysis']['rhythm']
         seconds = min(config.MAX_DURATION_SECONDS, grid['offsetSeconds'] + project['measures'] * 240 / grid['bpm'])
         status.update(99, 'score', '正在核对原声、主唱与伴唱中的连续和声。')
-        data = analyze(project, original=mix, lead=lead, vocals=directory / 'stem-vocals.wav',
+        tracks = read_tracks(original=mix, lead=lead, vocals=directory / 'stem-vocals.wav',
                        backing=directory / 'stem-backing.wav', instrument=guitar if guitar.is_file() else None,
                        bass=bass if bass.is_file() else None, drums=drums if drums.is_file() else None,
                        seconds=seconds, check=status.check_cancelled)
+        data = decode(project, tracks)
         phrases = data['phrases'] if data else []
         audit['sungPhrases'] = {
             'version': phrase_version, 'count': len(phrases),
@@ -139,6 +145,20 @@ def attach_phrases(directory: Path, project: dict, audit: dict, status) -> dict:
         analysis.pop('backingPhrases', None)
         if data:
             analysis['backingPhrases'] = data
+        if analysis.get('quality', {}).get('arrangementDraftVersion'):
+            from . import vocal_layers
+            analysis.pop('independentVocals', None)
+            try:
+                layers = vocal_layers.analyze(directory, project, tracks, status.check_cancelled)
+                analysis['independentVocals'] = layers
+                audit['independentVocals'] = {
+                    'status': 'measured', 'version': layers['version'],
+                    'phrases': len(layers['phrases']),
+                    'notes': sum(len(p['notes']) for p in layers['phrases'])}
+            except Cancelled:
+                raise
+            except (ValueError, KeyError, IndexError, TypeError, OSError) as exc:
+                audit['independentVocals'] = {'status': 'unavailable', 'reason': str(exc)[:180]}
         return result
     except Cancelled:
         raise
@@ -160,6 +180,12 @@ def _record(directory: Path, project: dict, audit: dict) -> dict:
         if report.get('count'):
             analysis['transforms'].append(
                 f"另外核对到 {report['count']} 组和声线索，含 {report['inferred']} 个推断音，仅供编配参考。")
+        layer = audit.get('independentVocals', {})
+        if layer.get('status'):
+            analysis['quality']['independentVocalStatus'] = layer['status']
+        if layer.get('phrases'):
+            analysis['transforms'].append(
+                f"两路人声按原曲时间核对到 {layer['phrases']} 组独立声线候选，可用于叠唱或应答。歌手身份和唱词未确认。")
     else:
         result['source'].setdefault('warnings', []).append(f"伴唱主导线未生成（{audit.get('reason', '未知原因')}）；主唱与其他声部不受影响。")
     evidence_path = directory / 'quality-evidence.json'

@@ -17,6 +17,18 @@ function fill(k: number) {
 }
 
 describe('a percussion line for one singer', () => {
+  it('keeps an offbeat hat across the pulse only if the next written gesture leaves room', () => {
+    const pickup = { ...hit('pickup', 0.5, 46, 'psh'), duration: 1 };
+    const next = hit('snare', 1.5, 38, 'pf');
+    expect(singleVP([next], [pickup], 116)).toEqual([pickup, next]);
+    for (const midi of [36, null]) {
+      const occupied = hit('next', 1, midi);
+      expect(singleVP([occupied], [pickup], 116)).toEqual([occupied]);
+    }
+    const near = { ...hit('fast', 0.875, 42), duration: 0.15 };
+    const anchor = hit('anchor', 1.0625, 38);
+    expect(singleVP([anchor], [near], 136)).toEqual([anchor]);
+  });
   it('fits a complete tongue roll around the backbeat, never a second grid', () => {
     const snare = hit('anchor', 1, 38, 'pf');
     const a = [snare, hit('hat', 1.5, 42, 'ts')];

@@ -1,5 +1,5 @@
 import { test } from 'node:test';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { access, readFile } from 'node:fs/promises';
@@ -19,6 +19,45 @@ test('independent checkouts can compare a public draft without a project library
   assert.equal(first.live, undefined);
   assert.ok(!JSON.stringify(first).includes(process.cwd()));
   for (const k of ['frontend', 'backend', 'voice', 'score']) assert.match(first[k], /^[a-f0-9]{64}$/);
+});
+
+test('check the same recorded material across jobs, and reject a changed exported line', async (t) => {
+  const folder = mkdtempSync(path.join(tmpdir(), 'coro-check-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const input = path.join(folder, 'source.json');
+  const output = path.join(folder, 'arrangement.json');
+  const vite = await createServer({
+    configFile: false, server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true, include: [] },
+  });
+  t.after(() => vite.close());
+  const { recording } = await vite.ssrLoadModule('/tests/fixtures/vocalRecording.ts');
+  const { recommendDraft } = await vite.ssrLoadModule('/src/lib/arrangementAdvisor.ts');
+  const { generateRecommendedVersion } = await vite.ssrLoadModule('/src/lib/arrangementVersions.ts');
+  const source = recording();
+  const seats = { Solo: 2, S: 2, A: 2, T: 1, B: 1, VP: 1 };
+  const { project } = generateRecommendedVersion(source, recommendDraft(source, source.parts[0], seats));
+  function check(expectedStatus) {
+    writeFileSync(input, JSON.stringify(source));
+    writeFileSync(output, JSON.stringify(project));
+    const run = spawnSync(process.execPath, [
+      'scripts/arrangement-check.mjs', '--source', input, '--verify-export', output,
+    ], { encoding: 'utf8' });
+    assert.equal(run.status, expectedStatus, run.stderr);
+    return JSON.parse(run.stdout);
+  }
+  const first = check(0);
+  assert.equal(first.exportMatches, true);
+  assert.match(first.vocals.observations, /^[a-f0-9]{64}$/);
+  source.id = 'second-local-job';
+  source.source.filename = 'other-name.wav';
+  project.parts.flatMap(p => p.notes).find(n => n.vocalTask === 'countervoice').duration /= 2;
+  const second = check(1);
+  assert.equal(second.exportMatches, false);
+  assert.notEqual(first.input, second.input);
+  assert.equal(first.sourceScore, second.sourceScore);
+  assert.equal(first.vocals.observations, second.vocals.observations);
+  assert.equal(first.score, second.score);
 });
 
 test('rejects wrong workspace, stale source and legacy unidentified servers', () => {

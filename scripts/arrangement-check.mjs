@@ -11,7 +11,9 @@ import { backendMismatch, corePorts, runtimeIdentity } from './runtime.mjs';
 import { frontendIdentity, frontendMismatch, frontendRuntimePath } from './frontend-runtime.mjs';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const { values } = parseArgs({ options: { live: { type: 'boolean' }, source: { type: 'string' } } });
+const { values } = parseArgs({
+  options: { live: { type: 'boolean' }, source: { type: 'string' }, 'verify-export': { type: 'string' } },
+});
 const ports = corePorts();
 const digest = (value) => createHash('sha256').update(value).digest('hex');
 const ensemble = { Solo: 2, S: 2, A: 2, T: 1, B: 1, VP: 1 };
@@ -86,6 +88,7 @@ try {
     '/src/lib/arrangementVersions.ts',
   );
   const { sourceMeasureNumbers } = await vite.ssrLoadModule('/src/lib/arrangementForm.ts');
+  const { currentVocalLayers } = await vite.ssrLoadModule('/src/lib/independentVocals.ts');
   const input = values.source === undefined ? null : readFileSync(values.source);
   const source = input ? JSON.parse(input.toString('utf8')) : createDemoProject();
   if (
@@ -102,18 +105,39 @@ try {
   const { project } = generateRecommendedVersion(source, options);
   if (JSON.stringify(source) !== original || validateProject(project).length)
     throw new Error('原谱改变或编配校验失败。');
-  const { tempo, timeSignature, key, chords, parts } = project;
-  const score = digest(
-    JSON.stringify([
-      tempo,
-      timeSignature,
-      key,
-      chords,
-      sourceMeasureNumbers(project),
-      musicalContent(project),
-      parts.map((p) => [p.symbols, p.volume, p.pan]),
-    ]),
-  );
+  const { parts } = project;
+  const layers = currentVocalLayers(source, lead);
+  const tasks = ['countervoice', 'recorded-lead', 'lead-response', 'recorded-harmony', 'upper-answer', 'inner-pulse'];
+  const roles = Object.fromEntries(tasks.map((task) => [
+    task, parts.reduce((n, part) => n + part.notes.filter(event => event.vocalTask === task).length, 0),
+  ]));
+  function fingerprint(p) {
+    return digest(
+      JSON.stringify([
+        p.tempo,
+        p.timeSignature,
+        p.key,
+        p.chords,
+        sourceMeasureNumbers(p),
+        musicalContent(p),
+        p.parts.map((part) => [part.symbols, part.volume, part.pan]),
+      ]),
+    );
+  }
+  const score = fingerprint(project);
+  // Read a separately exported result only after generating and sealing this score.
+  // A task ID, filename or local storage history cannot steer the arrangement.
+  let exportMatches;
+  if (values['verify-export'] !== undefined) {
+    const actual = JSON.parse(readFileSync(values['verify-export'], 'utf8'));
+    if (!actual?.arrangement?.options || 'workspace' in actual || validateProject(actual).length)
+      throw new Error('请提供工作台单独导出的阿卡贝拉工程 JSON。');
+    exportMatches = fingerprint(actual) === score
+      && actual.arrangement.options.engine === project.arrangement.options.engine
+      && actual.arrangement.options.vocalWriting === project.arrangement.options.vocalWriting
+      && actual.parts.every((p, i) => p.role === parts[i].role);
+    if (!exportMatches) process.exitCode = 1;
+  }
   console.log(
     JSON.stringify(
       {
@@ -124,9 +148,31 @@ try {
         voice,
         live,
         input: input ? digest(input) : 'Blue Hour',
+        sourceScore: fingerprint(source),
         ensemble,
         method: project.arrangement.options.engine,
+        writing: project.arrangement.options.vocalWriting,
+        ...(options.vocalWriting === 'ensemble-2' ? {
+          vocals: {
+            evidence: source.source.analysis?.independentVocals?.version ?? null,
+            currentPhrases: layers.length,
+            observations: source.source.analysis?.independentVocals
+              ? digest(JSON.stringify(layers.map(({ kind, branch, notes, register }) => [
+                  kind, branch, notes.map((n) => [
+                    n.start, n.duration, n.midi, n.sourceStartMs, n.sourceEndMs, n.supportFrames, n.pairedFrames,
+                  ]),
+                  ...(register ? [register.main, register.distinctFrames] : []),
+                  ...(register?.sharedFrames !== undefined ? ['shared', register.sharedFrames] : []),
+                ])))
+              : null,
+            registerPairs: layers.filter((layer) => layer.register && layer.branch === 'backing').length,
+            heldLeads: layers.filter((layer) => layer.branch === 'stereo').length,
+            sharedLeads: layers.filter((layer) => layer.branch === 'stereo' && layer.register?.sharedFrames !== undefined).length,
+            events: roles,
+          },
+        } : {}),
         score,
+        exportMatches,
         lines: parts.map((p) => ({ role: p.role, events: p.notes.length })),
       },
       null,

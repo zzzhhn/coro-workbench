@@ -86,6 +86,8 @@ export interface NoteEvent {
   /** Stable reference to the recognized source note (OMR `<note id>`, e.g. "omr-0-12").
    * Kept through edits; inserted notes have none. Not written to MusicXML/MIDI export. */
   sourceRef?: string;
+  /** An additional line never stands in for a missing note of the tune. */
+  vocalTask?: 'countervoice' | 'recorded-lead' | 'lead-response' | 'recorded-harmony' | 'upper-answer' | 'inner-pulse';
 }
 
 /** A symbol placed on a specific staff, in quarter-note beats. */
@@ -282,6 +284,27 @@ export interface BackingPhrase {
   notes: { start: number; duration: number; midi: number; observed: boolean }[];
 }
 
+type VocalAnchor = Pick<NoteEvent, 'id' | 'start' | 'duration' | 'midi' | 'vocalDelivery'>;
+export interface VocalLayer {
+  kind: 'duet' | 'harmony' | 'response';
+  branch: 'lead' | 'backing' | 'stereo';
+  /** A stereo-supported pad can be shorter than its full backing guide. */
+  register?: {
+    main: number;
+    distinctFrames: number;
+    guideId?: string;
+    /** A separate lead contour and a shared-stem observation are alternative witnesses. */
+    contourFrames?: number;
+    sharedFrames?: number;
+  };
+  anchors: VocalAnchor[];
+  backingAnchors: VocalAnchor[];
+  notes: Array<{
+    id: string; start: number; duration: number; midi: number;
+    sourceStartMs: number; sourceEndMs: number; supportFrames: number; pairedFrames: number;
+  }>;
+}
+
 /** A recurring arpeggio has pitch evidence. An instrumental swell only
  * suggests an entry and pitch classes, leaving the actual line to the choir. */
 export type InstrumentalFigure = { start: number; anchors: BackingPhrase['anchors'] } & (
@@ -300,6 +323,14 @@ export interface SourceInfo {
   warnings: string[];
   detectedInstruments?: Array<{ name: string; confidence: number; method: string }>;
   analysis?: {
+    independentVocals?: {
+      version: 'independent-vocals-1';
+      partId: string;
+      backingPartId: string;
+      bpm: number;
+      offsetSeconds: number;
+      phrases: VocalLayer[];
+    };
     backingPhrases?: {
       version: 'sung-phrases-1';
       partId: string;
@@ -408,7 +439,7 @@ export interface ArrangementOptions {
   ensemble?: EnsembleProfile;
   policy?: 'local-1';
   /** Explicit opt-in on new drafts. Historical versions retain their writing. */
-  vocalWriting?: 'ensemble-1';
+  vocalWriting?: 'ensemble-1' | 'ensemble-2';
   upperMelody?: boolean;
   trimIntroBars?: number;
   /** Additional singers within each SATB section. */
