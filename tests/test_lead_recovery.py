@@ -154,6 +154,37 @@ def test_an_unrepeated_phrase_can_still_rejoin_between_two_continuous_ends():
     assert not receipt['phrases'][0]['foregroundMotifs']
 
 
+def test_independently_verified_register_does_not_void_an_entire_recovery():
+    from server import vocal_registers
+    from server.lead_ownership import _recovered
+
+    notes, clock, receipt = recover_phrases(*fixture())
+    part = {'notes': notes}
+    quality = dict(leadRecoveryVersion=receipt['version'], leadRecoveredNotes=len(receipt['events']))
+    project = dict(source=dict(analysis=dict(quality=quality)))
+    before = deepcopy(receipt)
+    original = receipt['events'][0]
+    target = next(n for n in notes if n['id'] == original['noteId'])
+    expected = {n['noteId'] for n in receipt['events']}
+    report = dict(phraseRecovery=receipt)
+    evidence = dict(phraseRecovery=receipt, timing=clock)
+    assert _recovered(project, part, evidence) == expected
+    target['midi'] += 12
+    assert not _recovered(project, part, evidence)
+    change = dict(noteId=target['id'], before=original['midi'], after=target['midi'])
+    vocal_registers.record(report, dict(changes=[change]))
+    evidence['phraseRecovery'] = report['phraseRecovery']
+    assert _recovered(project, part, evidence) == expected
+    assert receipt == before  # earlier passage evidence is immutable
+    assert report['phraseRecovery']['events'][0]['beforeRegisterMidi'] == original['midi']
+    assert report['phraseRecovery']['events'][1:] == receipt['events'][1:]
+    target['midi'] -= 12
+    assert not _recovered(project, part, evidence)
+    target['midi'] += 12
+    target['start'] += .25
+    assert not _recovered(project, part, evidence)
+
+
 def test_only_matching_recovered_notes_can_cross_the_automatic_ownership_gate():
     from server.lead_ownership import _listener_intervals, detect_ownership
     args = fixture()

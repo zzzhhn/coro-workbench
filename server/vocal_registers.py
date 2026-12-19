@@ -16,6 +16,27 @@ from .backing_spectrum import FPS
 VERSION = 'stereo-registers-1'
 
 
+def record(report, registers):
+    """Seal recovered events at their final pitch before the ownership check.
+
+    A recovery receipt covers the entire phrase set. One stale pitch would
+    invalidate every returned phrase. Preserve the original observation and
+    never re-sign a different note, start, release or source clock.
+    """
+    report['stereoRegisters'] = registers
+    receipt = report.get('phraseRecovery')
+    if not receipt or not registers['changes']:
+        return
+    updates = {(item['noteId'], item['before']): item['after'] for item in registers['changes']}
+    events = []
+    for event in receipt['events']:
+        pitch = updates.get((event['noteId'], event['midi']))
+        if pitch is not None:
+            event = {**event, 'beforeRegisterMidi': event['midi'], 'midi': pitch}
+        events.append(event)
+    report['phraseRecovery'] = {**receipt, 'events': events}
+
+
 def _slices(file, first, size, hop, frames, fft):
     file.seek(first)
     x = file.read(size+hop*(frames-1), dtype='float32', always_2d=True)

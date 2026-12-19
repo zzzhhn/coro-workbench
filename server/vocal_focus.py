@@ -559,7 +559,7 @@ def resolve_foreground(directory, project, request, status):
                 regions = vocal_registers.measure(directory/'stem-vocals.wav', directory/'analysis.wav',
                                                   notes+backing, info['rhythm'], status.check_cancelled)
                 notes, registers = vocal_registers.reconcile(notes, clock, info['rhythm'], regions, backing)
-                report['stereoRegisters'] = registers
+                vocal_registers.record(report, registers)
                 analysis['quality']['stereoRegisterVersion'] = registers['version']
                 if registers['pairs']:
                     analysis['transforms'].append(
