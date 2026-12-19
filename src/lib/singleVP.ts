@@ -160,7 +160,9 @@ export function singleVP(
     }
     let current = base;
     for (const extra of extras) {
-      if (extra.sourceTuplet || !sounds(extra) || end(extra) > beat + 1 + epsilon) continue;
+      // A beat boundary is not an attack. fits() checks the next real
+      // stroke and any written rests, even when the pickup rings past it.
+      if (extra.sourceTuplet || !sounds(extra)) continue;
       const i = current.findIndex((n) => equal(n.start, extra.start));
       if (i >= 0 && !hat(current[i])) continue;
       const proposal =
