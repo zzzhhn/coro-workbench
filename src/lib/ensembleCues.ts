@@ -1,0 +1,213 @@
+import { beatsPerBar } from './music';
+import { scoreClock } from './scoreClock';
+import { currentPhrases, singPhrase } from './sungPhrases';
+import type { ChoirVoice, NoteEvent, ScorePart, ScoreProject } from './types';
+import { awkwardVocalLeap, MIN_BREATH_SECONDS, vocalPhrases } from './vocalBreathing';
+import { hasPitch } from './vocalDelivery';
+import { writtenAnswers } from './vocalSketch';
+
+const end = (n: NoteEvent) => n.start + n.duration;
+const overlap = (a: NoteEvent, b: NoteEvent) => Math.min(end(a), end(b)) - Math.max(a.start, b.start);
+const byTime = (a: NoteEvent, b: NoteEvent) => a.start - b.start;
+type Upper = Exclude<ChoirVoice, 'B'>;
+type Cue = { notes: NoteEvent[]; kind: 'written' | 'heard' | 'composed' };
+const eps = 1e-5;
+
+/** The full written phrase owns its consonants, connections and rhythm.
+ * Break only at a breath which is outside every printed connection. */
+function answers(part: ScorePart, seconds: (beat: number) => number): Cue[] {
+  const line = part.notes.filter((n) => n.midi !== null && n.velocity > 0).sort(byTime);
+  const index = new Map(line.map((n, i) => [n.id, i]));
+  const result: Cue[] = [];
+  let through = -1;
+  for (const [i, n] of line.entries()) {
+    const prev = line[i - 1];
+    if (
+      !prev ||
+      (i > through && !n.sourceTuplet?.index && seconds(n.start) - seconds(end(prev)) >= MIN_BREATH_SECONDS)
+    )
+      result.push({ kind: 'written', notes: [] });
+    result.at(-1)!.notes.push(n);
+    for (const id of [n.slurTo, n.tieTo]) if (id) through = Math.max(through, index.get(id) ?? -1);
+  }
+  return result;
+}
+
+// Give a sung cadence a partner only on an established return or lift.
+// Every proposed pitch must be supported by the current chord throughout.
+// There is no arbitrary third in a gap and no harmony on spoken syllables.
+function cadences(p: ScoreProject, solo: NoteEvent[]): Cue[] {
+  const bar = beatsPerBar(p);
+  const clock = scoreClock(p);
+  const phrases = vocalPhrases(solo, clock.seconds);
+  const seen = new Set<string>();
+  const result: Cue[] = [];
+  for (const phrase of phrases) {
+    const line = solo.slice(phrase.first, phrase.last + 1);
+    if (line.length < 3 || line.at(-1)!.duration < Math.min(0.5, bar / 4)) continue;
+    const tail = line.slice(-4);
+    if (
+      !tail.every(hasPitch) ||
+      tail.some((n) => n.sourceTuplet || n.tieTo || n.slurTo || (n.duration * 60) / p.tempo < 0.14)
+    )
+      continue;
+    const key = tail
+      .map((n) => [n.midi - tail[0].midi, Math.round(12 * (n.start - tail[0].start))].join('/'))
+      .join(',');
+    const returnHere = seen.has(key);
+    seen.add(key);
+    const section = p.arrangement?.plan?.sections.find(
+      (s) => tail[0].start >= (s.startBar - 1) * bar && tail[0].start < (s.startBar - 1 + s.bars) * bar,
+    );
+    if (!returnHere && section?.kind !== 'chorus' && (section?.energy ?? 0) < 4) continue;
+    // Look up a complete contour on the same side of the melody.
+    for (const sign of [1, -1]) {
+      const line: NoteEvent[] = [];
+      for (const n of tail) {
+        const c = p.chords.find((c) => c.start <= n.start + eps && c.start + c.duration >= end(n) - eps);
+        const pitch = [3, 4, 8, 9]
+          .map((d) => n.midi + sign * d)
+          .find(
+            (m) =>
+              c?.pitches.some((x) => (x - m) % 12 === 0) &&
+              (!line.length || Math.abs(m - line.at(-1)!.midi!) <= 5),
+          );
+        if (pitch === undefined) break;
+        line.push({
+          id: 'cadence-' + n.start,
+          midi: pitch,
+          start: n.start,
+          duration: n.duration,
+          origin: 'arranged',
+          lyric: n.lyric || (!line.length ? 'Ooh' : undefined),
+          lyricReading: n.lyricReading,
+          velocity: 0.57,
+        });
+      }
+      if (line.length === tail.length && new Set(line.map((n) => n.midi)).size > 1) {
+        result.push({ notes: line, kind: 'composed' });
+        break;
+      }
+    }
+  }
+  return result;
+}
+
+export function ensembleCues(
+  source: ScoreProject,
+  p: ScoreProject,
+  ranges: Record<ChoirVoice, { range: [number, number] }>,
+) {
+  const reserved: Record<ChoirVoice, NoteEvent[]> = { S: [], A: [], T: [], B: [] };
+  const meta = p.arrangement!;
+  const o = meta.options;
+  const lead = source.parts.find((v) => v.id === o.leadPartId);
+  const solo = p.parts.find((v) => v.role === 'lead');
+  const seats = (o.divisi ?? []).filter(
+    (v): v is Upper =>
+      v !== 'B' &&
+      !(v === 'S' && o.vocalSplit) &&
+      !p.parts.some((part) => part.id === 'voice-' + v.toLowerCase() + '2'),
+  );
+  if (!o.vocalWriting || !lead || !solo || !seats.length) return reserved;
+  const { seconds } = scoreClock(p);
+  const meter = beatsPerBar(p);
+  const sung = solo.notes.filter(hasPitch);
+  const written = writtenAnswers(source, lead.id).flatMap((v) => answers(v, seconds));
+  const heard: Cue[] = currentPhrases(source, lead).flatMap((phrase) => {
+    const line = singPhrase(phrase, 'S', sung, o.transpose, 3);
+    if (
+      !line.length ||
+      line.some(
+        (n) =>
+          (n.duration * 60) / p.tempo < 0.14 ||
+          !p.chords.some((c) => c.pitches.length && c.start <= n.start && c.start + c.duration > n.start),
+      )
+    )
+      return [];
+    if (
+      p.parts.some(
+        (v) =>
+          v.role === 'harmony' &&
+          line.every((n) => v.notes.some((m) => m.start === n.start && m.midi === n.midi)),
+      )
+    )
+      return [];
+    return [{ kind: 'heard' as const, notes: line }];
+  });
+  const counts = { written: 0, heard: 0, composed: 0 };
+  const placed: NoteEvent[] = [];
+  const backing = p.parts
+    .filter((v) => v.role === 'harmony' || v.role === 'bass')
+    .flatMap((v) => v.notes.filter(hasPitch));
+  const candidates = [...written, ...heard, ...cadences(p, solo.notes)];
+  for (const [k, cue] of candidates.entries()) {
+    const line = cue.notes;
+    if (line.some((n, i) => i > 0 && n.start < end(line[i - 1]) - eps)) continue;
+    const from = line[0].start,
+      to = end(line.at(-1)!);
+    if (cue.kind === 'composed' && placed.some((n) => n.start < to + eps && end(n) > from - eps)) continue;
+    const audition = seats.flatMap((v) => {
+      const existing = reserved[v];
+      if (existing.some((n) => n.start < to - eps && end(n) > from + eps)) return [];
+      const [lo, hi] = o.ensemble?.ranges?.[v] ?? ranges[v].range;
+      const before = existing.filter((n) => n.start < from).at(-1);
+      const after = existing.find((n) => n.start >= to - eps);
+      const neighbour = p.parts.find((part) => part.id === 'voice-' + v.toLowerCase())!;
+      const shift = cue.kind === 'written' ? o.transpose : 0;
+      return [0, -12, 12].flatMap((octave) => {
+        const mapped = line.map((n) => ({ ...n, midi: n.midi! + shift + (hasPitch(n) ? octave : 0) }));
+        let cost = Math.abs(octave) * 0.36;
+        const badJoin = (a: NoteEvent, b: NoteEvent) =>
+          awkwardVocalLeap(neighbour, a, b, b.start - end(a), seconds(b.start) - seconds(end(a)), meter);
+        if ((before && badJoin(before, mapped[0])) || (after && badJoin(mapped.at(-1)!, after))) return [];
+        let double = 0;
+        for (const [i, n] of mapped.entries()) {
+          if (!hasPitch(n)) continue;
+          if (n.midi < lo || n.midi > hi || (i && badJoin(mapped[i - 1], n))) return [];
+          const rub = (s: NoteEvent) =>
+            hasPitch(s) && [1, 13].includes(Math.abs(s.midi - n.midi)) && overlap(s, n) > 0.17;
+          if (cue.kind !== 'written' && (sung.some(rub) || backing.some(rub) || placed.some(rub))) return [];
+          if (neighbour.notes.some((m) => hasPitch(m) && m.midi === n.midi && overlap(n, m) > eps)) double++;
+          cost +=
+            (Math.abs(n.midi - (lo + hi) / 2) +
+              Number(neighbour.notes.some((m) => hasPitch(m) && m.midi < n.midi && overlap(n, m) > 0.15)) *
+                1.2) /
+            line.length;
+        }
+        if (double === line.length && cue.kind !== 'written') return [];
+        cost += (double * 1.5) / line.length + existing.length * 0.018;
+        return [{ v, cost, mapped }];
+      });
+    });
+    const best = audition.sort((a, b) => a.cost - b.cost)[0];
+    if (!best) continue;
+    const ids = new Map(best.mapped.map((n, i) => [n.id, `cue-${best.v}-${k}-${i}`]));
+    for (const [i, n] of best.mapped.entries()) {
+      const item: NoteEvent = {
+        ...n,
+        id: ids.get(n.id)!,
+        staff: 1,
+        voice: '1',
+        origin: 'arranged',
+        tieTo: ids.get(n.tieTo ?? ''),
+        slurTo: ids.get(n.slurTo ?? ''),
+      };
+      if (cue.kind === 'written') item.sourceRef = n.sourceRef ?? n.id;
+      if (item.midi !== line[i].midi) delete item.writtenPitch;
+      reserved[best.v].push(item);
+      placed.push(item);
+    }
+    reserved[best.v].sort(byTime);
+    counts[cue.kind]++;
+  }
+  if (candidates.length)
+    meta.report.changes.push(
+      `分部接唱了 ${counts.written} 句谱上人声、${counts.heard} 句录音提示和 ${counts.composed} 句新写的句尾和声。`,
+    );
+  if (counts.written < written.length)
+    meta.report.warnings.push(
+      `有 ${written.length - counts.written} 句原有人声无法完整分给当前阵容，仍在原谱中。`,
+    );
+  return reserved;
+}

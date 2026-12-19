@@ -5,6 +5,8 @@ import type { NoteEvent, ScorePart, ScoreProject } from './types';
 import { MIN_BREATH_SECONDS, planVocalBreaths } from './vocalBreathing';
 import { splitWrittenVocals } from './writtenVocalSplit';
 import { sopranoRelays } from './sopranoRelay';
+import { hasPitch } from './vocalDelivery';
+import { ensembleCues } from './ensembleCues';
 
 export type DivisiVoice = 'S' | 'A' | 'T' | 'B';
 
@@ -26,7 +28,7 @@ type Window = Span & { emphasis: number; slots: Slot[] };
 type Candidate = Sound & { quality: number };
 
 function sounds(part?: ScorePart): Sound[] {
-  return (part?.notes ?? [])
+  return (part?.notes ?? []).filter(hasPitch)
     .flatMap(({ midi, velocity, start, duration }) =>
       midi === null || velocity <= 0 ? [] : [{ pitch: midi, start, end: start + duration }],
     )
@@ -195,6 +197,7 @@ export function arrangeDivisi(project: ScoreProject, divisions: readonly DivisiV
   const priorWarnings = separate ? new Set(inspectArrangement(project).warnings) : undefined;
   if (separate) project = { ...project, parts: structuredClone(project.parts) };
   const written = separate ? splitWrittenVocals(project, VOICES.S.range) : undefined;
+  const cues = source && options?.vocalWriting ? ensembleCues(source, project, VOICES) : undefined;
   const bar = beatsPerBar(project);
   const windows = phraseWindows(project, bar);
   const parts = new Map(project.parts.map((part) => [part.id, part]));
@@ -203,7 +206,7 @@ export function arrangeDivisi(project: ScoreProject, divisions: readonly DivisiV
   const relays: ReturnType<typeof sopranoRelays> = [];
   for (const voice of ['S', 'A', 'T', 'B'] as const) {
     if (!divisions.includes(voice) || parts.has(`voice-${voice.toLowerCase()}2`)) continue;
-    const split = writePart(project, voice, parts, windows, bar, voice === 'S' ? written?.second : undefined, backing);
+    const split = writePart(project, voice, parts, windows, bar, (voice === 'S' ? written?.second : undefined) ?? cues?.[voice], backing);
     if (!split) continue;
     relays.push(...split.relays);
     parts.set(split.part.id, split.part);
@@ -216,6 +219,10 @@ export function arrangeDivisi(project: ScoreProject, divisions: readonly DivisiV
       if (part.id === 'voice-b' && added.has('voice-b2'))
         return [added.get('voice-b2')!, part];
       const split = added.get(`${part.id}2`);
+      if (split && options?.vocalWriting && part.role === 'harmony') {
+        const section = split.shortName[0];
+        return [{ ...part, name: split.name.replace(/ II$/, ' I'), shortName: section+'1' }, split];
+      }
       return split ? [part, split] : [part];
     }),
   };

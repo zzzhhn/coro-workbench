@@ -6,7 +6,9 @@ import { arrangeJazzBallad } from './arrangeJazzBallad';
 import { arrangeLyrical } from './arrangeLyrical';
 import { arrangeDivisi } from './arrangeDivisi';
 import { fillSectionUnisons } from './sectionUnison';
-import { vocalPercussionPart } from './arrangeVocalPercussion';
+import { relayLead } from './leadRelay';
+import { sketchHarmony, vocalSketch } from './vocalSketch';
+import { ensembleVP, vocalPercussionPart } from './arrangeVocalPercussion';
 import type {
   ArrangementOptions,
   ArrangementReport,
@@ -533,6 +535,22 @@ export function arrangeIndependentParts(source: ScoreProject, options: Arrangeme
   } : interludeContext;
   const draft = arrangeMaterial(material, leadPartId === options.leadPartId ? options : { ...options, leadPartId },
     context, protectedSpans.length ? source : material);
+  if (options.ensemble?.Solo === 2 && options.preset === 'solo-satb' && options.engine !== 'written-choir') {
+    const prior = new Set(inspectArrangement(draft).warnings);
+    relayLead(draft);
+    const { report } = draft.arrangement!;
+    const inspection = inspectArrangement(draft);
+    draft.arrangement!.report = { ...report, ...inspection, changes: report.changes,
+      warnings: [...new Set([...report.warnings.filter(w => !prior.has(w)), ...inspection.warnings])] };
+  }
+  if (options.preset === 'solo-satb' && options.engine !== 'written-choir' &&
+      (options.vocalWriting || options.ensemble?.Solo === 2)) {
+    const lead = draft.parts.filter(p => p.role === 'lead').length > 1 ? 'Solo A/B' : 'Solo';
+    const choir = draft.parts.filter(p => p.role === 'harmony' || p.role === 'bass')
+      .map(p => p.shortName[0]).join('');
+    const kit = draft.parts.some(p => p.role === 'percussion') ? '+VP' : '';
+    draft.title = draft.title.replace(/ · Solo\+[SATB]+(\+VP)?$/, ` · ${lead}+${choir}${kit}`);
+  }
   if (ownership && (ownership.intervals.length || ownership.branchPhrases.length)) {
     const report = draft.arrangement!.report;
     report.leadOwnership = {
@@ -577,13 +595,33 @@ function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, inte
   if (options.preset === 'solo-satb') {
     const engines = { 'source-chant': arrangeSourceChant, 'open-chant': arrangeSourceChant,
       'jazz-ballad': arrangeJazzBallad, groove: arrangeGroove, lyrical: arrangeLyrical, v2: arrangeSoloSatb };
-    const base = engines[options.engine ?? 'v2'](source, options);
+    const sketch = !!options.vocalWriting && !!options.leadPartId && vocalSketch(source,options.leadPartId);
+    const lead = sketch && source.parts.find(p => p.id === options.leadPartId);
+    const material = lead ? { ...source, chords:sketchHarmony(source,lead) } : source;
+    if (sketch && !material.chords.length)
+      throw Error('只有念白，无法推断和弦。请先提供旋律或和弦。');
+    const base = sketch && (options.engine ?? 'v2') === 'v2'
+      ? arrangeSoloSatb(material,options,undefined,'continuity')
+      : engines[options.engine ?? 'v2'](material, options);
+    if (sketch) {
+      base.arrangement!.report.changes.push('原稿没有伴奏，和弦与低音按人声旋律推断，念白只参与节奏。');
+      base.arrangement!.report.warnings.push('和弦和低音为编配建议，请核对原曲。');
+    }
     const project = arrangeDivisi(base, options.divisi ?? [], source);
-    if (options.vpSourceId) {
-      const vp = vocalPercussionPart(source, project, options.vpSourceId, options.difficulty);
+    const vp = options.vocalWriting ? ensembleVP(source,project,options,sketch)
+      : options.vpSourceId ? vocalPercussionPart(source,project,options.vpSourceId,options.difficulty) : undefined;
+    if (vp) {
       project.parts.push(vp);
       project.arrangement!.options.percussion = true;
-      project.arrangement!.report.changes.push('VP 从所选鼓谱保留底鼓、反拍和镲片重音，同时出现的鼓件简化为一个可发出的音节。');
+      project.arrangement!.report.changes.push(options.vpSourceId
+        ? 'VP 从所选鼓谱保留底鼓、反拍和镲片重音，同时出现的鼓件简化为一个可发出的音节。'
+        : '没有鼓轨，VP 是根据低音和人声起音补写的节奏建议。');
+    }
+    if (options.vocalWriting) {
+      for (const part of project.parts) if (part.role!=='percussion') {
+        part.program=54;
+        part.instrument='pop_voice';
+      }
     }
     if (options.engine === 'groove' && options.vocalSplit === 'upper' && project.parts.some(p => p.id === 'voice-s2')) {
       const choir = project.parts.filter(p => p.role === 'harmony' || p.role === 'bass')

@@ -389,7 +389,7 @@ export interface ArrangementPlan {
 
 export type ChoirVoice = 'S' | 'A' | 'T' | 'B';
 export interface EnsembleProfile {
-  Solo: 1;
+  Solo: 1 | 2;
   S: number;
   A: number;
   T: number;
@@ -407,6 +407,8 @@ export interface ArrangementOptions {
   /** Resolved inputs only. Reopening never reruns the recommendation policy. */
   ensemble?: EnsembleProfile;
   policy?: 'local-1';
+  /** Explicit opt-in on new drafts. Historical versions retain their writing. */
+  vocalWriting?: 'ensemble-1';
   upperMelody?: boolean;
   trimIntroBars?: number;
   /** Additional singers within each SATB section. */

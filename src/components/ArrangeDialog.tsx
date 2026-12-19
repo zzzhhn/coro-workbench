@@ -198,6 +198,7 @@ export default function ArrangeDialog({
       (options.preset !== currentOptions.preset ||
         options.transpose !== currentOptions.transpose ||
         options.leadPartId !== currentOptions.leadPartId ||
+        (profile.Solo !== (currentOptions.ensemble?.Solo ?? 1)) ||
         String(options.divisi ?? []) !== String(currentOptions.divisi ?? []) ||
         Boolean(options.vpSourceId) !== Boolean(currentOptions.vpSourceId))
     ) {
@@ -241,6 +242,7 @@ export default function ArrangeDialog({
       const divisi = options.divisi?.filter(v=>value[v]>1);
       const vpSourceId = value.VP ? options.vpSourceId ?? drums[0]?.id : undefined;
       setOptions({ ...options, ensemble:value, divisi, vpSourceId, percussion:!!vpSourceId,
+        assignGroupResponse:value.Solo === 2 ? undefined : options.assignGroupResponse,
         vocalSplit:divisi?.includes('S') ? options.vocalSplit : undefined,
         sopranoRelay:divisi?.includes('S') ? options.sopranoRelay : undefined });
     }
@@ -423,7 +425,9 @@ export default function ArrangeDialog({
           <div><strong>{followRecommendation ? '推荐' : previous ? '当前设置' : '自选'} · {arrangementMethods[engine]}</strong>
             {!followRecommendation && <button className="text-button" onClick={()=>useSuggested(recommendation)}>采用推荐方式</button>}</div>
           <p>{explainDraft(options,analysis)}</p>
-          {!!profile.VP && !drums.length && <p>没有可用鼓轨，本次不另写 VP。</p>}
+          {profile.Solo === 2 && <p>Solo A、B 在换气处接唱同一条主旋律。没有合适的交接处时保留独唱。</p>}
+          {!!profile.VP && !drums.length && <p>{options.percussion && options.vocalWriting
+            ? '没有鼓轨，按人声重音和低音写一条 VP 建议。' : '没有可用鼓轨，本次不另写 VP。'}</p>}
           {analysis.layered && !options.vocalSplit && <p>{options.upperMelody ? '主唱取高声线，原谱保留其他叠唱。' : '主旋律含叠唱，请先试听。'}</p>}
           {(['S','A','T','B'] as const).some(v=>profile[v]>1) &&
             <p>{options.divisi?.length
@@ -470,7 +474,7 @@ export default function ArrangeDialog({
           </p>
         )}
         {project.source.kind === 'audio' && lead?.id === 'game-vocals' && options.preset === 'solo-satb' &&
-          project.source.analysis?.groupResponses?.length === 1 && !ownership?.intervals.length && (
+          profile.Solo === 1 && project.source.analysis?.groupResponses?.length === 1 && !ownership?.intervals.length && (
           <section className="choir-confirm"><label><input type="checkbox" disabled={locked}
             checked={!!options.assignGroupResponse} onChange={e=>{ stopPreview.current?.();
               setOptions({...options,assignGroupResponse:e.target.checked}); }}/>

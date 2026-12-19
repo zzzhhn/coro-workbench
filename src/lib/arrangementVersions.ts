@@ -60,14 +60,21 @@ function restoreNotes(old: NoteEvent[], generated: NoteEvent[], ranges: Interval
   });
 }
 
-function musicalContent(project: ScoreProject) {
-  return JSON.stringify(project.parts.map(p => [
-    p.id, p.program, p.clef, p.notes.map(({ id: _id, ...event }) => event),
-  ]));
+// A copy assigns new event IDs. Compare the endpoints of ties and slurs
+// within their part, not the random IDs or just the presence of a line.
+export function musicalContent(project: ScoreProject) {
+  return settingsKey(project.parts.map(p => {
+    const index = new Map(p.notes.map((n, i) => [n.id, i]));
+    const link = (id?: string) => id === undefined ? undefined : index.get(id) ?? id;
+    return [p.id, p.program, p.instrument, p.clef,
+      p.notes.map(({ id: _id, tieTo, slurTo, ...event }) => ({
+        ...event, tieTo: link(tieTo), slurTo: link(slurTo),
+      }))];
+  }));
 }
 
 // A .coro round trip drops undefined switches and may reorder object keys.
-function settingsKey(value: ArrangementOptions) {
+function settingsKey(value: unknown) {
   return JSON.stringify(value, (_, item) => item && typeof item === 'object' && !Array.isArray(item)
     ? Object.fromEntries(Object.keys(item).sort().map(k => [k,item[k]])) : item);
 }
@@ -170,9 +177,14 @@ export function generateArrangementVersion(source: ScoreProject, options: Arrang
     const transfer = <T extends { start: number; duration: number }>(events: T[]) =>
       projectEvents(lockedEvents(events, ranges), alignment);
     next.chords = restoreEvents(transfer(current.chords), next.chords, mappedRanges);
+    const heldLead = transfer(leadLine(current));
+    // A handoff may move on a new take. The full release in the other
+    // singer's locked line must also reserve that time in this one.
+    const leadRanges = union([...mappedRanges, ...heldLead.map(n => ({start:n.start, end:n.start+n.duration}))]);
     for (const part of next.parts) {
       const old = current.parts.find(p => p.id === part.id)!;
-      part.notes = restoreNotes(transfer(old.notes), part.notes, mappedRanges);
+      part.notes = restoreNotes(transfer(old.notes), part.notes,
+        part.role === 'lead' && options.ensemble?.Solo === 2 ? leadRanges : mappedRanges);
     }
     draft.locks = mappedRanges.map(({ start, end }) => ({ first: Math.round(start / bar) + 1, last: Math.round(end / bar) }));
     const report = inspectArrangement(next);
@@ -246,15 +258,13 @@ function verifyDraft(source: ScoreProject, project: ScoreProject, current?: Scor
     if (slot < 0) throw Error('缩短段落会删去主唱，请保留原谱长度。');
     return { ...n, midi:n.midi + o.transpose, start:n.start + (slot-i)*bar };
   });
-  const solo = project.parts.find(p => p.role === 'lead')!;
   if (current?.arrangement?.locks?.length && meta.locks?.length) {
     const rangeOf = (lock: MeasureLock) => ({ start: (lock.first - 1) * bar, end: lock.last * bar });
-    const old = current.parts.find(part => part.id === solo.id)!;
-    const accepted = lockedEvents(old.notes, current.arrangement.locks.map(rangeOf));
+    const accepted = lockedEvents(leadLine(current), current.arrangement.locks.map(rangeOf));
     expected = restoreEvents(projectEvents(accepted, align(current, project)), expected, meta.locks.map(rangeOf));
   }
   expected = expected.filter(sounding).sort((a,b)=>a.start-b.start);
-  const actual = [...solo.notes, ...groupMelody(source, project)].filter(sounding).sort((a,b)=>a.start-b.start);
+  const actual = [...leadLine(project), ...groupMelody(source, project)].filter(sounding).sort((a,b)=>a.start-b.start);
   if (expected.length !== actual.length || expected.some((n,i) => n.midi !== actual[i].midi || n.vocalDelivery !== actual[i].vocalDelivery ||
       Math.abs(n.start-actual[i].start)>1e-5 || Math.abs(n.duration-actual[i].duration)>1e-5 ||
       (n.lyric ?? '') !== (actual[i].lyric ?? ''))) throw Error('主旋律与原谱未对齐，请先确认主旋律声部。');
@@ -269,11 +279,16 @@ function verifyDraft(source: ScoreProject, project: ScoreProject, current?: Scor
   if (current?.arrangement?.locks?.length && !meta.locks?.length) throw Error('编配未能保留锁定范围。');
 }
 
+// A relay still owns exactly one melody, including spoken syllables.
+function leadLine(project: ScoreProject) {
+  return project.parts.filter(p => p.role === 'lead').flatMap(p => p.notes);
+}
+
 // Rank comparable performances locally. A small difference in note density is
 // insufficient evidence to discard the source-backed musical recommendation.
 function rehearsalCost(project: ScoreProject) {
   const report = project.arrangement!.report;
-  const melody = project.parts.find(p => p.role === 'lead')!.notes.filter(sounding);
+  const melody = leadLine(project).filter(sounding);
   const onsets = new Set(melody.map(n => Math.round(n.start*48)));
   let cost = report.ranges.reduce((total,r)=>total+r.violations*10,0)
     + (report.breathing ?? []).reduce((total,r)=>total+r.phrasesOverTarget*2,0);

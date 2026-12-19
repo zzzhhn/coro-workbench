@@ -3,6 +3,7 @@ import { readComping } from './jazzComping';
 import { readPhraseGroove } from './phraseGroove';
 import { hasVocalReplies } from './vocalReplies';
 import { hasPitch } from './vocalDelivery';
+import { vocalSketch, writtenAnswers } from './vocalSketch';
 import { metronomeGrid } from './audio';
 import { mapArrangementBeat } from './arrangementForm';
 import { initialArrangementOptions, isSourceChant } from './arrangementDefaults';
@@ -31,16 +32,16 @@ export function choirFor(previous?: ArrangementOptions): EnsembleProfile {
   try {
     const saved = JSON.parse(localStorage.getItem(key) ?? 'null');
     if (validEnsemble(saved))
-      return { Solo: 1, S: saved.S, A: saved.A, T: saved.T, B: saved.B, VP: saved.VP };
+      return { Solo: saved.Solo, S: saved.S, A: saved.A, T: saved.T, B: saved.B, VP: saved.VP };
   } catch {
     /* Local preferences are optional. */
   }
   return { ...smallChoir };
 }
 export function rememberChoir(profile: EnsembleProfile) {
-  const { S, A, T, B, VP } = profile;
+  const { Solo, S, A, T, B, VP } = profile;
   try {
-    localStorage.setItem(key, JSON.stringify({ Solo: 1, S, A, T, B, VP }));
+    localStorage.setItem(key, JSON.stringify({ Solo, S, A, T, B, VP }));
   } catch {
     /* private browsing */
   }
@@ -270,10 +271,15 @@ export function recommendDraft(
   const layers = o.engine === 'jazz-ballad' && (!!a.compingPart || o.balladPhrasing === 'phrase-groups') &&
     (ensemble.S > 1 || ensemble.A > 1 || ensemble.T > 1) && layeredPulse(project, lead);
   if (layers) o.balladPhrasing = 'vocal-layers';
+  const sketch = vocalSketch(project, lead.id);
+  const recording = !reliable && lead.role === 'lead' && !!project.source.analysis?.quality;
+  const voices = sketch || (writtenAnswers(project,lead.id).length > 0 && !layers) || recording;
+  if (voices) o.vocalWriting = 'ensemble-1';
+  if (sketch) o.engine = 'v2';
   const split = sectionsSATB.filter(
     (v) =>
       ensemble[v] > 1 &&
-      ((v === 'S' && (a.layered || a.hooks.length > 0 || layers)) ||
+      ((voices && v !== 'B') || (v === 'S' && (a.layered || a.hooks.length > 0 || layers)) ||
         (a.colour && (v === 'A' || v === 'T')) ||
         (v === 'B' && a.inversions >= 3 && !a.rhythm)),
   );
@@ -286,12 +292,14 @@ export function recommendDraft(
   if (ensemble.VP && a.drums) {
     o.percussion = true;
     o.vpSourceId = a.drums.id;
-  }
+  } else if (ensemble.VP && sketch) o.percussion = true;
   if (reliable && a.intro) o.trimIntroBars = a.intro;
   return { ...o, ensemble, policy: 'local-1' as const };
 }
 
 export function explainDraft(o: ArrangementOptions, a: SongAnalysis) {
+  if (o.vocalWriting && o.engine === 'v2' && !a.chordChanges)
+    return '按主旋律与人声提示推断和弦和低音，优先保留有词的回答句。请试听和声走向。';
   if (o.engine === 'groove')
     return (
       [

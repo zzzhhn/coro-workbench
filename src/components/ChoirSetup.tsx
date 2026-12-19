@@ -28,9 +28,8 @@ export function ChoirSetup({ profile, disabled, onChange }: Props) {
               aria-label={labels[v] + '人数'}
               type="number"
               min={v === 'VP' ? 0 : 1}
-              max={v === 'VP' || v === 'Solo' ? 1 : 99}
+              max={v === 'VP' ? 1 : v === 'Solo' ? 2 : 99}
               step={1}
-              readOnly={v === 'Solo'}
               value={profile[v]}
               onChange={(e) => {
                 const value = e.target.valueAsNumber;

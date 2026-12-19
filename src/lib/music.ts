@@ -576,6 +576,7 @@ export function validateProject(project: ScoreProject): string[] {
       !optionalText(options.vpSourceId) ||
       (options.ensemble !== undefined && !validEnsemble(options.ensemble)) ||
       (options.policy !== undefined && options.policy !== 'local-1') ||
+      (options.vocalWriting !== undefined && options.vocalWriting !== 'ensemble-1') ||
       (options.upperMelody !== undefined && typeof options.upperMelody !== 'boolean') ||
       (options.sectionUnison !== undefined && typeof options.sectionUnison !== 'boolean') ||
       (options.trimIntroBars !== undefined && (!Number.isSafeInteger(options.trimIntroBars) || options.trimIntroBars < 1 || options.trimIntroBars > 2048)) ||
