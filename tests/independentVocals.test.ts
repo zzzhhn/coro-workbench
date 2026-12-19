@@ -69,6 +69,35 @@ describe('Independent voices in a real first draft', () => {
     expect(held!.velocity).toBeLessThan(top.velocity);
   });
 
+  it.each([0.5, 1, 1.5])('keeps a split foreground on the same singer around a short pad at %s', (at) => {
+    const { source, p, layer } = octave();
+    const singer = source.parts[0];
+    const copies = [0.5, 1, 1.5].map((start, i) => ({
+      ...singer.notes[1],
+      start,
+      id: 'm' + i,
+      duration: 0.5,
+    }));
+    singer.notes.splice(1, 1, ...copies);
+    p.parts[0] = structuredClone(singer);
+    layer.anchors = copies.filter((n) => n.start === at);
+    Object.assign(layer.notes[0], {
+      start: at,
+      duration: 0.5,
+      sourceStartMs: at * 600,
+      sourceEndMs: (at + 0.5) * 600,
+    });
+    expect(currentVocalLayers(source, singer)).toEqual([layer]);
+    assignDuets(source, p);
+    expect(shape(tune(p))).toEqual(shape(singer.notes));
+    const pickup = p.parts.find((v) => v.notes.some((n) => n.start === 0))!;
+    const high = p.parts.find((v) => v !== pickup)!;
+    expect(high.notes.filter((n) => n.start < 2).map((n) => n.start)).toEqual([0.5, 1, 1.5]);
+    expect(
+      pickup.notes.filter((n) => n.vocalTask === 'countervoice').map((n) => [n.start, n.duration]),
+    ).toEqual([[at, 0.5]]);
+  });
+
   it('never extrapolates a pad beyond its evidence or uses a stale register', () => {
     for (const invalid of ['wide', 'weak', 'swapped', 'missing', 'foreign', 'speech']) {
       const { source, layer } = octave();

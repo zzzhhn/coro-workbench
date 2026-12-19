@@ -11,9 +11,9 @@ import numpy as np
 import soundfile as sf
 from scipy.fft import rfft
 
-from .backing_spectrum import FPS
+from .backing_spectrum import FPS, pitch_at
 
-VERSION = 'stereo-registers-2'
+VERSION = 'stereo-registers-3'
 
 
 def record(report, registers):
@@ -49,8 +49,8 @@ def _slices(file, first, size, hop, frames, fft):
 
 
 def _peaks(spec, mix, rows, midi, scale):
-    """Interpolate the strongest actual peak near each of the six harmonics."""
-    bins = (440*scale) * 2**((midi[:, None]-69)/12) * np.arange(1, 7)
+    """Test six harmonics and the first two partials of a competing fifth."""
+    bins = (440*scale) * 2**((midi[:, None]-69)/12) * np.array([1, 2, 3, 4, 5, 6, 2/3, 4/3])
     radius = int(np.ceil(.034 * bins.max()))
     indices = np.rint(bins).astype(int)[:, :, None] + np.arange(-radius, radius+1)
     indices = np.clip(indices, 1, spec.shape[-1]-2)
@@ -77,9 +77,18 @@ def _observe(spec, mix, rows, midi, scale):
     both = np.all(present[:, :2] & (relative[:, :2] > .14), axis=1) & (level > 1.e-3)
     # f,3f,5f distinguish a low fundamental from a subharmonic. The upper
     # candidate at 2f must have a corroborating 4f or 6f in its own position.
-    supported = present & (relative >= .075) & (abs(drift-drift[:, [0, 1]*3]) < .34)
-    coherent = supported & (abs(wide-wide[:, [0, 1]*3]) < .42)
+    supported = present[:, :6] & (relative[:, :6] >= .075) & (abs(drift[:, :6]-drift[:, [0, 1]*3]) < .34)
+    coherent = supported & (abs(wide[:, :6]-wide[:, [0, 1]*3]) < .42)
     series = np.any(coherent[:, 2::2], axis=1) & np.any(coherent[:, 3::2], axis=1)
+    # A fifth below f has its third partial at 2f. Reject an apparent
+    # upper octave if a stronger, identically placed lower series explains it.
+    related = (np.all(present[:, 6:], axis=1) & (abs(drift[:, 6]-drift[:, 1]) < .34)
+               & (abs(drift[:, 6]-drift[:, 7]) < .34) & (abs(wide[:, 6]-wide[:, 7]) < .35))
+    # Test the matching spatial channel: the foreground's own second
+    # harmonic shares this bin and can dominate the combined magnitude.
+    voice = np.where((mid[:, 1] > mid[:, 0])[:, None], mid, side)
+    fifth = related & (voice[:, 6] > voice[:, 1]) & (voice[:, 7] > .35*voice[:, 1])
+    both &= ~fifth
     # Decide which layer is foreground only after finding both. A higher
     # pitch in the sides does not displace a centred lower melody.
     upper = mid[:, 1] > mid[:, 0]
@@ -98,10 +107,14 @@ def _observe(spec, mix, rows, midi, scale):
               & (np.where(upper, wide[:, 2]-wide[:, 5], wide[:, 5]-wide[:, 2]) > .23))
     independent = ((abs(drift[:, 0]-drift[:, 1]) > .065)
                    | (thirds & (abs(drift[:, 2]-drift[:, 5]) > .065)))
+    # A double-tracked singer can widen for part of the same held vowel.
+    # Keep following the observed centre only while its own overtone,
+    # both harmonic series and the dominance margin remain measurable.
+    sustain |= both & series & (mid[r, principal] > 1.2*mid[r, pad])
     return both, series, position, independent, upper, sustain
 
 
-def measure(vocals, original, notes, grid, check=lambda: None):
+def measure(vocals, original, notes, grid, check=lambda: None, *, contour=None):
     """Test both possible registers of each sung event on the recording clock."""
     origin, beat = grid['offsetSeconds'], 60/grid['bpm']
     with sf.SoundFile(vocals) as voice, sf.SoundFile(original) as mix:
@@ -135,7 +148,12 @@ def measure(vocals, original, notes, grid, check=lambda: None):
                 continue
             signals = [_slices(f, i*hop, size, hop, span, fft) for f in (voice, mix)]
             measured[rows+i, cols] = np.stack(_observe(*signals, rows, cols+40, fft/rate), axis=1)
-    return _regions(measured)
+    # Four hops per window, unlike the centred and padded backing spectrum.
+    # Compare the isolated voice at the centre of the actual recorded slice.
+    lead_pitch = None
+    if contour is not None and len(contour['time']):
+        lead_pitch = pitch_at(contour, (np.arange(count)+2)/FPS)
+    return _regions(measured, lead_pitch)
 
 
 def _continuation(sustain, i, j):
@@ -149,24 +167,39 @@ def _continuation(sustain, i, j):
     return (np.flatnonzero(sustain[left:right]) + left).tolist()
 
 
-def _paired_runs(hits, continuous):
+def _paired_runs(hits, continuous, series):
     """An effect can narrow the sound without changing either singer.
-    Bridge only when BOTH series and centre direction persist throughout.
+    Bridge only while both tones and centre persist throughout. An
+    overtone may drop below the noise floor for one analysis window.
     Such frames do not become independent votes for the pair."""
-    gaps = [k for k in np.flatnonzero(np.diff(hits) > FPS*.24)+1
-            if not continuous[hits[k-1]+1:hits[k]].all()]
+    gaps = []
+    for k in np.flatnonzero(np.diff(hits) > FPS*.24)+1:
+        i, j = hits[k-1], hits[k]
+        witnesses = np.flatnonzero(series[i:j+1])
+        if (not continuous[i+1:j].all() or not len(witnesses)
+                or np.diff(witnesses, prepend=0, append=j-i).max() > 4):
+            gaps.append(k)
     return np.split(hits, gaps)
 
 
-def _regions(measured):
+def _regions(measured, lead_pitch=None):
     out = []
     for k in range(measured.shape[1]):
         both, series, position, independent, upper, sustain = measured[:, k].T
         for high in (False, True):
             active = both & position & (upper == high)
             hits = np.flatnonzero(active)
-            continuous = both & series & sustain & (upper == high)
-            for group in _paired_runs(hits, continuous):
+            if not len(hits):
+                continue
+            main, support = (k+52, k+40) if high else (k+40, k+52)
+            foreground = sustain & (upper == high)
+            if lead_pitch is not None:
+                # A separated voice can corroborate a masked centre, but
+                # cannot start a pair, count as another vote or reverse it.
+                agrees = (abs(lead_pitch-main) < .55) & both & series & independent
+                foreground |= agrees & (~position | (upper == high))
+            continuous = both & foreground
+            for group in _paired_runs(hits, continuous, series):
                 if len(group) < .36*FPS:
                     continue
                 i, j = group[0], group[-1]+1
@@ -176,13 +209,12 @@ def _regions(measured):
                 if (j-i < .5*FPS or len(group) < .4*(j-i) or np.mean(both[i:j]) < .68
                         or series[group].sum() < .28*len(group) or distinct.sum() < max(3, .12*len(group))):
                     continue
-                main, support = (k+52, k+40) if high else (k+40, k+52)
                 # Frame indices stay local to this analysis. Each resulting
                 # note gets only the evidence actually inside its own span.
                 frames = dict(supportFrames=(np.flatnonzero(both[i:j])+i).tolist(),
                               pairedFrames=group.tolist(), distinctFrames=group[distinct].tolist())
                 out.append(dict(start=round((int(i)+1.5)/FPS, 4), end=round((int(j)+1.5)/FPS, 4),
-                                frames=frames, centre=_continuation(sustain & (upper == high), i, j),
+                                frames=frames, centre=_continuation(foreground, i, j),
                                 main=main, support=support, pairedFrames=len(group),
                                 distinctFrames=int(distinct.sum()), supportFrames=int(both[i:j].sum())))
     return sorted(out, key=lambda item: item['start'])
@@ -245,12 +277,55 @@ def _pair(region, lo, hi, guide):
     return {**pair, 'start': lo, 'end': hi, 'guide': guide}
 
 
+def _editable(n, linked, region):
+    return (n.get('origin') == 'transcribed' and n.get('vocalDelivery') != 'spoken'
+            and n['id'] not in linked and not n.get('lyric') and not n.get('tieTo') and not n.get('slurTo')
+            and not n.get('ornament') and not n.get('graceBefore') and n.get('velocity', 1) > 0
+            and n.get('midi') in (region['main'], region['support']))
+
+
+def _connected(n, m, timing, beat):
+    """Both notation and recording must be continuous. Never leap over a rest."""
+    gap = (m['start']-n['start']-n['duration'])*beat
+    actual = timing[m['id']]['sourceStartSeconds']-timing[n['id']]['sourceEndSeconds']
+    return max(abs(gap), abs(actual)) < 4/FPS
+
+
+def _extend(anchors, notes, timing, region, linked, origin, beat):
+    """Keep the same singer through a split vowel, including a later solo
+    release. Never extend the second voice or touch a different word."""
+    active = set(anchors)
+    for step in (-1, 1):
+        current = None
+        for note in notes[::step]:
+            if note['id'] in anchors:
+                current = note
+                continue
+            if not current:
+                continue
+            left, right = (current, note) if step == 1 else (note, current)
+            row = timing[note['id']]
+            t, u = row['sourceStartSeconds'], row['sourceEndSeconds']
+            start, stop = origin+note['start']*beat, origin+(note['start']+note['duration'])*beat
+            if (not _editable(note, linked, region) or not _connected(left, right, timing, beat)
+                    or min(u, stop)-max(t, start) < 4/FPS
+                    or not _continues(region, t, u) or not _continues(region, start, stop)):
+                current = None
+                continue
+            active.add(note['id'])
+            current = note
+    return active
+
+
 def reconcile(notes, clock, grid, regions, backing):
     """Keep attacks and lyrics intact. Only strong, sustained evidence can
     reassign an event's register. A conflicting ad lib needs review."""
     timing = {e['noteId']: e for e in clock}
     audit = dict(version=VERSION, candidates=len(regions), pairs=[], changes=[])
     answer = [dict(n) for n in notes]
+    if any(n['id'] not in timing or timing[n['id']].get('fallback') for n in notes):
+        return answer, audit
+    ordered = sorted(answer, key=lambda n: n['start'])
     linked = {n.get(key) for n in notes for key in ('tieTo', 'slurTo')}
     origin, beat = grid['offsetSeconds'], 60/grid['bpm']
     used = set()
@@ -262,19 +337,16 @@ def reconcile(notes, clock, grid, regions, backing):
             continue
         candidates = []
         covered = 0.
-        for n in answer:
-            row = timing.get(n['id'])
-            if not row or row.get('fallback'):
-                break
+        for n in ordered:
+            row = timing[n['id']]
             t, u = row['sourceStartSeconds'], row['sourceEndSeconds']
             overlap = min(u, b)-max(t, a)
-            if overlap <= 0 or overlap < .25*(u-t):
+            if overlap <= 0:
                 continue
-            if (n.get('origin') != 'transcribed' or n.get('vocalDelivery') == 'spoken'
-                    or n['id'] in linked or n.get('lyric') or n.get('tieTo') or n.get('slurTo')
-                    or n.get('ornament') or n.get('graceBefore') or n.get('velocity', 1) <= 0
-                    or n.get('midi') not in (region['main'], region['support'])):
-                break
+            if not _editable(n, linked, region):
+                if overlap >= .25*(u-t):
+                    break
+                continue
             if n['midi'] != region['main'] and overlap < .54*(u-t) and not _continues(region, t, u):
                 continue
             start = origin+n['start']*beat
@@ -285,6 +357,7 @@ def reconcile(notes, clock, grid, regions, backing):
         else:
             if covered < .57*(b-a) or any(p['end'] > a for p in audit['pairs']):
                 continue
+            anchored = set()
             for lo, hi, guide in spans:
                 if guide['id'] in used:
                     continue
@@ -301,10 +374,17 @@ def reconcile(notes, clock, grid, regions, backing):
                 if not pair:
                     continue
                 for n in active:
-                    assigned[n['id']] = region['main']
-                    if n['midi'] != region['main']:
-                        audit['changes'].append(dict(noteId=n['id'], before=n['midi'], after=region['main']))
-                        n['midi'] = region['main']
+                    anchored.add(n['id'])
                 used.add(guide['id'])
                 audit['pairs'].append({**pair, 'anchors': [n['id'] for n in active]})
+            if not anchored:
+                continue
+            foreground = _extend(anchored, ordered, timing, region, linked, origin, beat)
+            for n in ordered:
+                if n['id'] not in foreground or assigned.get(n['id'], region['main']) != region['main']:
+                    continue
+                assigned[n['id']] = region['main']
+                if n['midi'] != region['main']:
+                    audit['changes'].append(dict(noteId=n['id'], before=n['midi'], after=region['main']))
+                    n['midi'] = region['main']
     return answer, audit

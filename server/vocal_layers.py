@@ -11,7 +11,7 @@ from collections import Counter
 
 import numpy as np
 
-from .backing_spectrum import BASE, FPS, TOP
+from .backing_spectrum import BASE, FPS, TOP, pitch_at
 from .branch_score_review import VERSION as PAIR_VERSION
 from .storage import read_json
 
@@ -35,15 +35,7 @@ def _anchors(notes, start, end):
 def _sample(path, count):
     """FCPE at the spectral centres. Never interpolate across unvoiced gaps."""
     with np.load(path, allow_pickle=False) as data:
-        times, f0, activation = (data[k] for k in ('time', 'f0', 'activation'))
-    if (not len(times) or times.ndim != 1 or times.shape != f0.shape or f0.shape != activation.shape
-            or not np.isfinite(times).all() or np.any(np.diff(times) <= 0)):
-        raise ValueError('Invalid pitch clock')
-    grid = np.arange(count)/FPS
-    idx = np.clip(np.searchsorted(times, grid), 0, len(times)-1)
-    idx -= (idx > 0) & (np.abs(times[idx]-grid) > np.abs(times[idx-1]-grid))
-    voiced = (np.abs(times[idx]-grid) <= .015) & (activation[idx] >= .5) & (f0[idx] > 0)
-    return np.where(voiced, 69+12*np.log2(np.maximum(1, f0[idx])/440), np.nan)
+        return pitch_at(data, np.arange(count)/FPS)
 
 
 def _observe(n, side, lead, tracks, contours, floor, origin, beat):
@@ -143,7 +135,9 @@ def _pads(registers, melody, backing, pair):
     """The independently observed part of a pad, not a transposed lead.
     Retain the guide identity even if its printed note began earlier."""
     from .vocal_registers import VERSION as register_version
-    if not registers or registers.get('version') != register_version:
+    # Earlier sealed evidence uses the same per-note anchors. Reopening
+    # that analysis should not silently erase its recorded backing line.
+    if not registers or registers.get('version') not in (register_version, 'stereo-registers-2'):
         return []
     raw = {n['id']: n for n in pair['backing']}
     result = []

@@ -239,3 +239,115 @@ def test_width_flicker_is_not_a_breath(interruption, expected):
     assert len(spans) == expected
     assert sum(r['pairedFrames'] for r in spans) == 36
     assert all(r['main'] == 52 for r in spans)
+
+
+def test_a_lower_fifth_can_put_its_third_partial_in_the_octave_bin(tmp_path):
+    """The lead and this harmony both have a partial near 2f. Nobody sings 2f."""
+    rate = 16000
+    t = np.arange(rate*3)/rate
+    def voice(frequency, amplitudes, speed):
+        phase = np.cumsum(2*np.pi*frequency/rate * (1 + .012*np.sin(2*np.pi*speed*t)))
+        return sum(a*np.sin((k+1)*phase) for k, a in enumerate(amplitudes))
+
+    lead = voice(220, [.15, .064, .07, .023, .02, .01], 5.3)
+    lower = voice(220*2/3, [.14, .058, .065, .03, .02, .01], 4.2)
+    stereo = np.stack([lead+lower, .96*lead-.72*lower], axis=1)
+    for f in ('vox.wav', 'mix.wav'):
+        sf.write(tmp_path/f, stereo, rate)
+    notes, clock = line(57)
+    regions = measure(tmp_path/'vox.wav', tmp_path/'mix.wav', notes, GRID)
+    assert not reconcile(notes, clock, GRID, regions, [dict(BACKING[0], midi=69)])[1]['pairs']
+
+
+@pytest.mark.parametrize('split', ['detuning', 'moving', 'solo', 'short-pad'])
+@pytest.mark.parametrize('high', [False, True])
+def test_follow_the_singer_across_note_boundaries_without_extending_the_pad(split, high):
+    from server.vocal_registers import _regions
+    # 3 s at 25 Hz. Each half of the centre line was decoded separately.
+    # The other singer has a different syllable count and release.
+    data = np.ones((75, 1, 6), dtype=bool)
+    data[:, 0, 4] = high
+    if split == 'detuning':
+        data[:37, 0, 3] = False
+    elif split == 'moving':
+        data[22:48, 0, 2] = False
+        data[np.arange(23, 48, 5), 0, 1] = False
+    elif split == 'solo':
+        data[36:, 0, :4] = False
+    else:
+        data[:31, 0, :4] = False
+        data[47:, 0, :4] = False
+    main, support = (52, 40) if high else (40, 52)
+    melody = [dict(id=f'm{i}', midi=support, start=3*i, duration=3, origin='transcribed') for i in range(2)]
+    clock = [dict(noteId=f'm{i}', sourceStartSeconds=1.5*i, sourceEndSeconds=1.5*(i+1)) for i in range(2)]
+    guides = [dict(id=f'p{i}', midi=support, start=3*i, duration=3,
+                   sourceStartMs=i*1500, sourceEndMs=(i+1)*1500) for i in range(2)]
+    fixed, evidence = reconcile(melody, clock, dict(GRID, offsetSeconds=0), _regions(data), guides)
+    assert fixed == [dict(n, midi=main) for n in melody]
+    assert all(pair['distinctFrames'] >= 3 for pair in evidence['pairs'])
+    assert len(evidence['changes']) == 2
+    if split in ('detuning', 'solo'):
+        assert len(evidence['pairs']) == 1
+        assert evidence['pairs'][0]['guide']['id'] == ('p1' if split == 'detuning' else 'p0')
+
+
+@pytest.mark.parametrize('barrier', ['gap', 'manual', 'spoken', 'other', 'opposite', 'no centre'])
+def test_a_local_register_decision_does_not_rewrite_the_next_phrase(barrier):
+    from server.vocal_registers import _regions
+    data = np.ones((76, 1, 6), dtype=bool)
+    data[25:, 0, :4] = False
+    notes = [dict(id=f'm{i}', start=2*i, duration=2, midi=40, origin='transcribed') for i in range(3)]
+    if barrier == 'manual':
+        notes[1]['origin'] = 'manual'
+    elif barrier == 'spoken':
+        notes[1]['vocalDelivery'] = 'spoken'
+    elif barrier == 'other':
+        notes[1]['midi'] = 42
+    elif barrier == 'gap':
+        notes[1]['start'] += .75
+        notes[1]['duration'] -= .75
+    elif barrier == 'opposite':
+        data[25:, 0, 4] = False
+    else:
+        data[25:, 0, 5] = False
+    times = [dict(noteId=n['id'], sourceStartSeconds=n['start']/2,
+                  sourceEndSeconds=(n['start']+n['duration'])/2) for n in notes]
+    guide = [dict(id='pad', start=0, duration=2, midi=40, sourceStartMs=0, sourceEndMs=1000)]
+    result, audit = reconcile(notes, times, dict(GRID, offsetSeconds=0), _regions(data), guide)
+    assert result[0]['midi'] == 52 and result[1:] == notes[1:]
+    assert len(audit['pairs']) == 1
+
+
+def test_an_isolated_pitch_may_trace_but_never_create_or_reverse_a_pair():
+    from server.vocal_registers import _regions
+
+    # The mix changes halfway through. The second half has clear stereo
+    # separation. The first has two distinct tunings but a masked centre.
+    data = np.ones((75, 1, 6), dtype=bool)
+    data[:45, 0, 2] = False
+    data[:45, 0, 4:] = False
+    contour = np.full(75, 52.)
+    assert min(_regions(data)[0]['centre']) == 45
+    matched, = _regions(data, contour)
+    assert min(matched['centre']) == 0
+    assert matched['pairedFrames'] == matched['distinctFrames'] == 30
+    assert min(_regions(data, np.full(75, 40.))[0]['centre']) == 45
+    for missing in (0, 1, 3):
+        drop = data.copy()
+        drop[:45, 0, missing] = False
+        assert min(_regions(drop, contour)[0]['centre']) == 45
+    reverse = data.copy()
+    reverse[:45, 0, 2] = True
+    assert min(next(r for r in _regions(reverse, contour) if r['main'] == 52)['centre']) == 45
+    data[:, 0, 2] = False
+    assert _regions(data, contour) == []
+
+
+def test_contour_observations_are_local_and_never_interpolated():
+    from server.backing_spectrum import pitch_at
+    c = dict(time=np.array([.08, .12, .16, .27]), f0=np.array([220., 440., 330., 220.]),
+             activation=np.array([1., .3, 1., 1.]))
+    samples = pitch_at(c, np.arange(2, 8)/25)
+    assert samples[[0, 5]].tolist() == [57, 57]
+    assert np.isnan(samples[[1, 3, 4]]).all()
+    assert samples[2] == pytest.approx(64, abs=.03)

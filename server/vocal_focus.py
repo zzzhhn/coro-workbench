@@ -557,7 +557,8 @@ def resolve_foreground(directory, project, request, status):
             try:
                 backing = decoded['source']['analysis'][branch.FIELD]['backing']
                 regions = vocal_registers.measure(directory/'stem-vocals.wav', directory/'analysis.wav',
-                                                  notes+backing, info['rhythm'], status.check_cancelled)
+                                                  notes+backing, info['rhythm'], status.check_cancelled,
+                                                  contour=contour)
                 notes, registers = vocal_registers.reconcile(notes, clock, info['rhythm'], regions, backing)
                 vocal_registers.record(report, registers)
                 analysis['quality']['stereoRegisterVersion'] = registers['version']

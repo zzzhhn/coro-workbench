@@ -23,6 +23,19 @@ BASE, TOP = 36, 88
 WINDOW_FN = np.hanning(WINDOW).astype(np.float32)
 
 
+def pitch_at(contour, grid):
+    """Nearest voiced observations on the recording clock, never across a gap."""
+    times, f0, activation = (contour[k] for k in ('time', 'f0', 'activation'))
+    if (times.ndim != 1 or not len(times) or times.shape != f0.shape or f0.shape != activation.shape
+            or not np.isfinite(times).all() or np.any(np.diff(times) <= 0)):
+        raise ValueError('Invalid pitch clock')
+    idx = np.clip(np.searchsorted(times, grid), 0, len(times)-1)
+    idx -= (idx > 0) & (np.abs(times[idx]-grid) > np.abs(times[idx-1]-grid))
+    voiced = ((np.abs(times[idx]-grid) <= .015) & (activation[idx] >= .5) & np.isfinite(activation[idx])
+              & (f0[idx] > 0) & np.isfinite(f0[idx]))
+    return np.where(voiced, 69+12*np.log2(np.maximum(1, f0[idx])/440), np.nan)
+
+
 def _spectrum(samples, check):
     """Interpolate actual local peaks, so a loud note doesn't fill adjoining bins."""
     frames = np.lib.stride_tricks.sliding_window_view(

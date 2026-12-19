@@ -280,7 +280,25 @@ function continueRegister(
   );
   if (!current) return false;
   const other = leads.find((v) => v !== current)!;
-  const main = current.notes.filter((m) => sounding(m) && m.start < stop - eps && end(m) > start + eps);
+  // One sustained vowel may have been decoded as several attacks. A
+  // shorter pad does not tell us to swap singers halfway through it.
+  const soundingNotes = current.notes.filter(sounding);
+  const joins = (a: NoteEvent, b: NoteEvent) =>
+    Math.abs(end(a) - b.start) < eps &&
+    hasPitch(a) &&
+    hasPitch(b) &&
+    a.midi === b.midi &&
+    !a.lyric &&
+    !b.lyric &&
+    !a.vocalTask &&
+    !b.vocalTask;
+  let first = soundingNotes.findIndex((m) => m.start < stop - eps && end(m) > start + eps);
+  if (first < 0) return false;
+  let last = first;
+  while (last + 1 < soundingNotes.length && soundingNotes[last + 1].start < stop - eps) last++;
+  while (first > 0 && joins(soundingNotes[first - 1], soundingNotes[first])) first--;
+  while (last + 1 < soundingNotes.length && joins(soundingNotes[last], soundingNotes[last + 1])) last++;
+  const main = soundingNotes.slice(first, last + 1);
   const keep = current.notes.filter((n) => !main.includes(n));
   const prior = keep.filter((n) => sounding(n) && end(n) <= main[0].start + eps).at(-1);
   const ids = new Set(main.map((m) => m.id));
