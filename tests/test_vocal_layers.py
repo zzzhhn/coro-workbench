@@ -127,6 +127,29 @@ def test_failure_of_optional_layers_does_not_erase_the_existing_sung_cues(tmp_pa
         backing_harmony.attach_phrases(tmp_path, p, {}, status)
 
 
+def test_stereo_register_reuses_only_the_heard_portion_of_the_pad():
+    from server.vocal_registers import VERSION, reconcile
+    main = line('hook', 0, 4, 60)
+    pad = line('pad', 0, 6, 60)
+    p, pair, signals, contours = example([main], [pad], frames=240)
+    region = dict(start=.35, end=1.96, main=72, support=60, pairedFrames=27, supportFrames=30,
+                  distinctFrames=12)
+    melody, registers = reconcile([main], [{'noteId': 'hook', 'sourceStartSeconds': 0,
+                                           'sourceEndSeconds': 2}], dict(bpm=120, offsetSeconds=0),
+                                  [region], [pad])
+    p['parts'][0]['notes'] = melody
+    assert registers['version'] == VERSION and melody[0]['midi'] == 72
+    data = decode(p, pair, signals, contours, registers=registers)
+    layer, = data['phrases']
+    assert layer['register'] == {'main': 72, 'distinctFrames': 12}
+    note, = layer['notes']
+    assert (note['id'], note['midi'], note['start'], note['duration']) == ('pad', 60, .75, 3.25)
+    assert layer['backingAnchors'][0]['duration'] == 6
+    assert layer['anchors'][0]['midi'] == 72
+    melody[0]['midi'] = 62
+    assert all('register' not in l for l in decode(p, pair, signals, contours, registers=registers)['phrases'])
+
+
 def test_signed_branch_job_and_pitch_clock_reach_arrangement_draft(tmp_path, monkeypatch):
     from server import backing_harmony, backing_phrases
     from server.branch_score_review import VERSION

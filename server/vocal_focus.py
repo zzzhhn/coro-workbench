@@ -551,6 +551,25 @@ def resolve_foreground(directory, project, request, status):
         if request.get('mode') == 'arrangement':
             from .group_response import group_entries
             harmony = next((p['notes'] for p in result['parts'] if p['id'] == 'harmony-backing'), [])
+            # A separator can put two voices in the same branch. Resolve
+            # the register *before* generating any dependent note anchors.
+            from . import vocal_registers
+            try:
+                backing = decoded['source']['analysis'][branch.FIELD]['backing']
+                regions = vocal_registers.measure(directory/'stem-vocals.wav', directory/'analysis.wav',
+                                                  notes+backing, info['rhythm'], status.check_cancelled)
+                notes, registers = vocal_registers.reconcile(notes, clock, info['rhythm'], regions, backing)
+                report['stereoRegisters'] = registers
+                analysis['quality']['stereoRegisterVersion'] = registers['version']
+                if registers['pairs']:
+                    analysis['transforms'].append(
+                        f"从立体声人声和伴唱分轨核对到 {len(registers['pairs'])} 处八度叠唱候选，"
+                        f"重新判定 {len(registers['changes'])} 个主唱音的音区。请对照原唱确认主次。")
+            except Cancelled:
+                raise
+            except (OSError, ValueError, KeyError, RuntimeError, TypeError, IndexError):
+                logging.exception('Stereo register evidence unavailable')
+                report['stereoRegisters'] = {'status': 'unavailable'}
             try:
                 groups = group_entries(notes, clock, harmony, directory/'stem-vocals.wav', levels[1][0],
                                        60/info['rhythm']['bpm'], status.check_cancelled)

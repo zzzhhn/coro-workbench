@@ -139,7 +139,35 @@ def _role(group, lead):
     return 'duet' if independent and paired >= .20*FPS else 'harmony'
 
 
-def decode(project, pair, tracks, contours, check=lambda: None):
+def _pads(registers, melody, backing, pair):
+    """The independently observed part of a pad, not a transposed lead.
+    Retain the guide identity even if its printed note began earlier."""
+    from .vocal_registers import VERSION as register_version
+    if not registers or registers.get('version') != register_version:
+        return []
+    raw = {n['id']: n for n in pair['backing']}
+    result = []
+    for span in registers['pairs']:
+        guide = span['guide']
+        a, b = guide['start'], _end(guide)
+        other = raw.get(guide['id'])
+        if (not other or span['support'] != other['midi'] or other.get('vocalDelivery') == 'spoken'
+                or a < other['start']-EPS or b > _end(other)+EPS or abs(span['main']-span['support']) != 12):
+            continue
+        anchors = _anchors(melody, a, b)
+        if (not anchors or any(n['id'] not in span['anchors'] or n['midi'] != span['main']
+                               or n.get('vocalDelivery') == 'spoken' for n in anchors)):
+            continue
+        note = dict(**guide, midi=span['support'], supportFrames=span['supportFrames'],
+                    pairedFrames=span['pairedFrames'], sourceStartMs=max(other['sourceStartMs'], round(1000*span['start'])),
+                    sourceEndMs=min(other['sourceEndMs'], round(1000*span['end'])))
+        result.append(dict(kind='duet', branch='backing', notes=[note], anchors=anchors,
+                           register=dict(main=span['main'], distinctFrames=span['distinctFrames']),
+                           backingAnchors=_anchors(backing, a, b)))
+    return result
+
+
+def decode(project, pair, tracks, contours, check=lambda: None, *, registers=None):
     grid = project['source']['analysis']['rhythm']
     origin, beat = grid['offsetSeconds'], 60/grid['bpm']
     lead, = [p for p in project['parts'] if p['role'] == 'lead']
@@ -147,7 +175,9 @@ def decode(project, pair, tracks, contours, check=lambda: None):
     melody = sorted((n for n in lead['notes'] if n.get('midi') is not None and n.get('velocity', 1) > 0),
                     key=lambda n: n['start'])
     floor = max(.15, float(np.percentile(tracks['vocals'].max(axis=1), 82))*.022)
-    phrases, withheld = [], Counter()
+    phrases = _pads(registers, melody, backing['notes'], pair)
+    reserved = {p['notes'][0]['id'] for p in phrases}
+    withheld = Counter()
     for side in ('lead', 'backing'):
         group = []
 
@@ -167,6 +197,9 @@ def decode(project, pair, tracks, contours, check=lambda: None):
         for i, n in enumerate(pair[side]):
             if i % 64 == 0:
                 check()
+            if n['id'] in reserved:
+                finish()
+                continue
             note, reason = _observe(n, side, melody, tracks, contours, floor, origin, beat)
             if reason:
                 withheld[reason] += 1
@@ -198,4 +231,8 @@ def analyze(directory, project, tracks, check):
     count = len(tracks['vocals'])
     contours = {side: _sample(directory / folder / 'vocals-fcpe.npz', count)
                 for side, folder in [('lead', 'branch-scores'), ('backing', 'backing')]}
-    return decode(project, pair, tracks, contours, check)
+    registers = None
+    if info['quality'].get('stereoRegisterVersion'):
+        register_report = read_json(directory/'quality-evidence.json')['foregroundPath']
+        registers = register_report.get('stereoRegisters')
+    return decode(project, pair, tracks, contours, check, registers=registers)
