@@ -109,6 +109,32 @@ describe('Independent voices in a real first draft', () => {
     expect([source, p.chords, bass]).toEqual(fixed);
   });
 
+  it.each(['held vowel', 'written text', 'response', 'range', 'lock'])(
+    'tries a nearby chord member on a generated top harmony only when safe (%s)',
+    (reason) => {
+      const { source, p, inner } = voicing();
+      inner.id = 'voice-s';
+      inner.roleSource = 'manual'; // The seat is fixed in the generated ensemble, the note is not.
+      inner.range = [60, 77];
+      for (const note of inner.notes) note.midi! += 12;
+      inner.notes[1].lyric = reason === 'written text' ? 'keep' : 'oo';
+      if (reason === 'response') inner.notes[1].vocalTask = 'upper-answer';
+      if (reason === 'range') p.arrangement!.options.ensemble!.ranges = { S: [70, 72] };
+      const before = clone(p.parts);
+      assignDuets(source, p, reason === 'lock' ? [{ start: 1.75, end: 2.5 }] : []);
+      if (reason !== 'held vowel') {
+        expect(p.parts).toEqual(before);
+        return;
+      }
+      expect(
+        line(p)
+          .filter((n) => n.vocalTask === 'recorded-lead')
+          .map((n) => n.midi),
+      ).toEqual([72]);
+      expect(inner.notes).toEqual(before[1].notes.map((n) => (n.id === 'b' ? { ...n, midi: 74 } : n)));
+    },
+  );
+
   it('protects an inner syllable even when the lock only covers its release', () => {
     const { source, p, inner } = voicing();
     inner.notes[1].duration = 3.5;
@@ -239,6 +265,34 @@ describe('Independent voices in a real first draft', () => {
       expect(currentVocalLayers(source, solo)).toEqual([]);
     },
   );
+
+  it('distinguishes shared-stem evidence from a second isolated contour and rejects stale guides', () => {
+    const { source, solo, layer, guide } = crossing();
+    Object.assign(guide.notes[0], { duration: 2.5 });
+    Object.assign(solo.notes[1], { midi: 60 });
+    layer.anchors = solo.notes.slice(1, 3).map((n) => ({ ...n }));
+    layer.backingAnchors = [{ ...guide.notes[0] }];
+    layer.register = { main: 72, guideId: guide.notes[0].id, distinctFrames: 7, sharedFrames: 26 };
+    Object.assign(layer.notes[0], { duration: 2.5, sourceEndMs: 1800, pairedFrames: 14, supportFrames: 29 });
+    expect(currentVocalLayers(source, solo)).toEqual([layer]);
+    const result = line(write(source));
+    expect(result.filter((n) => n.vocalTask === 'recorded-lead').map((n) => n.midi)).toEqual([72]);
+    expect(result.some((n) => n.vocalTask === 'lead-response' && n.midi === 60)).toBe(true);
+    const observed = layer.register;
+    for (const patch of [{ contourFrames: 8 }, { sharedFrames: 7 }, { sharedFrames: 33 }]) {
+      layer.register = { ...observed, ...patch };
+      expect(currentVocalLayers(source, solo)).toEqual([]);
+    }
+    layer.register = observed;
+    for (const patch of [{ sourceStartMs: 700 }, { sourceEndMs: 1380 }, { supportFrames: 43 }]) {
+      const original = layer.notes[0];
+      layer.notes[0] = { ...original, ...patch };
+      expect(currentVocalLayers(source, solo)).toEqual([]);
+      layer.notes[0] = original;
+    }
+    solo.notes[1].midi = 62;
+    expect(currentVocalLayers(source, solo)).toEqual([]);
+  });
 
   it('keeps a pad in its register and lets the free singer pick up an octave leap', () => {
     const { source, p, layer } = octave();

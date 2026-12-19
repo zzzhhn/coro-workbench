@@ -13,7 +13,7 @@ from scipy.fft import rfft
 
 from .backing_spectrum import FPS, pitch_at
 
-VERSION = 'stereo-registers-5'
+VERSION = 'stereo-registers-6'
 
 
 def record(report, registers):
@@ -46,6 +46,71 @@ def _slices(file, first, size, hop, frames, fft):
     blocks = np.lib.stride_tricks.sliding_window_view(x, size, axis=1)[:, ::hop]
     win = np.hanning(size).astype(np.float32)/size
     return abs(rfft(blocks*win, fft, workers=1))
+
+
+def _shared_harmonics(mid, side, shared):
+    """Does the apparent upper singer also carry the lower odd harmonics?
+
+    A bright unison can pass the two-vibrato and stereo tests. Subtract
+    the other singer's stable image from each odd band. Test whether
+    *both* residuals still move with half the upper carrier's phase.
+    This can veto an octave, never supply one.
+    """
+    odd, other = mid[:, ::2], side[:, ::2]
+    energy = np.maximum((abs(other)**2).sum(axis=0), 1e-12)
+
+    def without_partner(x):
+        return x-other*((x*other.conj()).sum(axis=0)/energy)
+
+    # Orthogonalise both sides of the fit. Removing the partner only from
+    # the audio also removes part of the carrier when they start in tune.
+    residual = without_partner(odd)
+    phase = np.unwrap(np.angle(mid[:, 1]))
+    carriers = without_partner(np.exp(.5j*phase[:, None]*np.array([1., 3.])))
+    norm = np.maximum(np.linalg.norm(carriers, axis=0), .15*np.sqrt(len(mid)))
+    locked = abs((residual*carriers.conj()).sum(axis=0))/norm
+    strength = locked.min() / max(np.linalg.norm(mid[:, 1]), 1e-9)
+    coherence = np.prod(locked / np.maximum(np.linalg.norm(residual, axis=0), 1e-9))
+    # Without an independently tracked pitch, residual odd bands from
+    # several singers in unison are a particular risk. Count weaker locks.
+    if shared and strength > .075 and coherence > .25**2:
+        return True
+    # Quieter partials require stronger phase agreement in both bands.
+    return (strength > .025 and coherence > .70**2) or (strength > .10 and coherence > .45**2)
+
+
+def _unison(voice, low, high_in_centre, start, stop, *, shared=False, alone=False):
+    """Keep complex phase only for the short slices that survived magnitude checks."""
+    rate = voice.samplerate
+    frequency = 440*2**((low-69)/12)
+    # A half-semitone of drift at 3f can fall outside a fixed Hann window
+    # for high voices. Ten periods put that drift within one Fourier bin.
+    size, hop = round(min(.06, 10/frequency)*rate), round(.01*rate)
+    omega = (2*np.pi/rate)*frequency*np.arange(1, 4)
+    kernel = np.exp(-1j*np.arange(size)[:, None]*omega)*(np.hanning(size)/size)[:, None]
+    matches = tested = 0
+    while start < stop:
+        length = min(stop-start, 4.)
+        voice.seek(max(0, round(rate*start)))
+        data = voice.read(round(length*rate), dtype='float32', always_2d=True)
+        if len(data) < size:
+            break
+        slices = np.lib.stride_tricks.sliding_window_view(data, size, axis=0)[::hop]
+        bands = slices @ kernel
+        bands *= np.exp(-1j*np.arange(len(bands))[:, None, None]*hop*omega)
+        mid, side = bands[:, 0]+bands[:, 1], bands[:, 0]-bands[:, 1]
+        if not high_in_centre:
+            mid, side = side, mid
+        if alone:
+            # After the partner releases, projecting out the other channel
+            # would also cancel an off-centre copy of the remaining singer.
+            side = np.zeros_like(side)
+        width = min(len(mid), 60)
+        for i in range(0, len(mid)-width+1, 15):
+            matches += _shared_harmonics(mid[i:i+width], side[i:i+width], shared)
+            tested += 1
+        start += length
+    return matches >= min(2, tested) and 3*matches >= tested and tested > 0
 
 
 def _peaks(spec, mix, rows, midi, scale):
@@ -158,7 +223,14 @@ def measure(vocals, original, notes, grid, check=lambda: None, *, contour=None):
     lead_pitch = None
     if contour is not None and len(contour['time']):
         lead_pitch = pitch_at(contour, (np.arange(count)+2)/FPS)
-    return _regions(measured, lead_pitch)
+    accepted = []
+    with sf.SoundFile(vocals) as voice:
+        for region in _regions(measured, lead_pitch):
+            check()
+            a, b = region['main'], region['support']
+            if not _unison(voice, min(a, b), a > b, region['start'], region['end']):
+                accepted.append(region)
+    return accepted
 
 
 def _continuation(sustain, i, j):

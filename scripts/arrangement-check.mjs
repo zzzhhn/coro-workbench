@@ -162,10 +162,12 @@ try {
                     n.start, n.duration, n.midi, n.sourceStartMs, n.sourceEndMs, n.supportFrames, n.pairedFrames,
                   ]),
                   ...(register ? [register.main, register.distinctFrames] : []),
+                  ...(register?.sharedFrames !== undefined ? ['shared', register.sharedFrames] : []),
                 ])))
               : null,
             registerPairs: layers.filter((layer) => layer.register && layer.branch === 'backing').length,
             heldLeads: layers.filter((layer) => layer.branch === 'stereo').length,
+            sharedLeads: layers.filter((layer) => layer.branch === 'stereo' && layer.register?.sharedFrames !== undefined).length,
             events: roles,
           },
         } : {}),

@@ -28,6 +28,11 @@ def fixture(tmp_path, *, front=69, issue='', lower=57):
     low = singer(frequency*(1 if front > lower else 2), .72, 1.85, 3.5, [.11, .035, .064, .01, .015])
     a = np.stack([fg, fg*.95], axis=1)
     b = np.stack([low, -.42*low], axis=1)
+    if issue == 'bright unison':
+        # Two independent vibratos, distinct positions, only ONE sung pitch.
+        # The louder singer's second partial is stronger than her first.
+        bright = singer(frequency, .5, 2, 4.3, [.042, .19, .037, .14, .018, .055])
+        a = np.stack([bright, bright*.93], axis=1)
     if issue == 'mono':
         b[:, 1] = b[:, 0]
     if issue == 'single':
@@ -148,6 +153,16 @@ def test_one_singer_or_uncertain_octaves_leave_score_untouched(tmp_path, issue):
     regions = measure(*fixture(tmp_path, issue=issue, front=57), notes, GRID)
     assert not regions
     assert reconcile(notes, clock, GRID, regions, BACKING)[0] == notes
+
+
+@pytest.mark.parametrize('pitch', [46, 53, 57, 62])
+def test_bright_unison_has_two_vibratos_but_no_second_register(tmp_path, pitch):
+    notes, clock = line(pitch)
+    duet = fixture(tmp_path, front=pitch+12, lower=pitch, issue='bright unison')
+    regions = measure(*duet, notes, GRID)
+    after, info = reconcile(notes, clock, GRID, regions, [dict(BACKING[0], midi=pitch)])
+    assert after == notes
+    assert not info['pairs'] and not info['holds']
 
 
 @pytest.mark.parametrize('change', [{'origin': 'manual'}, {'vocalDelivery': 'spoken'}, {'lyric': 'words'},

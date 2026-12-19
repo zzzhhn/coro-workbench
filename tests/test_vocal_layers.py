@@ -393,3 +393,141 @@ def test_spoken_timing_can_carry_a_sung_partner_without_turning_speech_into_pitc
     assert phrase['notes'][0]['midi'] == 62
     pair['backing'][0]['vocalDelivery'] = 'spoken'
     assert decode(p, pair, signals, contours)['phrases'] == []
+
+
+def shared_take(tmp_path, main=67, pad=55, issue=None):
+    """The separator sent both singers to one side. The other side has no pitch."""
+    import soundfile as sf
+    from server.storage import atomic_json
+    from server.vocal_registers import VERSION
+
+    rate = 16000
+    t = np.arange(4*rate)/rate
+
+    def vowel(pitch, start, end, speed, gains):
+        gate = np.clip(25*np.minimum(t-start, end-t), 0, 1)
+        hz = 440*2**((pitch-69)/12)*(1+.011*np.cos(2*np.pi*speed*t))
+        phase = 2*np.pi*np.cumsum(hz)/rate
+        return gate*sum(g*np.sin(i*phase) for i, g in enumerate(gains, 1))
+
+    left = vowel(main, .77, 3.24, 4.25, [.18, .08, .075, .035, .02])
+    if issue == 'bright':
+        left = vowel(pad, .77, 3.24, 4.25, [.045, .20, .04, .12, .022, .048])
+    if issue == 'breath':
+        left[(t > 1.95) & (t < 2.35)] = 0
+    right = vowel(pad, .5, 3.5, 5.8, [.11, .037, .068, .015, .012, .01])
+    if issue in ('release', 'rest', 'bright low', 'filtered low', 'detuned low', 'spill at release'):
+        # A held, tuned centre outlasts a wide ensemble layer. Several
+        # singers reinforce the low line during the attack.
+        def tuned(pitch, stop, gains):
+            gate = np.clip(25*np.minimum(t-.64, stop-t), 0, 1)
+            phase = 2*np.pi*440*2**((pitch-69)/12)*t
+            return gate*sum(g*np.sin(i*phase) for i, g in enumerate(gains, 1))
+
+        right = tuned(pad, 2.45, [.10, .029, .066, .018])
+        left = tuned(main+.22, 3.42, [.16, .13, .055])
+        if issue == 'bright low':
+            left = tuned(pad+.22, 3.42, [.05, .16, .044, .13, .014, .055])
+        if issue in ('filtered low', 'detuned low'):
+            shift = .4 if issue == 'detuned low' else .22
+            left = tuned(pad+shift, 3.42, [.008, .16, .009, .13, .005, .055])
+        left += tuned(pad, 1.74, [.022, .085, .019, .065])
+        if issue == 'rest':
+            left[(t > 2.36) & (t < 2.8)] = 0
+    a = np.stack([left, .94*left], axis=1)
+    b = np.stack([right, -.42*right], axis=1)
+    for name, signal in [('analysis', b if issue == 'no mix' else a+b), ('stem-vocals', a+b),
+                         ('stem-backing', b if issue == 'one' else a+b)]:
+        sf.write(tmp_path/(name+'.wav'), signal, rate)
+    lead = line('m', 1, 6, pad)
+    if issue == 'manual':
+        lead['origin'] = 'manual'
+    if issue == 'spoken':
+        lead['vocalDelivery'] = 'spoken'
+    p, pair, signals, contours = example([lead], [line('g', 1, 6, pad)])
+    contours['lead'][:] = np.nan
+    if issue == 'missing':
+        contours['backing'][:] = np.nan
+    for key in ('backing', 'original', 'vocals'):
+        signals[key][:, main-BASE] = 9
+    if issue == 'guitar':
+        signals['instrument'] = 10*signals['vocals']
+    if issue == 'spill at release':
+        signals['instrument'] = np.zeros_like(signals['vocals'])
+        signals['instrument'][round(FPS*2.48):, main-BASE] = 100
+    clock = dict(noteId='m', sourceStartSeconds=.5, sourceEndSeconds=3.5, fallback=issue == 'clock')
+    (tmp_path/'game').mkdir()
+    atomic_json(tmp_path/'game/score-evidence.json', dict(details={'timing': [clock]}))
+    before = deepcopy(p)
+    data = decode(p, pair, signals, contours, directory=tmp_path, registers=dict(version=VERSION, pairs=[]))
+    assert p == before
+    return [x for x in data['phrases'] if x['branch'] == 'stereo']
+
+
+@pytest.mark.parametrize('main,pad', [(67, 55), (50, 62), (74, 62)])
+def test_measured_same_stem_keeps_its_direction_and_actual_edges(tmp_path, main, pad):
+    layer, = shared_take(tmp_path, main, pad)
+    note, = layer['notes']
+    assert note['midi'] == layer['register']['main'] == main
+    assert layer['anchors'][0]['midi'] == layer['backingAnchors'][0]['midi'] == pad
+    assert layer['register']['sharedFrames'] >= 17 and 'contourFrames' not in layer['register']
+    assert .68 <= note['start']/2 <= .94 and 3.00 <= (note['start']+note['duration'])/2 <= 3.32
+
+
+@pytest.mark.parametrize('issue', ['one', 'no mix', 'bright', 'manual', 'spoken', 'clock', 'missing', 'guitar',
+                                   'bright low', 'filtered low'])
+def test_no_shared_line_from_a_subharmonic_spill_or_stale_guide(tmp_path, issue):
+    assert shared_take(tmp_path, issue=issue) == []
+
+
+def test_two_halves_of_a_shared_guide_cannot_bridge_a_breath(tmp_path):
+    layers = shared_take(tmp_path, issue='breath')
+    layer, = layers
+    n, = layer['notes']
+    assert n['sourceEndMs'] <= 2080 or n['sourceStartMs'] >= 2220
+
+
+@pytest.mark.parametrize('pitch', [60, 66, 71])
+def test_upper_series_can_ring_out_after_the_low_section_releases(tmp_path, pitch):
+    layer, = shared_take(tmp_path, pitch, pitch-12, 'release')
+    n, = layer['notes']
+    assert n['midi'] == pitch
+    assert 3300 <= n['sourceEndMs'] <= 3500
+    assert n['supportFrames'] <= 50  # The release is not a vote for two singers.
+
+
+@pytest.mark.parametrize('pitch', [55, 62, 65, 68])
+def test_bright_unison_does_not_become_a_duet_when_its_third_partial_drifts(tmp_path, pitch):
+    assert shared_take(tmp_path, pitch+12, pitch, 'detuned low') == []
+
+
+@pytest.mark.parametrize('issue', ['rest', 'spill at release'])
+def test_independent_release_stops_before_a_breath_or_instrument_spill(tmp_path, issue):
+    layer, = shared_take(tmp_path, main=66, pad=54, issue=issue)
+    n, = layer['notes']
+    assert n['sourceEndMs'] <= 2500
+
+
+@pytest.mark.parametrize('damage', ['absent', 'invalid wav', 'invalid timing', 'cancel'])
+def test_optional_shared_scan_cannot_discard_a_separate_duet(tmp_path, damage):
+    from server import storage, vocal_registers
+    p, pair, signals, contours = example(
+        [line('m', 0, 1, 60), line('n', 3, 4, 57)],
+        [line('duet', .25, .75, 67), line('guide', 3, 4, 57)])
+    clock = tmp_path/'game/score-evidence.json'
+    clock.parent.mkdir()
+    storage.atomic_json(clock, {} if damage == 'invalid timing' else {
+        'details': {'timing': [dict(noteId='n', fallback=False, sourceStartSeconds=1.5, sourceEndSeconds=3.5)]}})
+    if damage == 'invalid wav':
+        (tmp_path/'stem-vocals.wav').write_bytes(b'truncated')
+    registers = dict(version=vocal_registers.VERSION, pairs=[])
+    before = decode(p, pair, signals, contours, registers=registers)
+    assert before['phrases'][0]['notes'][0]['id'] == 'duet'
+    if damage == 'cancel':
+        from unittest.mock import patch
+        with patch('server.vocal_blend.measure', side_effect=storage.Cancelled), pytest.raises(storage.Cancelled):
+            decode(p, pair, signals, contours, registers=registers, directory=tmp_path)
+        return
+    after = decode(p, pair, signals, contours, registers=registers, directory=tmp_path)
+    assert after['phrases'] == before['phrases']
+    assert after['withheld']['shared-unavailable'] == 1

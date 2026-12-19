@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import Counter
 
 import numpy as np
+import soundfile as sf
 
 from .backing_spectrum import BASE, FPS, TOP, pitch_at
 from .branch_score_review import VERSION as PAIR_VERSION
@@ -138,7 +139,7 @@ def _pads(registers, melody, backing, pair):
     # Earlier sealed evidence uses the same per-note anchors. Reopening
     # that analysis should not silently erase its recorded backing line.
     if not registers or registers.get('version') not in (
-            register_version, 'stereo-registers-4', 'stereo-registers-3', 'stereo-registers-2'):
+            register_version, 'stereo-registers-5', 'stereo-registers-4', 'stereo-registers-3', 'stereo-registers-2'):
         return []
     raw = {n['id']: n for n in pair['backing']}
     result = []
@@ -215,7 +216,7 @@ def _holds(registers, melody, backing, pair, contours, tracks, floor, origin, be
     lead is a *separate* event only if both measured fundamentals coexist
     in the isolated signals and the original also contains them."""
     from .vocal_registers import VERSION as register_version
-    if not registers or registers.get('version') not in (register_version, 'stereo-registers-4'):
+    if not registers or registers.get('version') not in (register_version, 'stereo-registers-5', 'stereo-registers-4'):
         return []
     candidates = {}
     raw = {n['id']: n for n in pair['backing']}
@@ -262,7 +263,38 @@ def _holds(registers, melody, backing, pair, contours, tracks, floor, origin, be
     return [r for _, r in candidates.values()]
 
 
-def decode(project, pair, tracks, contours, check=lambda: None, *, registers=None):
+def _shared_holds(directory, melody, backing, raw, phrases, tracks, contour, floor, origin, beat, check):
+    """A second reading of a long guide cannot displace a trusted line."""
+    from . import vocal_blend
+    from .vocal_registers import _plain
+
+    occupied = [n for p in phrases for n in p['notes']]
+    linked = {n.get(k) for n in melody+backing for k in ('tieTo', 'slurTo')}
+    guides = {n['id']: n for n in backing if _plain(n, linked)}
+    candidates = [n for n in raw if n['duration']*beat >= 1 and n['id'] in guides
+                  and n.get('vocalDelivery') != 'spoken'
+                  and all(n[k] == guides[n['id']][k] for k in ('midi', 'start', 'duration'))
+                  and not _overlaps(occupied, n['start'], _end(n))]
+    clock_path = directory/'game/score-evidence.json'
+    if not candidates:
+        return
+    clock = {row['noteId']: row for row in read_json(clock_path)['details']['timing']
+             if isinstance(row, dict) and row.get('fallback') is False}
+    for note, register in vocal_blend.measure(directory, candidates, tracks, contour, floor, origin, beat, check):
+        a, b = note['start'], _end(note)
+        t, u = origin+a*beat, origin+b*beat
+        guide = guides[register['guideId']]
+        active = _overlaps(melody, a, b)
+        if (not any(n['midi'] == guide['midi'] for n in active) or _overlaps(backing, a, b) != [guide]
+                or any(not _plain(n, linked) or abs(n['midi']-note['midi']) <= 1 or n['id'] not in clock
+                       or clock[n['id']]['sourceStartSeconds'] >= u or clock[n['id']]['sourceEndSeconds'] <= t
+                       for n in active)):
+            continue
+        yield dict(kind='duet', branch='stereo', notes=[note], anchors=_anchors(active, a, b),
+                   backingAnchors=_anchors([guide], a, b), register=register)
+
+
+def decode(project, pair, tracks, contours, check=lambda: None, *, registers=None, directory=None):
     grid = project['source']['analysis']['rhythm']
     origin, beat = grid['offsetSeconds'], 60/grid['bpm']
     lead, = [p for p in project['parts'] if p['role'] == 'lead']
@@ -310,6 +342,17 @@ def decode(project, pair, tracks, contours, check=lambda: None, *, registers=Non
                     finish()
             group.append(note)
         finish()
+    from .vocal_registers import VERSION as register_version
+    if directory is not None and registers and registers.get('version') == register_version:
+        # An old or partially archived job can lack the stereo files or
+        # detailed attack clock. Preserve the independently measured lines.
+        try:
+            held = list(_shared_holds(directory, melody, backing['notes'], pair['backing'], phrases,
+                                      tracks, contours['backing'], floor, origin, beat, check))
+        except (OSError, sf.SoundFileError, ValueError, TypeError, KeyError):
+            withheld['shared-unavailable'] += 1
+        else:
+            phrases.extend(held)
     phrases.sort(key=lambda p: p['notes'][0]['start'])
     return dict(version=VERSION, partId=lead['id'], backingPartId=backing['id'],
                 bpm=grid['bpm'], offsetSeconds=origin, phrases=phrases, withheld=dict(withheld))
@@ -333,4 +376,4 @@ def analyze(directory, project, tracks, check):
     if info['quality'].get('stereoRegisterVersion'):
         register_report = read_json(directory/'quality-evidence.json')['foregroundPath']
         registers = register_report.get('stereoRegisters')
-    return decode(project, pair, tracks, contours, check, registers=registers)
+    return decode(project, pair, tracks, contours, check, registers=registers, directory=directory)

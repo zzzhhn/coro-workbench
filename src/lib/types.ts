@@ -289,7 +289,14 @@ export interface VocalLayer {
   kind: 'duet' | 'harmony' | 'response';
   branch: 'lead' | 'backing' | 'stereo';
   /** A stereo-supported pad can be shorter than its full backing guide. */
-  register?: { main: number; distinctFrames: number; guideId?: string; contourFrames?: number };
+  register?: {
+    main: number;
+    distinctFrames: number;
+    guideId?: string;
+    /** A separate lead contour and a shared-stem observation are alternative witnesses. */
+    contourFrames?: number;
+    sharedFrames?: number;
+  };
   anchors: VocalAnchor[];
   backingAnchors: VocalAnchor[];
   notes: Array<{

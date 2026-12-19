@@ -127,6 +127,8 @@ export function currentVocalLayers(source: ScoreProject, lead: ScorePart): Vocal
     if (p.branch === 'stereo') {
       const r = p.register;
       const n = p.notes[0];
+      const shared = r?.sharedFrames !== undefined;
+      const frames = shared ? r.sharedFrames : r?.contourFrames;
       if (
         !r ||
         p.kind !== 'duet' ||
@@ -138,9 +140,21 @@ export function currentVocalLayers(source: ScoreProject, lead: ScorePart): Vocal
         !Number.isInteger(r.distinctFrames) ||
         r.distinctFrames < 4 ||
         r.distinctFrames > n.pairedFrames ||
-        !Number.isInteger(r.contourFrames) ||
-        r.contourFrames! < 5 ||
-        r.contourFrames! > Math.ceil((n.sourceEndMs - n.sourceStartMs) / 40) + 1 ||
+        frames === undefined ||
+        !Number.isInteger(frames) ||
+        frames < (shared ? 17 : 5) ||
+        frames > Math.ceil((n.sourceEndMs - n.sourceStartMs) / 40) + 1 ||
+        (shared &&
+          (r.contourFrames !== undefined ||
+            p.backingAnchors.length !== 1 ||
+            n.sourceEndMs - n.sourceStartMs < 1000 ||
+            n.supportFrames < 22 ||
+            n.supportFrames > Math.ceil((n.sourceEndMs - n.sourceStartMs) / 40) ||
+            n.sourceStartMs > 1000 * (grid.offsetSeconds + (a * 60) / grid.bpm) + 1 ||
+            n.sourceEndMs < 1000 * (grid.offsetSeconds + (b * 60) / grid.bpm) - 1 ||
+            n.pairedFrames > frames ||
+            frames > n.supportFrames ||
+            !p.anchors.some((m) => m.midi === p.backingAnchors[0].midi))) ||
         p.anchors.some(
           (m) => m.midi === null || Math.abs(m.midi - n.midi) <= 1 || m.vocalDelivery === 'spoken',
         ) ||
@@ -165,6 +179,7 @@ export function currentVocalLayers(source: ScoreProject, lead: ScorePart): Vocal
         !p.register ||
         p.kind !== 'duet' ||
         p.branch !== 'backing' ||
+        p.register.sharedFrames !== undefined ||
         p.notes.length !== 1 ||
         !Number.isInteger(p.register.distinctFrames) ||
         p.register.distinctFrames < 3 ||
@@ -374,12 +389,17 @@ function continueRegister(
 type ProtectedSpan = { start: number; end: number };
 const together = (a: NoteEvent, b: NoteEvent) => Math.min(end(a), end(b)) - Math.max(a.start, b.start);
 const rub = (a: number, b: number) => [1, 13].includes(Math.abs(a - b));
+const harmonySeats = new Map<string, 'S' | 'A' | 'T'>([
+  ['voice-s', 'S'],
+  ['voice-a', 'A'],
+  ['voice-t', 'T'],
+]);
 
 // The harmony engine initially saw a single melody. If an independently
-// measured lead emerges later, audition one alternative inner chord tone.
+// measured lead emerges later, audition one alternative backing chord tone.
 // Reserve the entire syllable, including the part outside the overlap.
 // This is a proposal only. Never alter the choir for an unsingable duet.
-function innerAlternative(
+function harmonyAlternative(
   p: ScoreProject,
   event: NoteEvent,
   incoming: NoteEvent,
@@ -388,7 +408,7 @@ function innerAlternative(
 ) {
   const { options } = p.arrangement!;
   const voice = p.parts.find((part) => part.notes.includes(event));
-  const seat = voice?.id === 'voice-a' ? 'A' : voice?.id === 'voice-t' ? 'T' : undefined;
+  const seat = voice && harmonySeats.get(voice.id);
   if (
     !voice ||
     !seat ||
@@ -397,6 +417,8 @@ function innerAlternative(
     !['groove', 'lyrical', 'jazz-ballad', 'v2'].includes(options.engine ?? 'v2') ||
     !hasPitch(event) ||
     event.origin !== 'arranged' ||
+    (event.lyric && !/^(?:ooh?|hoo|hmm)$/i.test(event.lyric)) ||
+    event.lyricReading ||
     event.sourceRef ||
     event.vocalTask ||
     event.tieTo ||
@@ -488,7 +510,7 @@ export function assignDuets(source: ScoreProject, p: ScoreProject, protectedSpan
     );
     const proposal =
       conflicts.length === 1 && layer.branch === 'stereo'
-        ? innerAlternative(p, conflicts[0], line[0], seconds, protectedSpans)
+        ? harmonyAlternative(p, conflicts[0], line[0], seconds, protectedSpans)
         : undefined;
     if (conflicts.length && !proposal) {
       if (layer.branch === 'stereo') blocked++;
@@ -565,7 +587,7 @@ export function assignDuets(source: ScoreProject, p: ScoreProject, protectedSpan
   report.changes.push('两位领唱同时唱出 ' + taken + ' 句独立声线，第二线保留录音候选的起止和音区。');
   if (moved)
     report.changes.push(
-      `为保留录音中持续的主唱，有 ${moved} 处自动生成的内声部改用同一和弦中的邻近音，起止不变。`,
+      `为保留录音中持续的主唱，有 ${moved} 处自动生成的伴唱改用同一和弦中的邻近音，起止不变。`,
     );
   if (pads)
     report.changes.push(`其中 ${pads} 处由一位领唱托住垫音，另一位唱主线。已按原声核对上下音区，仍需听校。`);
