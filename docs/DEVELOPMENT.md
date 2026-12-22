@@ -243,6 +243,34 @@ experiments use the same lock:
 `CORO_ANALYSIS_LOCK=off` disables it (tests, CI); another path selects a
 different lock file.
 
+### Repeat an audio experiment without duplicating stored tracks
+
+Use the normal upload/worker path or `server.validate_real_songs`. Both finish
+via `JobStatus.finish`. Inference, score generation and evidence capture still
+run from scratch. On macOS, before publishing a completed job, Coro looks for
+an identical `analysis.wav` among the 32 most recently modified job directories.
+It uses a completed job only. That track and each matching Demucs stem (bass,
+drums, guitar, other, piano, vocals) can share APFS blocks. Each clone is compared
+byte for byte with the fresh result before replacement. Files remain individually
+writable and deletable. It never replaces the upload, `original.wav`, scores,
+evidence, linked files or earlier jobs. This reduces **retained** space, not the
+peak space or compute required during inference.
+
+The default search stays inside this checkout's data directory. For a new
+experiment you can also point at one trusted, same-volume data directory as a
+read-only source of completed tracks:
+
+```sh
+CORO_WAV_REFERENCE_DIR=/absolute/path/to/previous/data npm start
+```
+
+Keep the new checkout's own `CORO_DATA_DIR` separate. Set `CORO_WAV_DEDUP=off`
+to disable sharing for a baseline. Unsupported volumes or a failed match keep
+the fresh files. There is no cache server, history rewrite or cleanup timer.
+Ad hoc rendering outside the worker is not covered: use a temporary directory
+for intermediate PCM, keep the lossless master and verify it before discarding
+scratch data. Keep all referenced auditions, original recordings and evidence.
+
 ## Local tests and evidence
 
 Unit tests contain synthetic, owned fixtures. Some integration tests optionally
