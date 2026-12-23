@@ -43,21 +43,40 @@ def rebuild(directory: Path, *, exact: bool = False) -> tuple[dict, dict]:
         grid = infer_notation_grid(model['events'], grid, tempo_locked=request.get('tempo') is not None)
     result['tempo'] = result['originalAudio']['tempo'] = grid['bpm']
     result['originalAudio']['offsetSeconds'] = grid['offsetSeconds']
+    section = project.get('source', {}).get('analysis', {}).get('quality', {}).get('rhythmSectionVersion')
+    if section:
+        path = directory/'rhythm-section.json'
+        if not path.is_file() or path.is_symlink():
+            raise FileNotFoundError('缺少本次低音与鼓的识别记录，保留原工程。')
+        layer = json.loads(path.read_text())
+        if layer['version'] != section:
+            raise ValueError('低音与鼓的识别记录版本不符，保留原工程。')
+        if any(abs(grid[key] - layer[key]) > 1e-6 for key in ('bpm', 'offsetSeconds')):
+            raise ValueError('分轨与谱面时间轴不一致，保留原工程。')
+        model['events'] = layer['events']
     pedals = (model.get('sourceRefinement') or {}).get('pianoPedals')
     result['parts'], audit = parts_from_multi_events(model['events'], grid, evidence['analyzedDurationSeconds'],
                                                      readable=not exact, pedals=pedals)
     previous_parts = {p['id']: p for p in project['parts']}
+    if section and 'game-vocals' in previous_parts:
+        # Rebuilding instrumental notation cannot reintroduce the old MT3
+        # singer in place of the reconciled GAME lead and its source anchors.
+        result['parts'] = [copy.deepcopy(previous_parts[k]) for k in ('game-vocals','harmony-backing')
+                           if k in previous_parts] + [p for p in result['parts'] if p['role'] != 'lead']
     for part in result['parts']:
         previous = previous_parts.get(part['id'], {})
         if previous.get('stemUrl'):
             part['stemUrl'] = previous['stemUrl']
+        if section and 'volume' in previous:
+            part['volume'] = previous['volume']
     if not result['parts']:
         raise ValueError('Saved inference contains no notes within the analysis range')
     result['id'] = uuid.uuid4().hex
     result['updatedAt'] = datetime.now(timezone.utc).isoformat()
     end = max(n['start'] + n['duration'] for p in result['parts'] for n in p['notes'])
     result['measures'] = max(1, math.ceil(max(end, (evidence['analyzedDurationSeconds'] - grid['offsetSeconds']) * grid['bpm'] / 60) / (project['timeSignature'][0] * 4 / project['timeSignature'][1])))
-    result['chords'] = infer_accompaniment_chords(result['parts'], result['measures'] * 4)
+    result['chords'] = (layer['chords'] if section and layer['chords'] else
+                        infer_accompaniment_chords(result['parts'], result['measures'] * 4))
     # Same printed-pedal rule as the formal upload (after chord inference).
     from .score_rhythm import reprint_pedals_at_harmony
     reprint_pedals_at_harmony(result['parts'], pedals, grid, result['chords'])

@@ -239,15 +239,23 @@ def bowed_section_voices(notes: list[dict], changes: list[dict]) -> int:
     for note in notes:
         by_attack[round(note['start'] * TICKS)].append(note)
     attacks = sorted(by_attack)
+    # A long member of a chord must not carry a shorter tone through its
+    # own reattack, even if the same pitch belongs to a different voice next.
+    next_pitch, limits = {}, {}
+    for tick in reversed(attacks):
+        for n in by_attack[tick]:
+            limits[tick, n['midi']] = next_pitch.get(n['midi'], math.inf)
+            next_pitch[n['midi']] = tick
     held_until = -1
     for position, tick in enumerate(attacks):
         group = by_attack[tick]
         following = attacks[position + 1] if position + 1 < len(attacks) else None
         end_of = lambda n: round((n['start'] + n['duration']) * TICKS)
         long_notes = [n for n in group if following is not None and n['duration'] >= 1 - 1e-9
-                      and end_of(n) > following] if held_until <= tick else []
+                      and min(end_of(n), limits[tick, n['midi']]) > following] if held_until <= tick else []
         if long_notes:
-            length = max(n['duration'] for n in long_notes)
+            length = min(max(n['duration'] for n in long_notes),
+                         (min(limits[tick, n['midi']] for n in long_notes) - tick) / TICKS)
             for n in long_notes:
                 n.update(duration=length, voice='2', staff=1)
             held_until = tick + round(length * TICKS)
