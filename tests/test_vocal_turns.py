@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from server import vocal_articulation as articulation, vocal_syllables
+from server import vocal_articulation as articulation, vocal_inflection, vocal_syllables
 from server.vocal_grid import MIX, LEAD, BACKING
 from server.vocal_sequence import Line, _connected
 
@@ -73,6 +73,84 @@ def test_matching_short_endings_still_need_local_carriers_and_a_separate_attack(
         assert timing[2]['sourceEndSeconds'] == timing[3]['sourceStartSeconds']
     else:
         assert timing[2]['sourceEndSeconds'] == clock[2]['sourceEndSeconds']
+
+
+def inflected_word(step, pitches, slots):
+    f = grid(step)
+    notes, rows = [], []
+    for i, p, duration in zip((2, 4, 4+slots), pitches, (2, slots, 2)):
+        key = 'word-'+str(i)
+        notes.append(dict(id=key, start=i/4, duration=duration/4, midi=p))
+        rows.append(dict(noteId=key, sourceIds=[key], sourceStartSeconds=f.t[i]+.01,
+                         sourceEndSeconds=f.t[i+duration]-.02))
+        f.voiced[:2, i:i+duration] = p
+        f.raw[:2, i] = p
+        f.activity[:2, i] = 12
+        f.novel[:2, i] = 10
+    return f, notes, rows
+
+
+@pytest.mark.parametrize('base,step,d', [(53, .16, 1), (68, .11, -1)])
+@pytest.mark.parametrize('shape', ['passing', 'turn', 'neighbour'])
+def test_written_pitch_tracks_a_short_accent_without_splitting_the_glide(base, step, d, shape):
+    prior = {'passing': base-d*2, 'turn': base+d, 'neighbour': base}[shape]
+    f, notes, rows = inflected_word(step, (prior, base, base+d*2), 2 if shape == 'neighbour' else 1)
+    if shape == 'neighbour':
+        d = -d
+        f.voiced[:2, 4] = base-d + np.linspace(-.2, .3, 12)
+        f.voiced[:2, 5, 6:] = 0
+        f.curve[:2, 5, 5] = -5
+    else:
+        f.voiced[:2, 4] = base + d*np.r_[[-1]*4, np.linspace(-.8, shape == 'turn', 4), [shape == 'turn']*4]
+        f.raw[:2, 4] = base - (d*.4 if shape == 'passing' else 0)
+    f.core = np.median(f.voiced, axis=2)
+
+    def run(protect=False):
+        line = Line(notes)
+        vocal_inflection.boundaries(f, line, rows, {notes[1]['id']} if protect else set())
+        output, timing, _ = vocal_syllables._emit(f, line, {n['id']: n for n in notes}, {r['noteId']: r for r in rows})
+        assert [(r['sourceStartSeconds'], r['sourceEndSeconds']) for r in timing] == [
+            (r['sourceStartSeconds'], r['sourceEndSeconds']) for r in rows]
+        return output
+
+    assert run() == [notes[0], dict(notes[1], midi=base-d), notes[2]]
+    assert run(True) == notes
+    # The other singer stays on a settled target. A mixed bend alone is insufficient.
+    f.voiced[LEAD, 4:6] = base
+    assert run() == notes
+
+
+@pytest.mark.parametrize('carry', [LEAD, BACKING])
+@pytest.mark.parametrize('lost', [True, False])
+def test_only_the_active_singers_fading_vowel_can_move_a_word_boundary(carry, lost):
+    f, notes, rows = inflected_word(.125, (63, 63, 66), 4)
+    f.raw[carry, 4] = 63
+    f.voiced[carry, 4:7] = 63
+    f.voiced[[MIX, carry], 7] = 0
+    f.curve[[MIX, carry], 4:7, 4] = -15
+    f.curve[[MIX, carry], 7, 5] = -6
+    f.core = np.median(f.voiced, axis=2)
+
+    def run():
+        line = Line(notes)
+        if lost:
+            line.slots[4].end = 6
+            line.slots[4].reason = 'vowel-release'
+        vocal_inflection.boundaries(f, line, rows, set())
+        _, timing, _ = vocal_syllables._emit(f, line, {n['id']: n for n in notes}, {r['noteId']: r for r in rows})
+        assert timing[1]['sourceEndSeconds'] == rows[1]['sourceEndSeconds']
+        return line.slots[4].end
+
+    assert run() == 7
+    original = 6 if lost else 8
+    f.raw[MIX, 7] = 64
+    assert run() == original
+    f.raw[MIX, 7] = 0
+    f.voiced[carry, 7] = 63
+    assert run() == original
+    f.voiced[carry, 7] = 0
+    f.curve[carry, 7, 5] = 1
+    assert run() == original
 
 
 def spoken_cells(step, base):
