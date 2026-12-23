@@ -605,10 +605,26 @@ def decode(project, pair, tracks, contours, check=lambda: None, *, registers=Non
                               melody, backing['notes'], tracks, contours, floor, origin, beat, check)
             except (OSError, sf.SoundFileError, ValueError, TypeError, KeyError):
                 withheld['octave-edges-unavailable'] += 1
+    syllables = project['source']['analysis'].get('quality', {}).get('syllableVersion')
+    if directory is not None and syllables:
+        from .vocal_counterpoint import contrary_runs, joint_contours
+        try:
+            curves = joint_contours(directory, len(tracks['vocals']))
+        except (OSError, ValueError, KeyError, TypeError):
+            withheld['paired-unavailable'] += 1
+        else:
+            for line in contrary_runs(melody, pair, tracks, curves, floor, origin, beat, check):
+                a, b = line[0]['start'], _end(line[-1])
+                # Never spend one recording attack on two additional singers.
+                if any(_overlaps(p['notes'], a, b) for p in phrases):
+                    continue
+                phrases.append(dict(kind='duet', branch='paired', notes=line,
+                                    anchors=_anchors(melody, a, b),
+                                    backingAnchors=_anchors(backing['notes'], a, b)))
     phrases.sort(key=lambda p: p['notes'][0]['start'])
     result = dict(version=VERSION, partId=lead['id'], backingPartId=backing['id'],
                   bpm=grid['bpm'], offsetSeconds=origin, phrases=phrases)
-    if project['source']['analysis'].get('quality', {}).get('syllableVersion'):
+    if syllables:
         turns = []
         for line in upper_turns(melody, pair['lead'], tracks, contours, origin, beat, floor, check):
             a, b = line[0]['start'], _end(line[-1])

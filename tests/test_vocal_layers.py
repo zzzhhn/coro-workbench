@@ -41,6 +41,51 @@ def example(melody, backing, *, reverse=False, frames=120):
     return project, pair, signals, contours
 
 
+@pytest.mark.parametrize('direction', [1, -1])
+@pytest.mark.parametrize('issue', ['clear', 'parallel', 'harmonic', 'recording', 'solo', 'delay', 'manual', 'gap'])
+def test_contrary_fundamentals_can_share_attacks_but_not_an_octave_or_a_clock_error(direction, issue, monkeypatch):
+    from server import vocal_counterpoint
+
+    # The partner decoder followed the dominant pitch, despite a second
+    # fundamental on every vowel. Do not rewrite its archived notation.
+    primary, answer = [57, 59, 62, 64], [66, 63, 60, 57]
+    if direction < 0:
+        primary, answer = answer, primary
+    if issue == 'parallel':
+        answer = [p+4 for p in primary]
+    if issue == 'harmonic':
+        answer[1] = primary[1]+12
+    lead, guide = ([line(k+str(i), i*.5, .5, p) for i, p in enumerate(seq)]
+                   for k, seq in [('l', primary), ('b', answer)])
+    project, pair, tracks, curves = example(lead, guide)
+    project['source']['analysis']['quality'] = {'syllableVersion': 'vocal-syllables-1'}
+    for a, b in zip(lead, guide):
+        b['midi'] = a['midi']
+    if issue == 'recording':
+        tracks['original'][:, answer[1]-BASE] = 0
+    if issue == 'delay':
+        guide[1]['sourceStartMs'] += 90
+    if issue == 'manual':
+        lead[1]['origin'] = 'manual'
+    dense = [np.repeat(curves[s], 4) for s in ('lead', 'backing')]
+    if issue == 'solo':
+        dense[1] = dense[0].copy()
+    if issue == 'gap':
+        dense[1][25:50:2] = np.nan  # scattered evidence is not a sung interval
+    monkeypatch.setattr(vocal_counterpoint, 'joint_contours', lambda *_: dense)
+    snapshot = deepcopy(project)
+    got = decode(project, pair, tracks, curves, directory=object())
+    assert snapshot == project
+    duets = [p for p in got['phrases'] if p['branch'] == 'paired']
+    if issue != 'clear':
+        assert not duets
+        return
+    p, = duets
+    assert [n['midi'] for n in p['notes']] == answer
+    assert [n['midi'] for n in p['backingAnchors']] == primary
+    assert [n['sourceStartMs'] for n in p['notes']] == [n['sourceStartMs'] for n in guide]
+
+
 @pytest.mark.parametrize('issue', ['distinct', 'mask', 'spill', 'one guide', 'wrong clock', 'harmonics', 'solo', 'cut'])
 def test_upper_answer_needs_a_chain_of_simultaneous_independent_pitches(issue):
     low = [line(f'm{i}', i, 1, 51) for i in range(3)]

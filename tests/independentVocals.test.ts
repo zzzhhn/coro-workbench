@@ -35,6 +35,41 @@ function write(p: ScoreProject, members = roster) {
 }
 
 describe('Independent voices in a real first draft', () => {
+  it.each(['clear', 'edited pitch', 'inserted rest', 'stale gate', 'single', 'parallel', 'impossible support'])(
+    'seats simultaneous contrary motion only while both source lines still match (%s)', (issue) => {
+      const source = recording(120);
+      const [lead, guide] = source.parts;
+      const data = source.source.analysis!;
+      data.quality!.syllableVersion = 'vocal-syllables-1';
+      const melody = [61, 63, 65, 67], reply = issue === 'parallel' ? [66, 68, 70, 72] : [69, 65, 62, 60];
+      const entries = melody.map((midi, i): NoteEvent => ({
+        id: 'sung'+i, start: 8 + i/2, duration: .5, velocity: .7, midi, origin: 'transcribed',
+      }));
+      lead.notes = [...lead.notes.filter(n => n.start < 8), ...entries, ...lead.notes.filter(n => n.start >= 12)];
+      guide.notes = entries.map(n => ({...n, id: 'guide-'+n.id}));
+      const [cue] = data.independentVocals!.phrases;
+      data.independentVocals!.phrases = [cue];
+      cue.branch = 'paired';
+      cue.anchors = clone(entries);
+      cue.backingAnchors = clone(guide.notes);
+      cue.notes = guide.notes.map((n, i) => ({
+        ...n, id: 'contrary-'+n.id, midi: reply[i], supportFrames: 5, pairedFrames: 4,
+        sourceStartMs: n.start * 500, sourceEndMs: end(n) * 500,
+      }));
+      if (issue === 'edited pitch') entries[1].midi = 64;
+      if (issue === 'inserted rest') guide.notes[2].duration = .25;
+      if (issue === 'stale gate') cue.notes[0].duration = .25;
+      if (issue === 'single') cue.notes[1].pairedFrames = 0;
+      if (issue === 'impossible support') cue.notes[1].supportFrames = 20;
+      const p = write(recording());
+      p.parts = [clone(lead)];
+      p.source = clone(source.source);
+      assignDuets(source, p);
+      expect(extra(p).map(n => n.midi)).toEqual(issue === 'clear' ? reply : []);
+      expect(shape(tune(p))).toEqual(shape(lead.notes));
+    },
+  );
+
   it.each(['free', 'locked tail', 'written', 'linked', 'range', 'other chord'])
   ('keeps the recorded register when a whole generated pad can move: %s', (mode) => {
     const source = recording(108);

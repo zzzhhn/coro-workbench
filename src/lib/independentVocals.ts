@@ -28,6 +28,34 @@ export function vocalAnchorsMatch(notes: NoteEvent[], anchors: VocalLayer['ancho
   );
 }
 
+// A coincident entrance is not normally proof of a second soloist. For
+// contrary motion both onset clocks and all the original anchors must
+// survive. The backing decoder supplies rhythm, not the corrected pitch.
+function pairedGuides(p: VocalLayer, bpm: number, origin: number) {
+  if (p.register || p.kind !== 'duet' || p.notes.length < 4 || p.notes.length > 32 ||
+      p.anchors.length !== p.notes.length) return;
+  const ids: string[] = [];
+  let contrary = 0;
+  for (const [i, n] of p.notes.entries()) {
+    const m = p.anchors[i];
+    const guide = p.backingAnchors.find(g => 'contrary-' + g.id === n.id);
+    if (!guide || guide.vocalDelivery || guide.start !== n.start || guide.duration !== n.duration ||
+        m.vocalDelivery || m.midi === null || m.start !== n.start || m.duration < n.duration ||
+        Math.abs(n.midi - m.midi) < 2 || Math.abs(n.midi - m.midi) > 10 ||
+        n.pairedFrames < 2 || n.supportFrames > Math.ceil((n.sourceEndMs - n.sourceStartMs) / 40) ||
+        Math.abs(n.sourceStartMs / 1000 - origin - n.start * 60 / bpm) > .065 + eps) return;
+    if (i) {
+      const prior = p.notes[i-1];
+      const a = m.midi - p.anchors[i-1].midi!, b = n.midi - prior.midi;
+      if (prior.sourceEndMs > n.sourceStartMs || (n.start - end(prior)) * 60 / bpm > .45 + eps ||
+          Math.max(Math.abs(a), Math.abs(b)) > 5 || a*b > 0) return;
+      if (a*b < 0) contrary++;
+    }
+    ids.push(guide.id);
+  }
+  return contrary >= 2 ? ids : undefined;
+}
+
 /** An edit to either line retires only the affected observation. Check the
  * empty space too. Inserted notes in a former rest change an answer's role. */
 export function currentVocalLayers(source: ScoreProject, lead: ScorePart): VocalLayer[] {
@@ -64,7 +92,7 @@ export function currentVocalLayers(source: ScoreProject, lead: ScorePart): Vocal
     if (
       !p ||
       !['duet', 'response', 'harmony'].includes(p.kind) ||
-      !['lead', 'backing', 'stereo'].includes(p.branch) ||
+      !['lead', 'backing', 'stereo', 'paired'].includes(p.branch) ||
       !Array.isArray(p.notes) ||
       !p.notes.length ||
       p.notes.length > 64
@@ -124,7 +152,12 @@ export function currentVocalLayers(source: ScoreProject, lead: ScorePart): Vocal
       )
     )
       continue;
-    if (p.branch === 'stereo') {
+    if (p.branch === 'paired') {
+      const ids = pairedGuides(p, grid.bpm, grid.offsetSeconds);
+      if (!ids || ids.some(id => used.has(id)) ||
+          melody.some(m => m.start < b - eps && end(m) > a + eps && (m.origin !== 'transcribed' || m.lyric))) continue;
+      ids.forEach(id => used.add(id));
+    } else if (p.branch === 'stereo') {
       const r = p.register;
       const n = p.notes[0];
       const shared = r?.sharedFrames !== undefined;
@@ -545,7 +578,7 @@ function hasSeparateAttacks(layer: VocalLayer, line: NoteEvent[], choir: NoteEve
 // turn for ensembleCues unless it has a distinct rhythm, carries the tune
 // under speech, or is a separately measured register of a long vowel.
 function independentTurn(layer: VocalLayer, bar: number) {
-  if (layer.register || layer.anchors.some((n) => n.vocalDelivery === 'spoken')) return true;
+  if (layer.register || layer.branch === 'paired' || layer.anchors.some((n) => n.vocalDelivery === 'spoken')) return true;
   if (layer.notes.some((n) => n.duration >= bar / 2)) return true;
   const separate = layer.notes.filter((n) => n.pairedFrames >= 2 &&
     !layer.anchors.some((m) => Math.abs(n.start - m.start) < .12));

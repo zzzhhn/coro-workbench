@@ -287,7 +287,9 @@ export interface BackingPhrase {
 type VocalAnchor = Pick<NoteEvent, 'id' | 'start' | 'duration' | 'midi' | 'vocalDelivery'>;
 export interface VocalLayer {
   kind: 'duet' | 'harmony' | 'response';
-  branch: 'lead' | 'backing' | 'stereo';
+  /** Paired: both decoders heard the attack; the partner pitch comes
+   * from two simultaneous fundamentals moving in opposite directions. */
+  branch: 'lead' | 'backing' | 'stereo' | 'paired';
   /** A stereo-supported pad can be shorter than its full backing guide. */
   register?: {
     main: number;
