@@ -449,6 +449,7 @@ def propose(field, notes, clock, check, *, recovered=frozenset(), foreground_onl
     vocal_articulation.spoken_returns(field, line, clock)
     vocal_articulation.spoken_pickups(field, line, clock)
     vocal_articulation.reopen_attacks(field, line, clock, recovered)
+    vocal_articulation.delayed_glides(field, line)
     _steps(field, line)
     _crossings(field, line)
     peers, costs = vocal_patterns.neighbours(field, check)
@@ -461,4 +462,5 @@ def propose(field, notes, clock, check, *, recovered=frozenset(), foreground_onl
     vocal_articulation.close_phrases(field, line, clock)
     _confirm_returns(field, line, peers, costs, recovered)
     vocal_articulation.settled_landings(field, line, clock)
+    vocal_articulation.repeated_endings(field, line, peers, costs)
     return line

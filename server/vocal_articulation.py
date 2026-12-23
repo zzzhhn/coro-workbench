@@ -510,6 +510,42 @@ def close_phrases(f, line, clock):
             line.fragments[line.slots[j].key] = hit
 
 
+def delayed_glides(f, line):
+    """A word can attack on the old pitch and slide to its target later.
+
+    Before splitting it into steps, require one decoded mixed attack on the
+    target and an uninterrupted transition on two contours. Keep the early
+    recorded consonant; it is only the written landing that moves.
+    """
+    notes = line.ordered()
+    for a, b in zip(notes, notes[1:]):
+        i = int(a.end)
+        if (a.reason or b.reason or a.spoken or b.spoken or a.end != i or a.end-a.start != 1
+                or b.start not in (i, i+1) or not 2 <= b.end-i <= 4 or b.end % 1
+                or i < 1 or i+1 >= len(f.t) or not 2 <= abs(a.midi-b.midi) <= 5
+                or not line.reserved.isdisjoint((i-1, i, i+1))):
+            continue
+        if (abs(f.raw[MIX, i-1]-a.midi) > .6 or abs(f.raw[MIX, i]-b.midi) > .6
+                or f.raw[MIX, i+1] or f.novel[MIX, i] >= 6 or f.activity[MIX, i] < 6):
+            continue
+        # A distinct second word or a third pitch should survive. The first
+        # vowel must continue well into the slot where the second settles.
+        path = f.voiced[:, i+1]
+        carried = np.max(abs(f.voiced[:, i, -4:]-a.midi), axis=1) < .65
+        carried &= np.max(abs(path[:, :3]-a.midi), axis=1) < .65
+        carried &= np.max(abs(path[:, -3:]-b.midi), axis=1) < .65
+        motion = np.diff(path, axis=1)*np.sign(b.midi-a.midi)
+        carried &= (motion.min(axis=1) > -.55) & (motion.max(axis=1) < .75*abs(b.midi-a.midi))
+        if not carried[MIX] or not np.any(carried[1:] & (abs(f.raw[1:, i+1]-b.midi) < .6)):
+            continue
+        a.end, a.reason = i+1, 'vowel-release'
+        line.reserved.add(i)
+        if b.start == i:
+            del line.slots[i]
+            b.start, b.reason = i+1, 'vowel-landing'
+            line.slots[i+1] = b
+
+
 def settled_landings(f, line, clock):
     """A consonant can lead the metrical vowel across a beat boundary.
 
@@ -561,6 +597,50 @@ def settled_landings(f, line, clock):
         a.end = b.start = i+1
         b.reason = 'vowel-landing'
         line.slots[b.start] = b
+
+
+def repeated_endings(f, line, peers, costs):
+    """Distinguish the end of a rapid run from an extra rearticulation.
+
+    Compare independently decoded returns before changing any gate. A
+    consonant needs local pitch support even when the other voice takes
+    over the mixed contour. Never transfer a note from the other phrase.
+    """
+    endings = {}
+    for n in line.ordered():
+        i = int(n.start)
+        if (i < 2 or i+2 >= len(f.t) or i != n.start or n.end != i+2 or n.reason or n.spoken
+                or not line.reserved.isdisjoint(range(i-2, i+2))):
+            continue
+        run = [line.slots.get(j) for j in (i-2, i-1, i+2)]
+        if (any(not m or m.spoken or m.reason == 'linked' for m in run) or run[2].midi == n.midi
+                or any(m.end-m.start != 1 for m in run[:2]) or f.activity[MIX, i+2] < 9):
+            continue
+        tone = abs(f.voiced[:, i:i+2]-n.midi) < .65
+        release = ((tone[:, 0].sum(axis=1) >= 4) & (tone[:, 1, -5:].sum(axis=1) == 0)
+                   & (abs(f.raw[:, i]-n.midi) < .7) & (f.raw[:, i+1] == 0))
+        if not release[MIX] or not release[1:].any():
+            continue
+        # A second consonant masked by another singer. Require the local
+        # carrier to survive on at least one separated track, a fresh
+        # mixed attack, and the same repeated syllable leading into it.
+        carrier = (tone[1:].sum(axis=2).min(axis=1) >= 4) & (f.novel[1:, i+1] >= 5)
+        turn = (carrier.any() and f.novel[MIX, i+1] >= 8 and f.activity[MIX, i+1] >= 6
+                and f.curve[MIX, i+1, 1] >= 2 and all(m.midi == n.midi for m in run[:2])
+                and np.count_nonzero(f.raw[:, i+1]) <= 1)
+        quiet = (f.activity[MIX, i+1] < 7 and not np.any(f.raw[:, i+1])
+                 and f.curve[MIX, i+1, 5] < f.curve[MIX, i, 5])
+        if turn or quiet:
+            endings[i] = (bool(turn), n.midi, run[2].midi)
+    for i, gesture in endings.items():
+        if not any(abs(j-i) >= 16 and cost < 6 and endings.get(j) == gesture
+                   for j, cost in zip(peers[i], costs[i])):
+            continue
+        n = line.slots[i]
+        n.end = i+1
+        n.reason = 'vowel-release'
+        if gesture[0]:
+            line.put(i+1, n.midi, i+2, 'masked-attack')
 
 
 def foreground(field, line):

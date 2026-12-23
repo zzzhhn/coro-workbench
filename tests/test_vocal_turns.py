@@ -18,6 +18,63 @@ def grid(step):
                            witnesses=lambda *_: ())
 
 
+@pytest.mark.parametrize('step,base', [(.11, 51), (.165, 67)])
+@pytest.mark.parametrize('attack', [False, True])
+@pytest.mark.parametrize('case', ['confirmed', 'slide', 'masked', 'single', 'different word', 'stale', 'linked'])
+def test_matching_short_endings_still_need_local_carriers_and_a_separate_attack(step, base, attack, case):
+    f = grid(step)
+    notes, clock = [], []
+    peers = np.full((len(f.t), 1), -1)
+    costs = np.full_like(peers, np.inf, dtype=float)
+    for i, side in [(3, LEAD), (19, BACKING)]:
+        for k, length in [(i-2, 1), (i-1, 1), (i, 2), (i+2, 1)]:
+            key = 'n' + str(k)
+            notes.append(dict(id=key, start=k/4, duration=length/4, midi=base + (3 if k > i else 0)))
+            clock.append(dict(noteId=key, sourceStartSeconds=f.t[k], sourceEndSeconds=f.t[k+length],
+                              scoreStartSeconds=f.t[k], scoreEndSeconds=f.t[k+length], sourceIds=[key]))
+        f.raw[:2, i] = base
+        f.voiced[:, i] = base
+        f.voiced[side, i+1, :5] = base
+        f.curve[MIX, i+1, 5] = -7
+        f.activity[MIX, i+2] = 15
+        if attack:
+            f.activity[MIX, i+1] = 12
+            f.novel[side, i+1] = 7
+            f.novel[MIX, i+1] = 11
+            f.curve[MIX, i+1, 1] = 4
+        peers[i, 0], costs[i, 0] = 22-i, 4.5
+    if case == 'slide':
+        f.voiced[:2, 20] = base + np.linspace(-.2, .3, 12)
+    if case == 'masked':
+        f.raw[:2, 20] = base+4
+        f.voiced[:, 20] = base+4
+    if case == 'single':
+        f.raw[:, 19] = 0
+    if case == 'different word':
+        notes[-1]['midi'] += 2
+    if case == 'stale':
+        costs[:] = 12
+    if case == 'linked':
+        notes[-3]['slurTo'] = notes[-2]['id']
+    f.core = np.median(f.voiced, axis=2)
+    line = Line(notes)
+    articulation.repeated_endings(f, line, peers, costs)
+    output, timing, _ = vocal_syllables._emit(f, line, {n['id']: n for n in notes}, {r['noteId']: r for r in clock})
+    if case != 'confirmed':
+        assert output == notes
+        return
+    assert all(line.slots[i].end == i+1 for i in [3, 19])
+    assert len(output) == len(notes) + 2 * attack
+    if attack:
+        assert line.slots[4].midi == line.slots[20].midi == base
+        # The consonant is new, but the measured release still belongs to the original vowel.
+        assert timing[3]['onsetEvidence'] == 'spectral' and timing[3]['releaseEvidence'] == 'decoder'
+        assert timing[3]['sourceIds'] == ['n3'] and timing[3]['sourceEndSeconds'] == clock[2]['sourceEndSeconds']
+        assert timing[2]['sourceEndSeconds'] == timing[3]['sourceStartSeconds']
+    else:
+        assert timing[2]['sourceEndSeconds'] == clock[2]['sourceEndSeconds']
+
+
 def spoken_cells(step, base):
     f = grid(step)
     notes, clock = [], []
@@ -325,6 +382,50 @@ def test_short_vowel_releases_need_both_voicing_and_an_independent_clock(shorten
     line = Line(notes)
     articulation.close_phrases(f, line, rows)
     assert line.slots[4].end == 4 + (3-length if case == 'match' else length)
+
+
+@pytest.mark.parametrize('step,base,tip,delay', [(.11, 51, 55, 0), (.18, 67, 64, 1)])
+@pytest.mark.parametrize('case', ['glide', 'abrupt', 'breath', 'separate', 'solo', 'linked', 'new word', 'mismatch'])
+def test_a_glide_into_one_word_can_settle_after_the_decoder_attack(step, base, tip, delay, case):
+    f = grid(step)
+    i = 9
+    notes = [dict(id='a', midi=base, start=(i-1)/4, duration=.25),
+             dict(id='b', midi=tip, start=(i+delay)/4, duration=(3-delay)/4)]
+    t = f.t[i] + .4*step
+    rows = [dict(noteId=k, sourceIds=[k], sourceStartSeconds=s, sourceEndSeconds=e)
+            for k, s, e in [('a', f.t[i-1], t), ('b', t, f.t[i+3])]]
+    f.raw[MIX, i-1:i+1] = [base, tip]
+    f.activity[MIX, i] = 11
+    f.novel[MIX, i] = 4
+    f.raw[BACKING, i+1] = tip
+    for track in (MIX, BACKING):
+        f.voiced[track, i-1:i+1] = base
+        f.voiced[track, i+1] = np.r_[[base]*3, np.linspace(base, tip, 6), [tip]*3]
+    if case == 'abrupt':
+        f.voiced[:, i+1, :6] = base
+        f.voiced[:, i+1, 6:] = tip
+    if case == 'breath':
+        f.voiced[:, i+1, 5] = 0
+    if case == 'separate':
+        f.raw[MIX, i+1] = tip
+    if case == 'solo':
+        f.voiced[BACKING] = 0
+    if case == 'linked':
+        notes[0]['tieTo'] = 'b'
+    if case == 'new word':
+        f.novel[MIX, i] = 12
+    if case == 'mismatch':
+        f.raw[BACKING, i+1] = tip+2
+    line = Line(notes)
+    articulation.delayed_glides(f, line)
+    f.core = np.median(f.voiced, axis=2)
+    out, times, _ = vocal_syllables._emit(f, line, {n['id']: n for n in notes}, {r['noteId']: r for r in rows})
+    if case != 'glide':
+        assert out == notes and times == rows
+        return
+    assert [(n['id'], n['start'], n['duration']) for n in out] == [('a', 2, .5), ('b', 2.5, .5)]
+    assert times[0]['sourceEndSeconds'] == times[1]['sourceStartSeconds'] == t
+    assert times[1]['sourceEndSeconds'] == f.t[i+3]
 
 
 @pytest.mark.parametrize('short,step', [(True, .12), (False, .19)])
