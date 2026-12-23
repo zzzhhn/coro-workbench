@@ -5,6 +5,7 @@ which to look for an articulation, never evidence of an articulation itself.
 """
 from __future__ import annotations
 
+import hashlib
 import math
 
 import numpy as np
@@ -19,6 +20,14 @@ MIX, LEAD, BACKING = range(3)
 RATE = 16000
 HOP = 80
 FPS = RATE // HOP
+
+
+def contour_digest(track):
+    """Identify the measured pitch clock independently of its cache location."""
+    digest = hashlib.sha256()
+    for values in _check_clock(track):
+        digest.update(np.asarray(values, dtype='<f8').tobytes())
+    return digest.hexdigest()
 
 
 def _spectrum(signal, check):

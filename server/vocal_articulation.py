@@ -5,7 +5,65 @@ from collections import Counter
 
 import numpy as np
 
-from .vocal_grid import LEAD, MIX
+from .vocal_grid import BACKING, LEAD, MIX
+
+
+def spoken_returns(f, line, clock):
+    """Recover a masked middle syllable after two matching three-word calls.
+
+    The first two calls supply the rhythm, never a pitch or an attack. In
+    the return, require independent movement over a steady partner, a new
+    consonant and an existing *later* attack for the last word. This keeps
+    a sung answer or a portamento from inheriting the delivery of a call.
+    """
+    notes = line.ordered()
+    heard = {r['noteId']: r['sourceStartSeconds'] for r in clock if r['sourceIds']}
+    for j in range(6, len(notes)-1):
+        if notes[j].spoken or not notes[j-1].spoken:
+            continue
+        group = notes[j-6:j+2]
+        if (not all(n.spoken for n in group[:6]) or group[-1].spoken
+                or any(n.start % 1 or n.key not in heard or n.key in line.linked
+                       or line.slots.get(n.start) is not n for n in group)
+                or any(n.end != m.start for n, m in zip(group, group[1:]))
+                or any(n.reason for n in group[-2:])):
+            continue
+        a, b, c = (int(group[k].start) for k in (0, 3, 6))
+        width = b-a
+        if (not 3 <= width <= 8 or c-b != width or group[-1].end != c+width
+                or c+width > len(f.t) or not line.reserved.isdisjoint(range(a, c+width))):
+            continue
+        # Use the attack clock before rounding. A global phase correction
+        # can push the same consonant across a half-slot in both repetitions.
+        attacks = [round((heard[n.key]-f.t[0])/f.step) for n in group]
+        offsets = [k-a for k in attacks[:3]]
+        if (offsets != [k-b for k in attacks[3:6]] or not 0 == offsets[0] < offsets[1] < offsets[2] < width
+                or attacks[6:] != [c, c+offsets[2]] or any(abs(k-n.start) > 1 for n, k in zip(group, attacks))):
+            continue
+        mid, last = c+offsets[1], attacks[-1]
+        centres = f.core[LEAD, np.array([a, b, c])[:, None] + offsets]
+        if (np.any(centres < 38) or np.any(centres > 84) or np.max(np.ptp(centres, axis=0)) > 2.5
+                or min(np.ptp(centres, axis=1)) < 3):
+            continue
+        carrier = round(centres[-1, -1])
+        moving = f.voiced[LEAD, mid:c+width].ravel()
+        moving = moving[moving > 0]
+        if (len(moving) < 8 or np.ptp(moving) < 3 or abs(centres[-1, 1]-carrier) < 1.5
+                or np.mean(abs(f.voiced[BACKING, mid:c+width]-carrier) < .7) < .55
+                or np.mean(abs(f.voiced[MIX, mid:c+width]-carrier) < .7) < .5):
+            continue
+        peak = f.peak[MIX, mid]
+        if (f.activity[LEAD, mid] < 8 or f.novel[LEAD, mid] < 7 or f.curve[LEAD, mid, 1] < 4
+                or f.activity[MIX, mid] < 5 or abs(f.peak[LEAD, mid]-peak) > .04
+                or not heard[group[-2].key]+.035 <= peak <= heard[group[-1].key]-.035):
+            continue
+        for word in group:
+            del line.slots[word.start]
+        positions = [*attacks[:-1], mid, last, c+width]
+        words = [*group[:-1], None, group[-1]]
+        for word, start, end in zip(words, positions, positions[1:]):
+            line.put(start, word.midi if word else round(centres[-1, 1]), end, 'spoken-pattern',
+                     key=word.key if word else None, spoken=True)
 
 
 def percussive_words(f, line):
@@ -40,6 +98,94 @@ def percussive_words(f, line):
                 word.reason = 'spoken-burst'
 
 
+def reopen_attacks(f, line, clock, recovered):
+    """Undo a same-pitch merge only if every source event is still audible."""
+    rows = {r['noteId']: r for r in clock}
+    notes = line.ordered()
+    for n, after in zip(notes, notes[1:]):
+        if (n.reason or n.spoken or n.start % 1 or n.key in recovered or n.key not in rows
+                or line.slots.get(n.start) is not n):
+            continue
+        row = rows[n.key]
+        ids = row['sourceIds']
+        if len(ids) < 2 or len(set(ids)) != len(ids):
+            continue
+        start = int(n.start)
+        stop = start+len(ids)
+        if (stop >= len(f.t) or not line.reserved.isdisjoint(range(start, stop))
+                or n.end not in (stop, stop-1) or (n.end < stop and after.start != n.end)):
+            continue
+        # A crowded last attack can have pushed the following word one
+        # slot early. Allow it to move only with its own timed landing.
+        move = after.start < stop
+        if move and (after.start != stop-1 or after.end < stop+1 or after.reason or after.spoken
+                     or after.key not in rows or after.key in recovered or after.midi == n.midi
+                     or abs(rows[after.key]['sourceStartSeconds']-f.t[stop]) > .5*f.step
+                     or abs(f.core[LEAD, stop]-after.midi) > .65 or abs(f.raw[LEAD, stop]-after.midi) > .65):
+            continue
+        hits = []
+        for slot, key in enumerate(ids, start):
+            event = next((e for name, e in f.witnesses(slot, n.midi, False) if name == key), None)
+            if (not event or event['start'] < row['sourceStartSeconds']-.01 or event['end'] > row['sourceEndSeconds']+.01
+                    or (hits and event['start'] < hits[-1]['end']-.001)
+                    or min(f.activity[:2, slot]) < 8 or min(f.curve[:2, slot, 1]) < 5
+                    or (hits and max(f.novel[:2, slot]) < 7)
+                    or max(abs(f.raw[:2, slot]-n.midi)) > .75
+                    or min(np.sum(abs(f.voiced[:2, slot]-n.midi) < .75, axis=1)) < 2):
+                break
+            hits.append(event)
+        if len(hits) != len(ids):
+            continue
+        if move:
+            del line.slots[after.start]
+            line.put(stop, after.midi, after.end, 'following-word', key=after.key)
+        for slot, (key, event) in enumerate(zip(ids, hits), start):
+            line.put(slot, n.midi, slot+1, 'separate-attacks')
+            line.fragments[line.slots[slot].key] = key, event
+
+
+def bent_releases(f, line):
+    """A solo can slide all the way into another singer's held pitch.
+
+    A second gate in the isolated decode isn't enough to split the turn.
+    Require a continuous excursion, an already sounding partner, and no
+    joint attack or dip where the lead decoder switched to the partner.
+    """
+    notes = line.ordered()
+    for left, right in zip(notes, notes[1:]):
+        if (left.spoken or right.spoken or left.reason or right.reason or left.end != right.start
+                or left.start % 1 or right.start % 1 or right.end % 1
+                or line.slots.get(left.start) is not left or not 3 <= abs(left.midi-right.midi) <= 9):
+            continue
+        i, j, k = int(left.start), int(right.start), int(right.end)
+        pad = right.midi
+        if (k > len(f.t) or min(j-i, k-j) < 2 or (k-i)*f.step > .9
+                or f.raw[MIX, j] or f.raw[BACKING, j] or abs(f.raw[LEAD, j]-pad) > .75
+                or abs(f.raw[LEAD, i]-left.midi) > .75 or max(f.activity[:2, j]) > 6
+                or max(f.curve[:2, j, 1]) > 3):
+            continue
+        # The other voice must hold this pitch on both sides. A real
+        # landing already settled at the second onset keeps its own gate.
+        if (min(np.mean(abs(f.voiced[side, a:b]-pad) < .7) for side in (MIX, BACKING)
+                for a, b in ((i, j), (j, k))) < .35
+                or np.mean(abs(f.voiced[LEAD, j]-pad) < .7) >= .25):
+            continue
+        contour = f.voiced[LEAD, i:k].ravel()
+        sounding = contour[contour > 0]
+        if (len(sounding) < .9*len(contour) or np.any(f.voiced[LEAD, j-1:j+1] == 0)
+                or max(abs(np.diff(sounding))) > 1.25 or abs(sounding[-1]-pad) > .8
+                or np.sum(abs(sounding-left.midi) < .7) < 5):
+            continue
+        # A curved vowel has no second target. Use its time-weighted centre
+        # only if actually heard in the attack; don't invent a passing tone.
+        centre = round(float(np.mean(sounding)))
+        if abs(centre-left.midi) > 3 or np.sum(abs(f.voiced[LEAD, i]-centre) < .8) < 3:
+            continue
+        line.joined[left.key] = right.key
+        del line.slots[j]
+        line.put(i, centre, k, 'bent-release')
+
+
 def _one_attack(f, line):
     """An isolated gate and a continuation from a repeat can be the same word."""
     notes = line.ordered()
@@ -72,7 +218,7 @@ def _one_attack(f, line):
         line.put(j if late else i, pitch, right.end, 'shared-attack', key=key)
 
 
-def _centres(f, line):
+def _centres(f, line, *, foreground_only=False):
     """Use a local centre before a bend and leave settled chromatic notes alone."""
     notes = line.ordered()
     counts = Counter(n.midi for n in notes if not n.spoken and n.end-n.start >= 1)
@@ -84,8 +230,30 @@ def _centres(f, line):
         voiced = voiced[voiced > 0]
         if not len(voiced):
             continue
-        pitch = round(np.median(voiced[:7]))
         centres, raw = f.core[:, i], f.raw[:, i]
+        if foreground_only:
+            # Do not use a third singer's pitch or the key inventory to
+            # break a tie between the actual vowel and its notation.
+            pitch = round(centres[MIX])
+            if (38 <= pitch <= 84 and 0 < abs(pitch-m) <= 2
+                    and max(abs(centres[:2]-pitch)) < .45
+                    and min(np.sum(abs(f.voiced[:2, i]-pitch) < .55, axis=1)) >= 6
+                    and max(np.sum(abs(f.voiced[:2, i:int(n.end)]-m) < .5, axis=(1, 2))) <= 1):
+                line.put(i, pitch, n.end, 'centre')
+            continue
+        # A short fall can put the gate average a semitone below its vowel.
+        # Require an established tone at the start, a local restatement and
+        # no independent attack on the lower pitch in the combined voice.
+        pitch = round(centres[MIX])
+        if (pitch == m+1 and n.end-i >= 2 and i+1 < f.core.shape[1]
+                and not raw[MIX] and abs(raw[LEAD]-m) < .65
+                and abs(centres[LEAD]-pitch) < .45 and np.sum(abs(f.voiced[LEAD, i, :10]-pitch) < .55) >= 8
+                and np.sum(abs(f.voiced[MIX, i]-pitch) < .55) >= 3
+                and abs(f.core[LEAD, i+1]-m) < .45 and counts[pitch] >= max(8, 2*counts[m])
+                and any(not v.spoken and v.midi == pitch and v.start-i <= 8 for v in notes[index+1:index+5])):
+            line.put(i, pitch, n.end, 'falling-vowel')
+            continue
+        pitch = round(np.median(voiced[:7]))
         separated = abs(centres[LEAD]-m) < .62 and abs(raw[LEAD]-m) < .6
         if (pitch != m and not separated and 38 <= pitch <= 84 and abs(pitch-m) < 6
                 and np.sum(abs(voiced[:8]-pitch) < .53) >= 6 and np.sum(abs(centres-pitch) < .6) >= 2
@@ -109,7 +277,7 @@ def _centres(f, line):
                 break
 
 
-def _rearticulate(f, line):
+def _rearticulate(f, line, *, foreground_only=False):
     """Recheck separate consonants inside a run of written eighth notes."""
     notes = line.ordered()
     source = dict(line.slots)
@@ -120,12 +288,14 @@ def _rearticulate(f, line):
         nearby = [e for e in notes[max(0, index-6):index+7] if abs(e.start-i) < 6]
         if len(nearby) < 6 or any(e.spoken for e in nearby):
             continue
-        votes = np.sum(abs(f.raw[:, i]-pitch) < .72)
+        votes = np.sum(abs(f.raw[:2 if foreground_only else 3, i]-pitch) < .72)
         hits = np.sum(abs(f.voiced[:, i]-pitch) < .70, axis=1)
-        if hits[MIX] < 2 or max(hits[1:]) < 2:
+        if hits[MIX] < 2 or max(hits[1:]) < 2 or (foreground_only and hits[LEAD] < 2):
             continue
         if votes >= 2 and min(f.novel[MIX, i], f.novel[LEAD, i]) > 8 and f.activity[MIX, i] > 6:
             line.put(i, pitch, i+1, 'new-vowel')
+            continue
+        if foreground_only:
             continue
         # Require at least three similar gestures on like subdivisions,
         # with direct reattacks in at least two and sound at every insertion.
@@ -137,7 +307,7 @@ def _rearticulate(f, line):
             line.put(i, pitch, i+1, 'pulse')
 
 
-def _releases(f, line):
+def _releases(f, line, *, foreground_only=False):
     """Separate a sung core from a noisy final consonant or a short dropout.
 
     Duet holds and repeated consonants have independent release decisions.
@@ -146,7 +316,7 @@ def _releases(f, line):
     """
     notes = line.ordered()
     for j, (n, following) in enumerate(zip(notes, notes[1:])):
-        if (n.spoken or following.spoken or n.reason in ('linked', 'sustain', 'reattack')
+        if (n.spoken or following.spoken or n.reason in ('linked', 'sustain', 'reattack', 'separate-attacks')
                 or n.start % 1 or n.end % 1 or following.start % 1):
             continue
         i, end, after = int(n.start), int(n.end), int(following.start)
@@ -156,7 +326,8 @@ def _releases(f, line):
         if length != 1 and not 4 <= length <= 8:
             continue
         support = np.mean(abs(f.voiced[:, i:end+1] - n.midi) < .75, axis=2)
-        mixed, partner = support[MIX], support[1:].max(axis=0)
+        mixed = support[MIX]
+        partner = support[LEAD] if foreground_only else support[1:].max(axis=0)
         if length == 1:
             # A brief gap between neighbouring eighths often belongs to
             # the vowel. Only fill it with a local continuation, never
@@ -186,11 +357,19 @@ def _releases(f, line):
                 n.reason = 'vowel-release'
 
 
+def foreground(field, line):
+    """Two independent observations of a lead, no backing pitch votes."""
+    _centres(field, line, foreground_only=True)
+    _rearticulate(field, line, foreground_only=True)
+    _releases(field, line, foreground_only=True)
+
+
 def refine(field, line):
     _one_attack(field, line)
     _centres(field, line)
     _rearticulate(field, line)
     _releases(field, line)
+    bent_releases(field, line)
     notes = line.ordered()
     for n, next_word in zip(notes, notes[1:]):
         # Rounding the next onset must not leave a half-slot stutter gap.

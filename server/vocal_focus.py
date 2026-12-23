@@ -600,7 +600,8 @@ def resolve_foreground(directory, project, request, status):
                     if 'phraseRecovery' in updates:
                         quality.update(leadRecoveredNotes=len(updates['phraseRecovery']['events']),
                                        leadRecoveredPhrases=len(updates['phraseRecovery']['phrases']))
-                    analysis['transforms'].append('用总人声和两个分轨中的起音、音高变化与重复乐句核对连唱和短音。')
+                    analysis['transforms'].append('按总人声和主唱分轨共同支持的字头与收音核对主旋律。'
+                        if measured['path'] == 'foreground' else '用总人声和两个分轨中的起音、音高变化与重复乐句核对连唱和短音。')
                     if opening:
                         intro = dict(lead, id=vocal_syllables.OPENING, name='前奏 · 循环声线',
                                      shortName='Intro', role='harmony', color='#508682', notes=opening)

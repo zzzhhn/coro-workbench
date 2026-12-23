@@ -61,8 +61,14 @@ def _start(field, event, row):
     return float(field.peak[vocal_grid.MIX, i]), [], 'spectral'
 
 
-def _starts(field, ordered, timing):
-    edges = [_start(field, n, timing.get(n.key)) for n in ordered]
+def _starts(field, ordered, timing, fragments):
+    edges = []
+    for n in ordered:
+        if n.key in fragments:
+            key, event = fragments[n.key]
+            edges.append((event['start'], [key], 'decoder'))
+        else:
+            edges.append(_start(field, n, timing.get(n.key)))
     for j in range(1, len(ordered)):
         if (edges[j][0]-edges[j-1][0] >= .035 or
                 (edges[j][2] == edges[j-1][2] == 'original' and edges[j][0] > edges[j-1][0])):
@@ -91,7 +97,7 @@ def _emit(field, sequence, before, timing):
     ordered = sequence.ordered()
     if len({n.key for n in ordered}) != len(ordered):
         raise ValueError('Duplicate syllable')
-    edges = _starts(field, ordered, timing)
+    edges = _starts(field, ordered, timing, sequence.fragments)
     releases = sorted((r['sourceEndSeconds'], key) for key, r in timing.items())
     for index, event in enumerate(ordered):
         key, pitch = event.key, event.midi
@@ -105,7 +111,13 @@ def _emit(field, sequence, before, timing):
         note = dict(old or dict(id=key, velocity=.7, origin='transcribed'), midi=pitch, start=start, duration=end-start)
         if event.spoken:
             note['vocalDelivery'] = 'spoken'
-        if row and (old['start']+old['duration'] == end or event.reason == 'vowel-release'):
+        if key in sequence.fragments:
+            release, tail = sequence.fragments[key][1]['end'], 'decoder'
+        elif key in sequence.joined:
+            last = timing[sequence.joined[key]]
+            release, tail = last['sourceEndSeconds'], 'decoder'
+            ids = list(dict.fromkeys([*ids, *last['sourceIds']]))
+        elif row and (old['start']+old['duration'] == end or event.reason in ('vowel-release', 'spoken-pattern')):
             release, tail = row['sourceEndSeconds'], 'original'
         else:
             # When several attacks become one vowel, prefer its observed
@@ -210,20 +222,32 @@ def refine(directory, notes, clock, grid, meter, mixed, lead, report, pair, chec
     last = len(field.t)
     positions = np.array([int(n['start'] * 4) for n in notes])
     pitches = np.array([n['midi'] for n in notes])
-    if (positions[-1] >= last or np.mean(abs(field.core[0, positions]-pitches) < .75) < .40
-            or any(np.mean(abs(side[positions]-pitches) < .75) < .14 for side in field.core[1:])):
+    if positions[-1] >= last:
+        return None
+    mixed_hits, lead_hits, backing_hits = abs(field.core[:, positions]-pitches) < .75
+    if mixed_hits.mean() < .40 or lead_hits.mean() < .14:
+        return None
+    # A correctly separated harmony need never sing the melody. Without a
+    # common contour, require the mix and the foreground to support the same
+    # attacks; leave turn-taking and masked words to the multi-voice pass.
+    independent = backing_hits.mean() < .14
+    if independent and (mixed_hits & lead_hits).mean() < .60:
         return None
     recovered = {e['noteId'] for e in report.get('phraseRecovery', {}).get('events', ())}
-    sequence = vocal_sequence.propose(field, notes, clock, check, recovered=recovered)
+    sequence = vocal_sequence.propose(field, notes, clock, check, recovered=recovered, foreground_only=independent)
     before = {n['id']: n for n in notes}
     timing = {r['noteId']: r for r in clock}
     output, timeline, changes = _emit(field, sequence, before, timing)
     opening = [before[n.key] for n in sequence.opening]
     kept = {n['id'] for n in output+opening}
-    if (not changes and not opening and kept == set(before)) or len(output) > len(notes)*1.6:
+    if len(output) > len(notes)*1.6:
         return None
-    updates = _receipts(report, before, timing, output, timeline, sequence.returns)
-    extra = dict(version=VERSION, status='measured', changes=changes, reasons=dict(Counter(e['reason'] for e in changes)),
+    # A clean measurement is different from a skipped one. In particular,
+    # the arranger must not require a wrong note before it may plan breaths.
+    updates = _receipts(report, before, timing, output, timeline, sequence.returns) if changes or opening or kept != set(before) else {}
+    extra = dict(version=VERSION, status='measured', path='foreground' if independent else 'joint',
+                 mixedContourSha256=vocal_grid.contour_digest(mixed),
+                 changes=changes, reasons=dict(Counter(e['reason'] for e in changes)),
                  displaced=[dict(note=n, timing=timing[key]) for key, n in before.items() if key not in kept],
                  openingTiming=[timing[n['id']] for n in opening], added=len(kept-set(before)),
                  referenceNotesUsed=False, manualNoteEdits=0)

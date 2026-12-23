@@ -83,7 +83,9 @@ def test_second_consonant_in_one_gate_has_its_own_clock(tmp_path, bpm, pitch, of
 @pytest.mark.parametrize('second,slur', [(False, False), (True, True)])
 def test_no_extra_attack_in_a_continuous_vowel_or_under_a_slur(tmp_path, second, slur):
     args = take(tmp_path, second=second, slur=slur)
-    assert vocal_syllables.refine(**args) is None
+    notes, timing, opening, report = vocal_syllables.refine(**args)
+    assert not opening and not report['syllables']['changes']
+    assert (notes, timing) == (args['notes'], args['clock'])
 
 
 @pytest.mark.parametrize('linked', [False, True])
@@ -96,7 +98,8 @@ def test_sung_tail_can_fill_a_written_gap_without_moving_the_listening_anchor(tm
     old['sourceEndSeconds'] -= .085
     result = vocal_syllables.refine(**args)
     if linked:
-        assert result is None
+        assert result[:2] == (args['notes'], args['clock'])
+        assert not result[-1]['syllables']['changes']
         return
     notes, timing, _, changes = result
     assert [n['id'] for n in notes] == [n['id'] for n in args['notes']]
@@ -104,6 +107,32 @@ def test_sung_tail_can_fill_a_written_gap_without_moving_the_listening_anchor(tm
     assert timing[30]['scoreEndSeconds'] == old['scoreEndSeconds']+.125
     assert timing[30]['sourceEndSeconds'] == old['sourceEndSeconds']
     assert changes['syllables']['changes'][0]['reason'] == 'vowel-release'
+
+
+@pytest.mark.parametrize('bpm,key', [(96, 52), (127, 64)])
+@pytest.mark.parametrize('mode', ['other line', 'clean', 'weak lead', 'weak mix'])
+def test_steady_lead_can_be_heard_without_a_unison_backing_track(tmp_path, bpm, key, mode):
+    args = take(tmp_path, bpm, key, second=mode != 'clean')
+    # A different singer holds a note unrelated to the changing melody.
+    folder = tmp_path / 'backing'
+    path = folder / 'vocals-fcpe.npz'
+    harmony = dict(args['lead'], f0=np.full_like(args['lead']['time'], 440*2**((key-5-69)/12)))
+    np.savez(path, **harmony)
+    atomic_json(folder/'score-evidence.json', dict(contourSha256=file_sha256(path)))
+    if mode.startswith('weak'):
+        args['lead' if mode == 'weak lead' else 'mixed'] = harmony
+        assert vocal_syllables.refine(**args) is None
+        return
+    notes, clock, opening, updates = vocal_syllables.refine(**args)
+    record = updates['syllables']
+    assert record['path'] == 'foreground' and not opening
+    assert not record['displaced'] and len(notes) == len(clock)
+    assert record['added'] == int(mode == 'other line')
+    if mode == 'clean':
+        assert notes == args['notes'] and clock == args['clock'] and not record['changes']
+    else:
+        assert [n['midi'] for n in notes[30:32]] == [key+7]*2
+        assert clock[31]['sourceStartSeconds'] == pytest.approx(-.25+16.25*60/bpm)
 
 
 @pytest.mark.parametrize('variation', ['clear', 'partner', 'slur', 'quiet', 'spoken'])

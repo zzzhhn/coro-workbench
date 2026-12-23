@@ -56,6 +56,101 @@ def line(midi=57):
     return melody, clock
 
 
+@pytest.mark.parametrize('front,pad', [(69, 57), (57, 69), (73, 61)])
+@pytest.mark.parametrize('issue', ['', 'single', 'bright unison', 'partial', 'no mix support', 'mono',
+                                  'delayed', 'different', 'breath', 'no pitch', 'guitar'])
+def test_sustain_edge_must_still_contain_two_spatially_separate_voices(tmp_path, front, pad, issue):
+    """A bright unison has two tunings and a loud second partial, but no octave."""
+    from server.backing_spectrum import BASE, TOP
+    from server.vocal_blend import supports_edge
+
+    vocals, mix = fixture(tmp_path, front=front, lower=min(front, pad), pad_start=.5, issue=issue)
+    tracks = {k: np.ones((100, TOP-BASE+1)) for k in ('original', 'vocals', 'backing')}
+    contour = np.full(100, np.nan)
+    mixed = np.full(100, float(pad))
+    if issue == 'breath':
+        mixed[32:36] = np.nan
+    if issue == 'no pitch':
+        mixed[:] = np.nan
+    if issue == 'guitar':
+        tracks['instrument'] = tracks['backing']*8
+    with sf.SoundFile(vocals) as voice, sf.SoundFile(mix) as original:
+        confirmed = supports_edge((voice, original), np.arange(28, 44), front, pad, tracks, .5,
+                                  contour, mixed, lambda: None)
+    assert bool(confirmed) == (not issue)
+
+
+@pytest.mark.parametrize('issue', ['', 'moved', 'stale contour', 'invalid', 'guide', 'linked', 'early', 'cancel'])
+def test_only_the_current_octave_can_extend_to_the_recorded_release(tmp_path, issue):
+    from server.backing_spectrum import BASE, TOP
+    from server.branch_score_review import VERSION as PAIR
+    from server.storage import Cancelled, atomic_json
+    from server.vocal_grid import contour_digest
+    from server.vocal_layers import analyze
+    from server.vocal_registers import VERSION
+
+    voice, mix = fixture(tmp_path, pad_start=.5)
+    voice.rename(tmp_path/'stem-vocals.wav')
+    mix.rename(tmp_path/'analysis.wav')
+    notes, times = line(69)
+    notes[0]['duration'] = 2.5
+    times[0].update(scoreStartSeconds=.5, scoreEndSeconds=1.75, sourceEndSeconds=1.75,
+                    sourceIds=['word'], fallback=False, onsetEvidence='decoder', releaseEvidence='decoder')
+    if issue == 'moved':
+        times[0]['scoreEndSeconds'] += .125
+    if issue == 'early':
+        times[0]['sourceEndSeconds'] = 1.15
+    if issue == 'linked':
+        notes[0]['tieTo'] = 'continuation'
+    for name in ('game', 'branch-scores', 'backing', 'quality-models'):
+        (tmp_path/name).mkdir()
+    t = np.arange(300)/100
+    track = dict(time=t, f0=np.full_like(t, 220), activation=np.ones_like(t))
+    fingerprint = contour_digest(track)
+    for folder in ('backing', 'branch-scores'):
+        np.savez(tmp_path/folder/'vocals-fcpe.npz', **dict(track, f0=t*0))
+    if issue == 'stale contour':
+        track['f0'][:5] = 440
+    if issue == 'invalid':
+        track['time'][0] = np.nan
+    np.savez(tmp_path/'quality-models/vocals-fcpe.npz', **track)
+    pair = dict(version=PAIR, status='ready', bpm=120, offsetSeconds=-.5, timeSignature=[4, 4], steps=8,
+                uploadSha256='source', lead=[dict(notes[0], sourceStartMs=500, sourceEndMs=1750)], backing=BACKING)
+    atomic_json(tmp_path/'request.json', dict(uploadSha256='source'))
+    atomic_json(tmp_path/'branch-scores/result.json', pair)
+    atomic_json(tmp_path/'game/score-evidence.json', dict(details=dict(timing=times)))
+    region = dict(start=.5, end=1.125, main=69, support=57, pairedFrames=10, supportFrames=15,
+                  distinctFrames=6, guide=dict(id='pad', start=2., duration=1.25), anchors=['m'])
+    update = dict(noteId='m', reason='sustain', startBeat=2., endBeat=4.5, midi=57)
+    registers = dict(version=VERSION, pairs=[region], changes=[dict(noteId='m', before=57, after=69)])
+    path = dict(stereoRegisters=registers, syllables=dict(changes=[update], mixedContourSha256=fingerprint))
+    atomic_json(tmp_path/'quality-evidence.json', dict(foregroundPath=path))
+    quality = dict(foregroundStatus='measured', stereoRegisterVersion=VERSION, syllableVersion='measured')
+    guide = deepcopy(BACKING)
+    if issue == 'guide':
+        guide[0]['duration'] = 2.75
+    project = dict(source=dict(analysis=dict(quality=quality, rhythm=GRID)), timeSignature=[4, 4], parts=[
+        dict(id='lead', role='lead', notes=notes), dict(id='harmony-backing', role='harmony', notes=guide)])
+    signals = {k: np.ones((75, TOP-BASE+1)) for k in ('original', 'vocals', 'lead', 'backing')}
+    if issue == 'cancel':
+        calls = 0
+
+        def cancel():
+            nonlocal calls
+            calls += 1
+            if calls > 2:  # both branches have already been decoded
+                raise Cancelled()
+
+        with pytest.raises(Cancelled):
+            analyze(tmp_path, project, signals, cancel)
+        return
+    layer, = analyze(tmp_path, project, signals, lambda: None)['phrases']
+    pad, = layer['notes']
+    assert (pad['duration'], pad['sourceEndMs']) == ((1.25, 1125) if issue else (2.5, 1750))
+    assert (pad['midi'], pad['pairedFrames'], layer['register']['main']) == (57, 10, 69)
+    assert (notes[0]['duration'], BACKING[0]['duration']) == (2.5, 3.)
+
+
 @pytest.mark.parametrize('front,printed', [(69, 57), (69, 69), (57, 57), (57, 69)])
 def test_find_foreground_from_sound_not_register_or_model(tmp_path, front, printed):
     notes, clock = line(printed)

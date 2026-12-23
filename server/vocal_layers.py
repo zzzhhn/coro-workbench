@@ -39,7 +39,66 @@ def _sample(path, count):
         return pitch_at(data, np.arange(count)/FPS)
 
 
-def _observe(n, side, lead, tracks, contours, floor, origin, beat, *, refrain=frozenset()):
+def _frames(start, stop, count):
+    """Spectral centres in [start, stop), so a boundary belongs to one attack."""
+    first, last = (int(np.ceil(t*FPS-EPS)) for t in (start, stop))
+    return np.arange(max(0, first), min(count, last))
+
+
+def _moving_partner(idx, contours, tracks, floor, pitch, branch, spill, candidate):
+    """Follow the moving voice during a bend or speech, without using a saved pitch."""
+    voice = contours['lead'][idx]
+    distance = abs(voice-pitch)
+    bins = np.rint(np.where(np.isfinite(voice), voice, BASE)).clip(BASE, TOP).astype(int)-BASE
+    level = tracks['lead'][idx, bins]
+    heard = ((distance > 1.5) & (distance < 11) & (voice >= BASE) & (voice <= TOP)
+             & (level >= floor) & (level > 1.6*tracks['backing'][idx, bins]) & (branch > 1.6*spill)
+             & (tracks['vocals'][idx, bins] >= .5*floor) & (tracks['original'][idx, bins] >= .4*floor))
+    if 'instrument' in tracks:
+        heard &= level >= .3*tracks['instrument'][idx, bins]
+    together = candidate & heard
+    # A scattered set of pitch estimates is insufficient, even with two
+    # energetic stems. Count only frames in a contiguous simultaneous run.
+    run = together[:-2] & together[1:-1] & together[2:]
+    return np.pad(run, (0, 2)) | np.pad(run, (1, 1)) | np.pad(run, (2, 0))
+
+
+def _spoken_pickup(n, following, melody, tracks, contours, floor, origin, beat):
+    """Check a brief untracked entrance just before a verified repeated pitch.
+
+    The next attack corroborates the register only. Its F0 and support
+    frames must not count towards the earlier note, even on the boundary.
+    """
+    pitch = n['midi']
+    if (pitch != following['midi'] or pitch+12 > TOP or following['pairedFrames'] < 3
+            or abs(_end(n)-following['start']) > EPS or n['duration']*beat > .32
+            or not 0 <= following['sourceStartMs']-n['sourceEndMs'] <= 40):
+        return
+    a, b = n['start'], _end(n)
+    words = _overlaps(melody, a, b)
+    if (not words or any(w.get('vocalDelivery') != 'spoken' or w.get('origin') != 'transcribed' for w in words)
+            or words[0]['start'] > a+EPS or _end(words[-1]) < b-EPS):
+        return
+    start = max(origin+a*beat, n['sourceStartMs']/1000)
+    stop = min(origin+b*beat, n['sourceEndMs']/1000)
+    idx = _frames(start, stop, len(contours['backing']))
+    if len(idx) < 3 or np.isfinite(contours['backing'][idx]).any():
+        return
+    col = pitch-BASE
+    branch, spill = tracks['backing'][idx, col], tracks['lead'][idx, col]
+    clear = (branch >= 2*floor) & (branch > 2*spill)
+    for role in ('backing', 'vocals', 'original'):
+        clear &= (tracks[role][idx, col] >= floor) & (tracks[role][idx, col+12] >= floor)
+    if 'instrument' in tracks:
+        clear &= branch > tracks['instrument'][idx, col]
+    paired = _moving_partner(idx, contours, tracks, floor, pitch, branch, spill, clear)
+    if paired.sum() < max(3, .6*len(idx)) or not paired[:2].any():
+        return
+    return {**{k: n[k] for k in ('id', 'start', 'duration', 'midi', 'sourceStartMs', 'sourceEndMs')},
+            'supportFrames': int(clear.sum()), 'pairedFrames': int(paired.sum())}
+
+
+def _observe(n, side, lead, tracks, contours, floor, origin, beat, *, refrain=frozenset(), bends=frozenset()):
     """Return a directly observed note, or the reason the observation cannot be used."""
     other = 'backing' if side == 'lead' else 'lead'
     pitch = n['midi']
@@ -51,7 +110,7 @@ def _observe(n, side, lead, tracks, contours, floor, origin, beat, *, refrain=fr
     start, end = origin+n['start']*beat, origin+_end(n)*beat
     if min(b, end)-max(a, start) < .4 * max(end-start, b-a) or end-start < .12:
         return None, 'timing'
-    idx = np.arange(max(0, round(FPS*a)), min(len(contours[side]), round(FPS*b)))
+    idx = _frames(a, b, len(contours[side]))
     if len(idx) < 3:
         return None, 'brief'
     col = pitch - BASE
@@ -88,6 +147,8 @@ def _observe(n, side, lead, tracks, contours, floor, origin, beat, *, refrain=fr
             continue
         if not BASE <= p <= TOP:
             continue
+        if side == 'backing' and m['id'] in bends and 1 < gap < 11:
+            paired |= _moving_partner(idx, contours, tracks, floor, pitch, branch, spill, hot & supported)
         partner = tracks[other][idx, p-BASE]
         carried = (partner >= floor) & (tracks['vocals'][idx, p-BASE] >= floor*.5)
         distinct = ((np.abs(contours[other][idx]-p) <= .85)
@@ -376,7 +437,7 @@ def _joint_attacks(phrases, onsets, guides, melody, backing, tracks, contours, f
                 or _anchors(backing, a, _end(n)) != layer['backingAnchors']):
             continue
         side = 'backing' if layer['branch'] == 'backing' else 'lead'
-        sl = slice(round(time*FPS), round((origin+n['start']*beat)*FPS))
+        sl = _frames(time, origin+n['start']*beat, len(contours[side]))
         tone = n['midi']
         seen = abs(contours[side][sl]-tone) <= .7
         if len(seen) < 2:
@@ -391,8 +452,67 @@ def _joint_attacks(phrases, onsets, guides, melody, backing, tracks, contours, f
         n.update(start=a, duration=_end(n)-a, sourceStartMs=max(round(time*1000), guide['sourceStartMs']))
 
 
+def _octave_edges(directory, phrases, clock, guides, melody, backing, tracks, contours, floor, origin, beat, check):
+    """Locate an attack or release obscured by separation, within one word.
+
+    Do not infer a new pair or count the extra frames as stereo votes. The
+    monophonic guide, the foreground clock and both score parts bound the
+    search. A moving reply must not lengthen an accompanying pad.
+    """
+    from .vocal_blend import supports_edge
+    from .vocal_registers import _plain
+
+    pairs = [p for p in phrases if p.get('register') and p['anchors'] and p['anchors'][0]['id'] in clock]
+    if not pairs:
+        return
+    contour, mixed = contours['backing'], contours['mixed']
+    linked = {n.get(k) for n in melody+backing for k in ('tieTo', 'slurTo')}
+    plain = {n['id'] for n in melody+backing if _plain(n, linked)}
+    with sf.SoundFile(directory/'stem-vocals.wav') as voice, sf.SoundFile(directory/'analysis.wav') as mix:
+        for layer in pairs:
+            n, = layer['notes']
+            lead = layer['anchors'][0]
+            row = clock[lead['id']]
+            register = layer['register']
+            guide = guides.get(register.get('guideId', n['id']))
+            if (not guide or lead['id'] not in plain or guide['id'] not in plain or len(layer['backingAnchors']) != 1
+                    or row.get('fallback') is not False or row.get('wordId') or row.get('consonantGapCandidate')
+                    or lead['duration']*beat < 1 or n['duration']*beat < .5
+                    or any(guide[k] != layer['backingAnchors'][0][k] for k in ('id', 'start', 'duration', 'midi'))):
+                continue
+
+            def confirmed(start, stop):
+                frames = _frames(start, stop, len(contour))
+                return supports_edge((voice, mix), frames, register['main'], guide['midi'], tracks,
+                                     floor, contour, mixed, check)
+
+            a, b = n['start'], _end(n)
+            at = origin+lead['start']*beat
+            attack = guide['sourceStartMs']/1000
+            if (0 < a-lead['start'] <= 1.5 and guide['start'] == lead['start'] and at >= 0
+                    and at-beat/4 <= attack <= at+EPS and abs(row['sourceStartSeconds']-attack) <= .10
+                    and _anchors(melody, lead['start'], b) == layer['anchors']
+                    and _anchors(backing, lead['start'], b) == layer['backingAnchors']
+                    and confirmed(at, origin+a*beat)):
+                a = lead['start']
+                n.update(start=a, duration=b-a, sourceStartMs=round(1000*at))
+            if layer['branch'] != 'backing' or len(layer['anchors']) != 1:
+                continue
+            stop = min(_end(lead), _end(guide), (row['sourceEndSeconds']-origin)/beat,
+                       (guide['sourceEndMs']/1000-origin)/beat)
+            last = np.floor(4*stop+EPS)/4
+            # A release can fade inside the last subdivision. Never round a
+            # weak endpoint outwards or concatenate fragments across a rest.
+            for finish in (float(last), float(last)-.25):
+                if (finish >= b+.5 and _anchors(melody, a, finish) == layer['anchors']
+                        and _anchors(backing, a, finish) == layer['backingAnchors']
+                        and confirmed(n['sourceEndMs']/1000, origin+finish*beat)):
+                    n.update(duration=finish-a, sourceEndMs=round(1000*(origin+finish*beat)))
+                    break
+
+
 def decode(project, pair, tracks, contours, check=lambda: None, *, registers=None, directory=None, switches=(),
-           sustain_onsets=None):
+           sustain_onsets=None, sustain_clock=None, bends=frozenset()):
     grid = project['source']['analysis']['rhythm']
     origin, beat = grid['offsetSeconds'], 60/grid['bpm']
     lead, = [p for p in project['parts'] if p['role'] == 'lead']
@@ -412,6 +532,7 @@ def decode(project, pair, tracks, contours, check=lambda: None, *, registers=Non
     withheld = Counter()
     for side in ('lead', 'backing'):
         group = []
+        pending = None
 
         def emit(group):
             start, end = group[0]['start'], _end(group[-1])
@@ -440,16 +561,25 @@ def decode(project, pair, tracks, contours, check=lambda: None, *, registers=Non
             group.clear()
 
         for i, n in enumerate(pair[side]):
+            prior, pending = pending, None
             if i % 64 == 0:
                 check()
             if n['id'] in reserved:
                 finish()
                 continue
-            note, reason = _observe(n, side, melody, tracks, contours, floor, origin, beat, refrain=refrain)
+            note, reason = _observe(n, side, melody, tracks, contours, floor, origin, beat,
+                                    refrain=refrain, bends=bends)
             if reason:
                 withheld[reason] += 1
+                if side == 'backing' and reason == 'weak':
+                    pending = n
                 finish()
                 continue
+            if prior:
+                pickup = _spoken_pickup(prior, note, melody, tracks, contours, floor, origin, beat)
+                if pickup:
+                    group.append(pickup)
+                    withheld['weak'] -= 1
             if group:
                 gap = (note['start']-_end(group[-1]))*beat
                 if (gap > .32 or gap < -EPS or abs(note['midi']-group[-1]['midi']) > 9
@@ -468,9 +598,40 @@ def decode(project, pair, tracks, contours, check=lambda: None, *, registers=Non
             withheld['shared-unavailable'] += 1
         else:
             phrases.extend(held)
+        if sustain_clock and 'mixed' in contours:
+            try:
+                _octave_edges(directory, phrases, sustain_clock, {n['id']: n for n in pair['backing']},
+                              melody, backing['notes'], tracks, contours, floor, origin, beat, check)
+            except (OSError, sf.SoundFileError, ValueError, TypeError, KeyError):
+                withheld['octave-edges-unavailable'] += 1
     phrases.sort(key=lambda p: p['notes'][0]['start'])
     return dict(version=VERSION, partId=lead['id'], backingPartId=backing['id'],
-                bpm=grid['bpm'], offsetSeconds=origin, phrases=phrases, withheld=dict(withheld))
+                bpm=grid['bpm'], offsetSeconds=origin, phrases=phrases, withheld=dict(+withheld))
+
+
+def _sustain_clock(timing, changes, registers, melody, grid):
+    """Only a still-current word can corroborate a neighbouring octave."""
+    beat, origin = 60/grid['bpm'], grid['offsetSeconds']
+    ids = {e['noteId']: e for e in changes if e['reason'] == 'sustain'}
+    octaves = {e['noteId']: (e['before'], e['after']) for e in (registers or {}).get('changes', [])}
+    words = {n['id']: n for n in melody}
+    current = {}
+    if len(words) != len(melody) or len({r['noteId'] for r in timing}) != len(timing):
+        return current
+    for r in timing:
+        key = r['noteId']
+        e, n = ids.get(key), words.get(key)
+        if (not e or not n or n.get('origin') != 'transcribed' or n.get('vocalDelivery') or n.get('lyric')
+                or (n['start'], _end(n)) != (e['startBeat'], e['endBeat'])
+                or (e['midi'] != n['midi'] and octaves.get(key) != (e['midi'], n['midi']))
+                or r.get('onsetEvidence') not in ('original', 'decoder') or not r.get('sourceIds')
+                or r.get('fallback') is not False or r.get('wordId') or r.get('consonantGapCandidate')
+                or not 0 <= r['sourceStartSeconds'] < r['sourceEndSeconds'] < float('inf')
+                or not abs(r['scoreStartSeconds']-origin-beat*n['start']) <= .001
+                or not abs(r['scoreEndSeconds']-origin-beat*_end(n)) <= .001):
+            continue
+        current[key] = r
+    return current
 
 
 def analyze(directory, project, tracks, check):
@@ -487,17 +648,35 @@ def analyze(directory, project, tracks, check):
     count = len(tracks['vocals'])
     contours = {side: _sample(directory / folder / 'vocals-fcpe.npz', count)
                 for side, folder in [('lead', 'branch-scores'), ('backing', 'backing')]}
-    registers, switches, onsets = None, (), {}
+    registers, switches, sustained, bends = None, (), {}, set()
     if info['quality'].get('stereoRegisterVersion') or info['quality'].get('leadRecoveredPhrases'):
         register_report = read_json(directory/'quality-evidence.json')['foregroundPath']
         if info['quality'].get('stereoRegisterVersion'):
             registers = register_report.get('stereoRegisters')
         switches = register_report.get('refrainSwitches', ())
         if info['quality'].get('syllableVersion'):
-            changes = register_report.get('syllables', {}).get('changes', [])
-            ids = {item['noteId'] for item in changes if item['reason'] == 'sustain'}
+            syllables = register_report.get('syllables', {})
+            changes = syllables.get('changes', [])
+            turns = {e['noteId']: e for e in changes if e['reason'] == 'bent-release'}
             timing = read_json(directory/'game/score-evidence.json')['details']['timing']
-            onsets = {r['noteId']: r['sourceStartSeconds'] for r in timing
-                      if r['noteId'] in ids and r.get('onsetEvidence') in ('original', 'decoder')}
+            for part in project['parts']:
+                if part['role'] != 'lead':
+                    continue
+                sustained = _sustain_clock(timing, changes, registers, part['notes'], grid)
+                for n in part['notes']:
+                    e = turns.get(n['id'])
+                    if (e and n.get('origin') == 'transcribed' and not n.get('vocalDelivery')
+                            and (n['midi'], n['start'], _end(n)) == (e['midi'], e['startBeat'], e['endBeat'])):
+                        bends.add(n['id'])
+            if sustained and syllables.get('mixedContourSha256'):
+                from .lead_phrase_review import mixed_vocal_contour
+                from .vocal_grid import contour_digest
+                mixed = mixed_vocal_contour(directory)
+                try:
+                    if mixed and contour_digest(mixed) == syllables['mixedContourSha256']:
+                        contours['mixed'] = pitch_at(mixed, np.arange(count)/FPS)
+                except (ValueError, TypeError):
+                    pass  # A malformed optional contour cannot erase the measured layer.
+    onsets = {key: row['sourceStartSeconds'] for key, row in sustained.items()}
     return decode(project, pair, tracks, contours, check, registers=registers, directory=directory,
-                  switches=switches, sustain_onsets=onsets)
+                  switches=switches, sustain_onsets=onsets, sustain_clock=sustained, bends=bends)

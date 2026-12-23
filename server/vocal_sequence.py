@@ -33,6 +33,8 @@ class Line:
         self.reserved = set()
         self.opening = []
         self.returns = {}
+        self.joined = {}
+        self.fragments = {}
         self.linked = set()
         # A legato figure is one protected interval, including intermediate
         # notes and any small gap between them. Other phrases can still move.
@@ -174,7 +176,8 @@ def _steps(f, line):
     notes = line.ordered()
     for index, n in enumerate(notes):
         i, m = int(n.start), n.midi
-        if n.start != i or i+1 >= len(f.t) or n.spoken or n.reason or not 2 <= n.end-i <= 4:
+        if (n.start != i or i+1 >= len(f.t) or n.spoken or n.reason or not 2 <= n.end-i <= 4
+                or i+1 in line.reserved or i+1 in line.slots):
             continue
         if any(x.spoken for x in notes[max(index-2, 0):index+3]):
             continue
@@ -412,12 +415,19 @@ def _confirm_returns(field, line, peers, costs, recovered):
             break
 
 
-def propose(field, notes, clock, check, *, recovered=frozenset()):
+def propose(field, notes, clock, check, *, recovered=frozenset(), foreground_only=False):
     line = Line(notes)
+    if foreground_only:
+        check()
+        vocal_articulation.reopen_attacks(field, line, clock, recovered)
+        vocal_articulation.foreground(field, line)
+        return line
     _phrases(field, line)
     _align_runs(field, line, clock)
     _delivery(field, line)
     vocal_articulation.percussive_words(field, line)
+    vocal_articulation.spoken_returns(field, line, clock)
+    vocal_articulation.reopen_attacks(field, line, clock, recovered)
     _steps(field, line)
     _crossings(field, line)
     peers, costs = vocal_patterns.neighbours(field, check)

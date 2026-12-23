@@ -21,7 +21,10 @@ def example(melody, backing, *, reverse=False, frames=120):
     for key, notes in (('lead', melody), ('backing', backing)):
         pitch = np.full(frames, np.nan)
         for note in notes:
-            sl = slice(round(FPS*note['start']/2), round(FPS*(note['start']+note['duration'])/2))
+            # The spectrum is sampled at frame centres t=k/FPS. Simulate
+            # each source on its half-open recording interval.
+            seconds = np.arange(frames) / FPS
+            sl = (seconds >= note['start']/2) & (seconds < (note['start']+note['duration'])/2)
             midi = note['midi']
             pitch[sl] = midi
             for k in ('vocals', 'original', key):
@@ -448,6 +451,90 @@ def test_signed_branch_job_and_pitch_clock_reach_arrangement_draft(tmp_path, mon
     retry = backing_harmony.finish_phrases(tmp_path, result, status)['source']['analysis']
     assert retry['quality']['independentVocalStatus'] == 'unavailable'
     assert 'independentVocals' not in retry
+
+
+@pytest.mark.parametrize('case', ['bend', 'ordinary', 'leak', 'scattered', 'no original', 'octave', 'missing f0'])
+def test_bend_can_converge_on_a_distinct_sung_voice_only_after_sounding_together(case):
+    melody = [line('bend', 0, 1, 62)]
+    p, pair, tracks, contours = example(melody, [line('other', 0, 1, 58)])
+    for name in ('lead', 'vocals', 'original'):
+        tracks[name][:, 62-BASE] = 0
+    contours['lead'][:] = np.nan
+    indices = [0, 2, 4, 6, 8, 10] if case == 'scattered' else range(6)
+    for j, i in enumerate(indices):
+        pitch = 70 if case == 'octave' else 67-j//2
+        if case != 'missing f0':
+            contours['lead'][i] = pitch
+        for name in ('lead', 'vocals', 'original'):
+            tracks[name][i, pitch-BASE] = 0 if name == 'original' and case == 'no original' else 10
+        if case == 'leak':
+            tracks['backing'][i, pitch-BASE] = 10
+    layers = decode(p, pair, tracks, contours, bends=set() if case == 'ordinary' else {'bend'})['phrases']
+    if case == 'bend':
+        assert len(layers) == 1
+        n, = layers[0]['notes']
+        assert (n['id'], n['midi'], n['pairedFrames']) == ('other', 58, 6)
+        assert layers[0]['anchors'][0]['midi'] == 62
+    else:
+        assert layers == []
+
+
+@pytest.mark.parametrize('issue', [None, 'harmonic', 'instrument', 'leak', 'absent', 'lead', 'separate',
+                                   'different', 'edited', 'scattered', 'other f0', 'missing repeat'])
+def test_weak_entrance_under_speech_needs_its_own_simultaneous_spectrum(issue):
+    spoken = line('speech', 0, 1, 66, vocalDelivery='spoken')
+    heads = [line('first', 0, .5, 61), line('next', .5, .5, 63 if issue == 'different' else 61)]
+    p, pair, signals, contours = example([spoken], heads)
+    first = slice(0, 7)
+    contours['backing'][first] = np.nan
+    for name in ('backing', 'vocals', 'original'):
+        signals[name][first, 73-BASE] = 4
+    if issue == 'harmonic':
+        signals['vocals'][first, 73-BASE] = 0
+    elif issue == 'instrument':
+        signals['instrument'] = signals['backing'].copy()
+    elif issue == 'leak':
+        signals['lead'][first, 61-BASE] = 9
+    elif issue == 'absent':
+        signals['original'][first, 61-BASE] = 0
+    elif issue == 'lead':
+        contours['lead'][first] = np.nan
+    elif issue == 'separate':
+        heads[1]['sourceStartMs'] += 80
+    elif issue == 'edited':
+        spoken['origin'] = 'manual'
+    elif issue == 'scattered':
+        signals['backing'][[2, 5], 61-BASE] = 0
+    elif issue == 'other f0':
+        contours['backing'][first] = 58
+    elif issue == 'missing repeat':
+        contours['backing'][:] = np.nan
+    result = decode(p, pair, signals, contours)
+    heard = [n for layer in result['phrases'] if layer['branch'] == 'backing' for n in layer['notes']]
+    if issue:
+        assert 'first' not in [n['id'] for n in heard]
+    else:
+        assert [n['id'] for n in heard] == ['first', 'next']
+        # [0, 250 ms) contains the centre at 240 ms. The next syllable
+        # starts at 280 ms on this clock and must not inherit that frame.
+        assert heard[0]['supportFrames'] == heard[0]['pairedFrames'] == 7
+        assert heard[1]['supportFrames'] == heard[1]['pairedFrames'] == 6
+        assert heard[0]['sourceEndMs'] == heard[1]['sourceStartMs']
+        assert 'weak' not in result['withheld']
+
+
+def test_adjacent_words_do_not_borrow_a_frame_from_the_previous_attack():
+    from server.vocal_layers import _observe
+
+    first, second = line('a', 0, .5, 60), line('b', .5, .5, 60)
+    melody = [line('voice', 0, 1, 67)]
+    _, _, tracks, contours = example(melody, [first, second])
+    word, _ = _observe(first, 'backing', melody, tracks, contours, .15, 0, .5)
+    assert word['pairedFrames'] == 7
+    # The second word has only two independent frames. An earlier frame
+    # cannot supply its third vote for recognising a second voice.
+    contours['backing'][9:] = np.nan
+    assert _observe(second, 'backing', melody, tracks, contours, .15, 0, .5) == (None, 'weak')
 
 
 def test_spoken_timing_can_carry_a_sung_partner_without_turning_speech_into_pitch():

@@ -15,6 +15,54 @@ from .backing_spectrum import BASE, TOP, FPS
 from .vocal_registers import _observe, _slices, _unison
 
 
+def supports_edge(files, frames, main, pad, tracks, floor, backing, mixed, check):
+    """Test only the unassigned end of an already verified octave pair.
+
+    The separator may lose the pad while the unsplit contour still tracks
+    it. Neither that contour nor a strong second harmonic suffices alone.
+    Keep the register decision fixed and require fresh independent tuning.
+    """
+    voice, mix = files
+    rate = voice.samplerate
+    hop = rate // FPS
+    low = min(main, pad)
+    if (not 40 <= low < 74 or abs(main-pad) != 12 or max(main, pad) > TOP
+            or not 12000 <= rate <= 96000 or rate % FPS or mix.samplerate != rate
+            or voice.channels != 2 or mix.channels != 2 or len(frames) < 3 or frames[0] < 2
+            or (frames[-1]+2)*hop > min(voice.frames, mix.frames) or np.any(np.diff(frames) != 1)):
+        return False
+    live = tracks['backing'][frames, pad-BASE] >= floor
+    if 'instrument' in tracks:
+        live &= tracks['backing'][frames, pad-BASE] >= .3*tracks['instrument'][frames, pad-BASE]
+    for track in ('vocals', 'original'):
+        for pitch in (main, pad):
+            live &= tracks[track][frames, pitch-BASE] >= floor
+    heard = live & ((abs(backing[frames]-pad) < .6) | (abs(mixed[frames]-pad) < .6))
+    if (live.mean() < .9 or heard.mean() < .7 or not heard[:2].any() or not heard[-2:].any()
+            or np.diff(np.flatnonzero(heard)).max(initial=0) > 4):
+        return False
+    size = hop*4
+    fft = 1 << (size*2-1).bit_length()
+    blocks, original = [], []
+    for k in range(0, len(frames), 64):
+        check()
+        count = min(len(frames)-k, 64)
+        spectra = [_slices(f, (int(frames[k])-2)*hop, size, hop, count, fft) for f in files]
+        args = np.arange(count), np.full(count, low), fft/rate
+        blocks.append(_observe(*spectra, *args))
+        original.append(_observe(spectra[1], spectra[1], *args))
+    both, series, position, distinct, upper, _ = np.concatenate(blocks, axis=1)
+    present, _, placed, _, higher, _ = np.concatenate(original, axis=1)
+    same = upper == (main > pad)
+    if (both & position & ~same).any() or (both & same).mean() < .6 or both.mean() < .8:
+        return False
+    witnesses = heard & both & series & same & distinct
+    spatial = heard & both & position & same & present & placed & (higher == upper)
+    if not spatial.any() or witnesses.sum() < max(2, .12*len(frames)):
+        return False
+    return not _unison(voice, low, main > pad, frames[0]/FPS, (frames[-1]+1)/FPS, shared=True)
+
+
 def _runs(vocal, backing, on_guide, high):
     both, series, position, distinct, upper, sustain = vocal
     shared, harmonics, placed, separate, above, sounding = backing
