@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createServer } from 'vite';
 import { publishScore } from '../scripts/audition-score.mjs';
+import { loadAuditionNotationAudit } from '../scripts/audit-audition-notation.mjs';
 import { backendMismatch, corePorts, runtimeIdentity, supportedNode } from '../scripts/runtime.mjs';
 
 test('independent checkouts can compare a public draft without a project library or a listening reference', () => {
@@ -154,6 +155,48 @@ test('audition publishing audits timing before staging and preserves older versi
   await assert.rejects(publishScore(wrongBeat, legacy, project, project, {}), /试听目录已存在/);
   assert.equal(exportCount, 2);
   assert.equal(await readFile(legacyXml, 'utf8'), xml);
+});
+
+test('notation audit checks spoken rhythms alongside sung notes and kit pitches', async (t) => {
+  const vite = await createServer({
+    configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, watch: null, ws: false },
+  });
+  t.after(() => vite.close());
+  const { createBlankProject } = await vite.ssrLoadModule('/src/lib/demo.ts');
+  const music = await vite.ssrLoadModule('/src/lib/music.ts');
+  const p = createBlankProject();
+  p.measures = 1;
+  p.key = 'F';
+  const solo = p.parts[0];
+  Object.assign(solo, { name: 'Solo', program: 52, role: 'lead', notes: [
+    { id: 'say', start: 0, duration: .5, midi: 38, velocity: .7, vocalDelivery: 'spoken' },
+    { id: 'sing', start: .5, duration: .5, midi: 69, velocity: .7 },
+    { id: 'count', start: 1, duration: 2.5, midi: 83, velocity: .7, vocalDelivery: 'spoken' },
+    { id: 'chord', start: 3.5, duration: .5, midi: 65, velocity: .7 },
+    { id: 'call', start: 3.5, duration: .5, midi: 57, velocity: .7, vocalDelivery: 'spoken' },
+  ] });
+  p.parts.push({ ...solo, id: 'vp', name: 'VP', role: 'percussion', clef: 'percussion', program: 0,
+    notes: [{ id: 'hat', start: 0, duration: .5, midi: 42, velocity: .7 }] });
+  const audit = async (change = {}) => (await loadAuditionNotationAudit({
+    ssrLoadModule: id => id === '/src/lib/music.ts' ? { ...music, ...change } : vite.ssrLoadModule(id),
+  }))(p);
+  const { failures, report } = await audit();
+  assert.deepEqual(failures, []);
+  assert.equal(report.semantic[0].rawAbcVsProjectionTicks.actual, 5);
+  for (const [id, edit] of [
+    ['say', { vocalDelivery: undefined }], ['say', { duration: .25 }],
+    ['sing', { midi: 67 }], ['chord', { midi: 62 }], ['hat', { midi: 46 }],
+  ]) {
+    const changed = structuredClone(p);
+    Object.assign(changed.parts.flatMap(v => v.notes).find(n => n.id === id), edit);
+    const altered = await audit({ toMusicXml: () => music.toMusicXml(changed) });
+    assert.ok(altered.failures.some(row => row.check === 'xmlVsProjectionTicks'), id);
+  }
+  const missingHead = await audit({ toAbc: score => {
+    const result = music.toAbc(score);
+    return { ...result, abc: result.abc.replace('!style=x!', '!tenuto! ') };
+  } });
+  assert.ok(missingHead.failures.some(row => row.check === 'rawAbcVsProjectionTicks'));
 });
 
 test('frontend reuse requires the same worktree, source and backend target', async () => {
