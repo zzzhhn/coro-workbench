@@ -1,0 +1,115 @@
+import { describe, expect, it } from 'vitest';
+import { recording } from './fixtures/vocalRecording';
+import { inspectArrangement } from '../src/lib/arrange';
+import { recommendDraft, smallChoir } from '../src/lib/arrangementAdvisor';
+import { generateArrangementVersion, musicalContent } from '../src/lib/arrangementVersions';
+import { validateProject } from '../src/lib/music';
+import type { NoteEvent, ScoreProject } from '../src/lib/types';
+
+const profile = { ...smallChoir, S: 2, A: 2, Solo: 2, VP: 1 } as const;
+const arrange = (source: ScoreProject, transpose = 0) => generateArrangementVersion(source, {
+  ...recommendDraft(source, source.parts[0], profile), transpose,
+}).project;
+const choir = (p: ScoreProject) => p.parts.filter(v => v.role === 'harmony').flatMap(v => v.notes);
+
+function withPickup() {
+  const p = recording();
+  const [lead, guide, bass, kit] = p.parts;
+  const line = (id: string, start: number, midi: number): NoteEvent => ({
+    id, start, midi, duration: .5, origin: 'transcribed', velocity: .67,
+  });
+  lead.notes = lead.notes.filter(n => n.start >= 16);
+  guide.notes = Array.from({length: 16}, (_, i) => line('guide-' + i, i/2, i%8 < 4 ? 60 : 55));
+  p.source.analysis!.independentVocals!.phrases = [];
+  p.chords = p.chords.filter(c => c.start >= 8);
+  bass.notes = bass.notes.filter(n => n.start >= 8);
+  kit.notes = kit.notes.filter(n => n.start >= 8 || n.midi === 38);
+  const notes = [72,74,67,72,72,74,67,72].map((m,i) => line('figure-' + i, 8 + i*.75, m));
+  p.parts.push({...guide, id:'vocal-opening', sourceId:undefined, notes});
+  Object.assign(p.source.analysis!.quality!, {syllableVersion:'vocal-syllables-1', openingNotes:notes.length});
+  return p;
+}
+
+describe('Scoring the voice and the band from a recording', () => {
+  it('keeps each high entrance in one part, uses measured pickups, and never invents a chord before the bass', () => {
+    const source = withPickup();
+    const before = structuredClone(source);
+    const p = arrange(source, 2);
+    expect(source).toEqual(before);
+    expect(validateProject(p)).toEqual([]);
+    const line = choir(p).filter(n => n.vocalTask === 'recorded-harmony');
+    expect(line.map(n => [n.sourceRef, n.midi, n.start, n.duration])).toEqual(
+      source.parts.at(-1)!.notes.map(n => [n.id, n.midi!+2, n.start, n.duration]));
+    const pickup = choir(p).filter(n => n.start < 8);
+    expect(pickup.map(n => n.start).sort((a,b) => a-b)).toEqual([1.5,3.5,5.5,7.5]);
+    expect(pickup.every(n => !n.sourceRef && n.vocalTask === 'inner-pulse')).toBe(true);
+    expect(p.chords.every(c => c.start >= 8)).toBe(true);
+    expect(p.parts.find(v => v.role === 'bass')!.notes[0].start).toBe(8);
+    const again = generateArrangementVersion(source, p.arrangement!.options, p).project;
+    expect(musicalContent(again)).toEqual(musicalContent(p));
+  });
+
+  it('answers the opening only on heard beats and retires the answer on a changed guide or clock', () => {
+    const source = withPickup();
+    const [, backing, , , opening] = source.parts;
+    const starts = [8.5, 9.5, 10.5, 12.5, 13.5, 14.5];
+    const pulses = starts.map((start, i) => ({ start, sourceStartMs: Math.round(start * 60000 / source.tempo),
+      distance: 3, accent: i % 2 === 0 }));
+    source.source.analysis!.openingRhythm = { version: 'opening-rhythm-1', until: 16,
+      backingPartId: backing.id, bpm: source.tempo, offsetSeconds: 0,
+      opening: structuredClone(opening.notes), backing: structuredClone(backing.notes), pulses };
+    const answer = () => choir(arrange(source)).filter(n => n.vocalDelivery === 'spoken');
+    const events = answer();
+    expect(events.map(n => n.start)).toEqual(starts);
+    expect(events.every(n => !n.sourceRef && n.vocalTask === 'inner-pulse')).toBe(true);
+    const draft = arrange(source);
+    expect(validateProject(draft)).toEqual([]);
+    const second = draft.parts.find(v => v.id === 'voice-s2')!;
+    expect(second.notes.filter(n => n.start < 16)).toEqual(events);
+    const edited = second.notes[2];
+    edited.origin = 'manual';
+    edited.lyric = 'hm';
+    draft.arrangement!.locks = [{first:3, last:3}];
+    const again = generateArrangementVersion(source, draft.arrangement!.options, draft).project;
+    expect(again.parts.find(v => v.id === second.id)!.notes).toContainEqual(edited);
+    backing.notes[3].origin = 'manual';
+    expect(answer()).toEqual([]);
+    backing.notes[3].origin = 'transcribed';
+    pulses[1].sourceStartMs += 200;
+    expect(answer()).toEqual([]);
+    pulses[1].sourceStartMs -= 200;
+    backing.notes[3].midi = 52;
+    expect(answer()).toEqual([]);
+  });
+
+  it.each(['old', 'edit', 'link', 'range', 'no bass'] as const)('leaves the complete figure on the source when it cannot be seated (%s)', mode => {
+    const source = withPickup();
+    const intro = source.parts.at(-1)!.notes;
+    if (mode === 'old') delete source.source.analysis!.quality!.syllableVersion;
+    if (mode === 'edit') intro[2].origin = 'manual';
+    if (mode === 'link') intro[1].slurTo = intro[3].id;
+    if (mode === 'no bass') source.parts[2].notes = [];
+    const p = arrange(source, mode === 'range' ? 5 : 0);
+    expect(choir(p).some(n => intro.some(m => n.sourceRef === m.id))).toBe(false);
+    expect(intro).toHaveLength(8);
+  });
+
+  it('honours an accepted inner part, confines extra attacks to real pulses, and refreshes the inspection', () => {
+    const source = withPickup();
+    const p = arrange(source);
+    const groove = new Set(source.parts.slice(2,4).flatMap(v => v.notes.map(n => n.start)));
+    const replies = choir(p).filter(n => n.start >= 16 && n.vocalTask === 'inner-pulse');
+    expect(replies.length).toBeGreaterThan(0);
+    expect(replies.every(n => groove.has(n.start))).toBe(true);
+    const part = p.parts.find(v => v.id === 'voice-t')!;
+    const note = part.notes.find(n => n.start >= 16)!;
+    note.lyric = 'mine';
+    note.origin = 'manual';
+    const bar = Math.floor(note.start / 4) + 1;
+    p.arrangement!.locks = [{first:bar, last:bar}];
+    const again = generateArrangementVersion(source, p.arrangement!.options, p).project;
+    expect(again.parts.find(v => v.id === part.id)!.notes).toContainEqual(note);
+    expect(again.arrangement!.report.breathing).toEqual(inspectArrangement(again).breathing);
+    expect(validateProject(again)).toEqual([]);
+  });
+});

@@ -183,8 +183,11 @@ def _measure(project: dict, part: dict, evidence: dict) -> tuple[list[dict], dic
         rows.append({'id': note['id'], 'midi': int(round(note['midi'])), 'startBeat': float(note['start']),
                      'endBeat': float(note['start'] + note['duration']), 'timed': bool(timed),
                      'start': float(start) if timed else None, 'end': float(end) if timed else None,
-                     'state': 'none'})
-    timed = [row for row in rows if row['timed']]
+                     'state': 'spoken' if note.get('vocalDelivery') == 'spoken' else 'none'})
+    # Spoken MIDI is a reversible editor proposal, never a sung target.
+    # Keep the row (it breaks a phrase), but neither test its pitch against
+    # the backing track nor let it set the energy gate for the sung notes.
+    timed = [row for row in rows if row['timed'] and row['state'] != 'spoken']
     # The loudness gate of a harmonic line: relative to how loud this song's sung notes are.
     reference = 0.
     if hop > 0 and timed and (vocals is not None or (lead is not None and backing is not None)):

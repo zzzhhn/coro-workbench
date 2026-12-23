@@ -8,6 +8,7 @@ import { arrangeDivisi } from './arrangeDivisi';
 import { fillSectionUnisons } from './sectionUnison';
 import { relayLead } from './leadRelay';
 import { assignDuets } from './independentVocals';
+import { writeRecordingParts } from './recordingParts';
 import { sketchHarmony, vocalSketch } from './vocalSketch';
 import { ensembleVP, vocalPercussionPart } from './arrangeVocalPercussion';
 import type {
@@ -608,6 +609,9 @@ function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, inte
       base.arrangement!.report.changes.push('原稿没有伴奏，和弦与低音按人声旋律推断，念白只参与节奏。');
       base.arrangement!.report.warnings.push('和弦和低音为编配建议，请核对原曲。');
     }
+    // Preserve engine notices but replace the inspection of a single
+    // continuous Solo once its phrases have been given to actual singers.
+    const prior = options.vocalWriting === 'ensemble-2' ? new Set(inspectArrangement(base).warnings) : undefined;
     assignDuets(source,base,interludeContext?.protectedSpans);
     const project = arrangeDivisi(base, options.divisi ?? [], source);
     const vp = options.vocalWriting ? ensembleVP(source,project,options,sketch)
@@ -624,6 +628,15 @@ function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, inte
         part.program=54;
         part.instrument='pop_voice';
       }
+    }
+    if (prior) {
+      for (const warning of inspectArrangement(project).warnings) prior.add(warning);
+      writeRecordingParts(source, project, interludeContext?.protectedSpans);
+      const { report } = project.arrangement!;
+      const inspection = inspectArrangement(project);
+      const notices = report.warnings.filter(w => !prior.has(w));
+      Object.assign(report, inspection, { changes: report.changes,
+        warnings: [...new Set([...notices, ...inspection.warnings])] });
     }
     if (options.engine === 'groove' && options.vocalSplit === 'upper' && project.parts.some(p => p.id === 'voice-s2')) {
       const choir = project.parts.filter(p => p.role === 'harmony' || p.role === 'bass')

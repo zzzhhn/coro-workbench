@@ -599,3 +599,30 @@ def test_optional_shared_scan_cannot_discard_a_separate_duet(tmp_path, damage):
     after = decode(p, pair, signals, contours, registers=registers, directory=tmp_path)
     assert after['phrases'] == before['phrases']
     assert after['withheld']['shared-unavailable'] == 1
+
+
+@pytest.mark.parametrize('missing', [None, 'partner', 'lead', 'recording', 'guide', 'unrelated'])
+def test_measured_shared_consonant_can_precede_the_first_clear_stereo_frame(missing):
+    from server.vocal_registers import reconcile
+    main, pad = line('hook', 0, 4, 72), line('pad', 0, 6, 60)
+    p, pair, tracks, contours = example([main], [pad], frames=240)
+    region = dict(start=.35, end=1.96, main=72, support=60, pairedFrames=27, supportFrames=30,
+                  centre=list(range(48)), distinctFrames=12)
+    _, report = reconcile([main], [dict(noteId='hook', sourceStartSeconds=0, sourceEndSeconds=2)],
+                          dict(bpm=120, offsetSeconds=0), [region], [pad])
+    if missing == 'lead':
+        tracks['vocals'][:8, 72-BASE] = 0
+    if missing == 'recording':
+        tracks['original'][:7, 60-BASE] = 0
+    if missing == 'partner':
+        contours['backing'][:8] = np.nan
+    if missing == 'guide':
+        pair['backing'][0]['sourceStartMs'] = 205
+    onset = {'hook' if missing != 'unrelated' else 'another': .02}
+    result = decode(p, pair, tracks, contours, registers=report, sustain_onsets=onset)
+    layer, = result['phrases']
+    note, = layer['notes']
+    assert note['start'] == (0 if not missing else .75)
+    assert note['start'] + note['duration'] == 4
+    assert (note['pairedFrames'], layer['register']['distinctFrames']) == (27, 12)
+    assert main['duration'] == 4 and pad['duration'] == 6

@@ -1,0 +1,367 @@
+import { hasSyllablePhrasing } from './leadRelay';
+import { vocalAnchorsMatch } from './independentVocals';
+import { recordingBasis } from './recordingArrangement';
+import { scoreClock } from './scoreClock';
+import type { NoteEvent, ScorePart, ScoreProject } from './types';
+import { awkwardVocalLeap, MIN_BREATH_SECONDS, phraseLimitSeconds, vocalPhrases } from './vocalBreathing';
+import { hasPitch } from './vocalDelivery';
+
+type Pitch = NoteEvent & { midi: number };
+type Span = { start: number; end: number };
+const eps = 1e-6;
+const end = (n: { start: number; duration: number }) => n.start + n.duration;
+const intersects = (n: NoteEvent, r: Span) => n.start < r.end - eps && end(n) > r.start + eps;
+const order = (l: NoteEvent, r: NoteEvent) => l.start - r.start;
+const pitched = (n: NoteEvent): n is Pitch => hasPitch(n) && n.velocity > 0;
+const plain = (n: NoteEvent) => !n.tieTo && !n.slurTo && !n.sourceTuplet && !n.ornament && !n.graceBefore?.length;
+const inRange = (part: ScorePart, pitch: number) => !!part.range && pitch >= part.range[0] && pitch <= part.range[1];
+const rub = (a: number, b: number) => [1, 11].includes(Math.abs(a - b) % 12);
+
+// Only new, unconnected filler written by the groove engine can yield to a
+// call. Keep complete written answers, incoming links and locked tails.
+function pads(part: ScorePart, protectedSpans: Span[]) {
+  const fixed = new Set(part.notes.flatMap(n => [n.tieTo, n.slurTo]));
+  return new Set(part.notes.filter(n => n.origin === 'arranged' && pitched(n) && plain(n) &&
+    !n.sourceRef && !n.vocalTask && !fixed.has(n.id) && /^(groove-[sat]-(?:ensemble-)?(?:breath-)?[0-9]|voice-[sat]2-)/.test(n.id) &&
+    !protectedSpans.some(r => intersects(n, r))));
+}
+
+// Clip only generated, unattached vowels. A single recorded, edited or
+// linked event takes precedence over the entire proposed line.
+function roomInPads(part: ScorePart, room: Span, protectedSpans: Span[]) {
+  if (protectedSpans.some(r => r.start < room.end && r.end > room.start)) return;
+  const replaceable = pads(part, protectedSpans);
+  if (part.notes.some(n => intersects(n, room) && !replaceable.has(n))) return;
+  return part.notes.flatMap(n => {
+    if (!intersects(n, room)) return [n];
+    return [
+      ...(room.start - n.start >= .5 ? [{ ...n, duration: room.start - n.start }] : []),
+      ...(end(n) - room.end >= .5 ? [{ ...n, id: n.id + '-resume', start: room.end, duration: end(n) - room.end, lyric: 'oo' }] : []),
+    ];
+  });
+}
+
+function singable(p: ScoreProject, part: ScorePart, line: NoteEvent[], window: Span) {
+  const { seconds } = scoreClock(p);
+  const limit = phraseLimitSeconds(p.arrangement!.options.difficulty);
+  for (let i = 1; i < line.length; i++) {
+    const prev = line[i-1], next = line[i];
+    if (next.start < window.start || end(prev) > window.end) continue;
+    const rest = next.start - end(prev);
+    if (rest < -eps || awkwardVocalLeap(part, prev, next, rest, seconds(next.start) - seconds(end(prev)), 4)) return false;
+  }
+  return !vocalPhrases(line, seconds).some(r => r.start < window.end && r.end > window.start &&
+    seconds(r.end) - seconds(r.start) > limit + eps);
+}
+
+// The recurring upper figure is a measured voice, not permission to
+// manufacture a descant. Seat it whole, at the recorded octave, with a
+// breath on either side. If it doesn't fit it stays on the source staff.
+function openingLine(source: ScoreProject, p: ScoreProject, first: number, protectedSpans: Span[]) {
+  const { options, report } = p.arrangement!;
+  const track = source.parts.find(v => v.id === 'vocal-opening' && v.role === 'harmony');
+  if (!track?.notes.length || track.roleSource === 'manual' || track.notes.length !== source.source.analysis?.quality?.openingNotes ||
+      track.notes.some(n => !pitched(n) || !plain(n) || n.origin !== 'transcribed' || n.lyric || end(n) > first)) return;
+  const notes = [...track.notes].sort(order);
+  const start = notes[0].start, stop = end(notes.at(-1)!);
+  const air = Math.ceil(MIN_BREATH_SECONDS * p.tempo / 15) / 4;
+  const room = { start: start - air, end: stop + air };
+  for (const singer of p.parts.filter(v => v.role === 'harmony' && /^voice-s2?$/.test(v.id))) {
+    const range = options.ensemble?.ranges?.S ?? singer.range;
+    if (!range || notes.some(n => n.midi! + options.transpose < range[0] || n.midi! + options.transpose > range[1])) continue;
+    const kept = roomInPads(singer, room, protectedSpans);
+    if (!kept) continue;
+    const line = notes.map((n, i): NoteEvent => ({ id: 'opening-' + n.id, sourceRef: n.id, origin: 'arranged',
+      vocalTask: 'recorded-harmony', midi: n.midi! + options.transpose, start: n.start, duration: n.duration,
+      velocity: n.velocity * (n.duration >= 1 ? .94 : .83), lyric: !i || n.duration >= 1 ? 'Wu' : 'u' }));
+    const joined = kept.concat(line).sort(order);
+    if (!singable(p, singer, joined, room)) continue;
+    singer.notes = joined;
+    report.changes.push(singer.shortName + ' 接唱前奏里反复出现的高声线，保留 ' + line.length + ' 个原声起音和时值。');
+    return line;
+  }
+  report.warnings.push('前奏的高声线不适合当前分工，已保留在原谱供试听。');
+}
+
+// Before the bass enters, the only arrangement cue may be a pitched vocal
+// chop with a corresponding drum stroke. Use the repeated rhythm as a call
+// and response. No new chord is inferred and no invented note gets a source ID.
+function pickup(source: ScoreProject, p: ScoreProject, cue: NoteEvent[], protectedSpans: Span[]) {
+  const { options, report } = p.arrangement!;
+  const backing = source.source.analysis?.independentVocals?.backingPartId;
+  const part = source.parts.find(v => v.id === backing && v.role === 'harmony');
+  const singers = ['voice-a2', 'voice-t'].map(id => p.parts.find(v => v.id === id));
+  if (!part || part.roleSource === 'manual' || !singers[0] || !singers[1]) return;
+  const ceiling = Math.min(cue[0].start, ...p.parts.filter(v => v.role === 'bass').flatMap(v => v.notes.map(n => n.start)),
+    ...p.chords.map(c => c.start));
+  const voiced = part.notes.filter(n => pitched(n) && n.origin === 'transcribed' && n.start < ceiling &&
+    n.duration >= .25 && !n.lyric && plain(n)).sort(order);
+  const hits = p.parts.find(v => v.role === 'percussion')?.notes.filter(n => n.start < ceiling && n.velocity >= .4) ?? [];
+  if (voiced.length < 6 || hits.length < 4 || ceiling - voiced[0].start < 7) return;
+  const window = { start: voiced[0].start, end: ceiling };
+  if (singers.some(v => v!.notes.some(n => intersects(n, window))) ||
+      protectedSpans.some(r => r.start < ceiling && r.end > window.start)) return;
+  const rhythm = new Set(voiced.map(n => n.start));
+  const motif = voiced.filter(n => Number.isInteger(n.start * 2) &&
+    [-8,-4,4,8].some(d => rhythm.has(n.start + d)) && hits.some(h => Math.abs(h.start - n.start) < .1));
+  if (new Set(motif.map(n => Math.floor(n.start / 4))).size < 2 || motif.length < 4) return;
+  // Prefer two distinct colours heard in BOTH the cue and the preceding
+  // backing. Reject a semitone and keep them independent of the bass register.
+  const classes = new Map<number, number>();
+  for (const n of voiced) {
+    const pc = (n.midi! + options.transpose) % 12;
+    if (cue.some(m => m.midi! % 12 === pc)) classes.set(pc, (classes.get(pc) ?? 0) + n.duration);
+  }
+  const pitches = (singer: ScorePart) => Array.from({length: 128}, (_, i) => i).filter(m =>
+    inRange(singer, m) && classes.has(m % 12));
+  const choices = pitches(singers[0]).flatMap(high => pitches(singers[1]!).filter(m => high - m >= 3 && high - m <= 8)
+    .map(low => ({ high, low, weight: classes.get(high%12)! + classes.get(low%12)! -
+      .15 * (Math.abs(high-65) + Math.abs(low-59)) })));
+  if (!choices.length) return;
+  const { high, low } = choices.sort((a,b) => b.weight - a.weight)[0];
+  const answers: NoteEvent[][] = [[], []];
+  let last = -Infinity;
+  for (const n of motif) {
+    if (n.start - last < .75) continue;
+    const i = Number(n.start % 4 >= 2);
+    const voice = answers[i];
+    const call = !voice.length || n.start - end(voice.at(-1)!) >= 1;
+    if (i && !answers[0].length) continue;
+    const duration = Math.min(ceiling - n.start, call ? .75 : .5);
+    if (duration < .5) continue;
+    const rise = (n.start - window.start) / (window.end - window.start);
+    voice.push({ id: 'pickup-' + n.id, start: n.start, duration, midi: i ? low : high,
+      origin: 'arranged', vocalTask: 'inner-pulse', velocity: .39 + .15*rise + (call ? .07 : 0),
+      lyric: i ? (call ? 'Dom' : 'dm') : (call ? 'Du' : 'ba') });
+    last = n.start;
+  }
+  if (answers.some((line,i) => line.length < 2 || !singable(p, singers[i]!, [...line, ...singers[i]!.notes], window))) return;
+  answers.forEach((line,i) => singers[i]!.notes.unshift(...line));
+  report.changes.push('低音进来前，按伴唱和鼓共同出现的节奏为中声部写了轮答。');
+}
+
+// The sound of the exposed pickup continues behind the opening melody.
+// We write unpitched mouth sounds in a free part. The vowel, colour and
+// duration are choices for the choir, not transcribed speech or harmonies.
+function openingRhythm(source: ScoreProject, p: ScoreProject, first: number, protectedSpans: Span[]) {
+  const data = source.source.analysis?.openingRhythm, grid = source.source.analysis?.rhythm;
+  const opening = source.parts.find(v => v.id === 'vocal-opening');
+  const guide = source.parts.find(v => v.id === data?.backingPartId && v.role === 'harmony');
+  const part = p.parts.find(v => v.id === 'voice-s2' && v.role === 'harmony');
+  if (!part || !opening?.notes.length || !guide?.notes.length || guide.roleSource === 'manual' ||
+      data?.version !== 'opening-rhythm-1' || !grid || data.bpm !== grid.bpm || data.bpm !== source.tempo ||
+      data.offsetSeconds !== grid.offsetSeconds || !Number.isFinite(data.offsetSeconds) || data.until !== first ||
+      !Array.isArray(data.pulses) || data.pulses.length < 6 || data.pulses.length > 128 ||
+      !vocalAnchorsMatch(opening.notes, data.opening, 0, first) ||
+      !vocalAnchorsMatch(guide.notes, data.backing, 0, first)) return;
+  const range = p.arrangement!.options.ensemble?.ranges?.S ?? part.range;
+  const start = Math.min(...opening.notes.map(n => n.start));
+  if (!range || guide.notes.some(n => n.start < first && (n.origin !== 'transcribed' || n.lyric || !plain(n)))) return;
+  const window = { start, end: first };
+  const kept = roomInPads(part, window, protectedSpans);
+  if (!kept) return;
+  const line: NoteEvent[] = [];
+  for (const pulse of data.pulses) {
+    if (!pulse || !Number.isInteger(pulse.start * 4) || pulse.start <= start || pulse.start >= first ||
+        !Number.isInteger(pulse.sourceStartMs) || pulse.sourceStartMs < 0 || typeof pulse.accent !== 'boolean' ||
+        !(pulse.distance >= 0 && pulse.distance <= 7) ||
+        Math.abs(pulse.sourceStartMs / 1000 - (grid.offsetSeconds + pulse.start * 60 / grid.bpm)) > .08 ||
+        (line.length && pulse.start - line.at(-1)!.start < 1)) return;
+    const duration = Math.min(first - pulse.start, pulse.accent ? .5 : .25);
+    if (duration < .25) continue;
+    line.push({ id: 'opening-pulse-' + line.length, origin: 'arranged', vocalTask: 'inner-pulse',
+      midi: Math.round((range[0] + range[1]) / 2), start: pulse.start, duration,
+      velocity: pulse.accent ? .53 : .43, lyric: pulse.accent ? 'Eh-weh' : 'Eh', vocalDelivery: 'spoken' });
+  }
+  const joined = kept.concat(line).sort(order);
+  if (!line.length || !singable(p, part, joined, window)) return;
+  part.notes = joined;
+  p.arrangement!.report.changes.push(part.shortName + ' 在前奏高声线下接过反拍。' + line.length +
+    ' 个起音来自伴唱分轨，衬词和长短可按排练调整。');
+}
+
+// Build each bar from its own kit and bass attacks. Recurrence and a
+// sustained lead determine how much room there is for an answer. A bar
+// with no evidence never borrows the drum pattern of a neighbouring bar.
+function bandPhrases(source: ScoreProject, p: ScoreProject, bass: ScorePart) {
+  const drums = source.parts.find(v => v.id === p.arrangement!.options.vpSourceId && v.role === 'percussion');
+  const lead = p.parts.filter(v => v.role === 'lead').flatMap(v => v.notes.filter(n => n.velocity > 0));
+  const pulses = new Map<number, { low: number; drum: number }>();
+  const add = (line: NoteEvent[], type: 'low' | 'drum') => {
+    for (const n of line) {
+      if (!pitched(n) || n.velocity < .44 || n.sourceTuplet || n.origin === 'manual' ||
+          (type === 'drum' && (n.midi < 35 || n.midi > 40))) continue;
+      // Only comp to notated subdivisions. Leave a late pickup and a
+      // swung subdivision on the original beat in the bass and VP.
+      if (!Number.isInteger(n.start * 8)) continue;
+      const at = pulses.get(n.start) ?? { low: 0, drum: 0 };
+      at[type] = Math.max(at[type], n.velocity);
+      pulses.set(n.start, at);
+    }
+  };
+  add(bass.notes, 'low');
+  add(drums?.notes ?? [], 'drum');
+  const entries = [...pulses].sort(([a],[b]) => a-b);
+  return Array.from({length: p.measures}, (_, i) => {
+    const start = i * 4, stop = start + 4;
+    const here = lead.filter(n => n.start < stop && end(n) > start);
+    const around = lead.filter(n => n.start < stop + 4 && end(n) > start - 4);
+    const hits = entries.filter(([x]) => x >= start && x < stop);
+    const held = around.some(n => pitched(n) && n.duration >= 1.75);
+    const hook = held && hits.filter(([,a]) => a.drum).length >= 3 && hits.some(([,a]) => a.low);
+    const rapid = here.length >= 6 || here.some(n => n.vocalDelivery === 'spoken');
+    const response = held && !rapid && here.length < 4;
+    const offbeats = hits.flatMap(([x, voice]) => {
+      if (Number.isInteger(x)) return [];
+      const repeats = [-16,-8,-4,4,8,16].filter(d => pulses.has(x+d)).length;
+      const both = voice.low && voice.drum;
+      if (!both && !repeats) return [];
+      const shared = here.some(n => Math.abs(n.start - x) < .1);
+      const score = Math.max(voice.drum, voice.low) + .48 * Number(!!both) + .14 * Math.min(3, repeats)
+        + .25 * Number(Number.isInteger(2 * x)) - (rapid && shared ? .35 : 0);
+      return [{ x, score }];
+    }).sort((a,b) => b.score - a.score || a.x - b.x);
+    return { offbeats, hook, rapid, response, playing: hits.length > 0, low: hits.some(([,a]) => a.low) };
+  });
+}
+
+type Bar = ReturnType<typeof bandPhrases>[number];
+
+// Separate a cushion of vowels, an inner syncopation and a response to the
+// soloist. Cut the original generated vowel at the next breath or barline.
+// Never push an attack beyond the chord, the pad or the next singer's turn.
+function articulate(n: Pitch, id: string, bars: Bar[], busy: Set<number>, edges: number[]) {
+  const high = id === 'voice-s', tenor = id === 'voice-t';
+  const result: NoteEvent[] = [];
+  const stop = end(n);
+  const put = (at: number, duration: number, lyric: string, strength: number, answer = false) => {
+    result.push({ ...n, id: result.length ? n.id + '-turn-' + result.length : n.id, start: at, duration,
+      lyric, velocity: Math.min(.79, n.velocity * strength),
+      ...(answer ? { vocalTask: high ? 'upper-answer' : 'inner-pulse' } : {}) });
+  };
+  for (let t = n.start; t < stop - eps;) {
+    const i = Math.floor(t / 4), bar = bars[i];
+    const to = edges.find(x => x >= t + .5 && x <= stop - .5) ?? stop;
+    const { rapid, hook, response } = bar;
+    const moving = high ? response : tenor ? bar.low : hook || !bar.low || !rapid;
+    const accents: number[] = [];
+    if (moving) {
+      for (const {x} of bar.offbeats) {
+        if (x < t + .5 || x > to - .5 || busy.has(x) || accents.some(a => Math.abs(a-x) < 1)) continue;
+        accents.push(x);
+        if (accents.length === (response && !high ? 2 : 1)) break;
+      }
+    }
+    accents.sort((a,b) => a-b);
+    // One singer carries through a change while the others get off the
+    // vowel early. Keep the last, unsupported chord as a soft release.
+    const hold = !bar.playing || (high && hook) || (!high && !tenor && rapid) || (tenor && !bar.low);
+    const span = to - t;
+    const first = accents[0] ?? to;
+    const gate = hold ? span : high ? (rapid ? 1 : 1.5) : tenor ? 1 : 1.5;
+    const duration = Math.min(gate, first - t - (accents.length && first - t >= .75 ? .25 : 0));
+    put(t, duration, hold ? (hook ? 'Ah' : 'Oo') : tenor ? 'Dum' : high ? 'Oh' : 'Du',
+      (hook ? 1.08 : rapid ? .82 : .94) * (bar.playing ? 1 : .8));
+    for (let j = 0; j < accents.length; j++) {
+      const x = accents[j];
+      const length = Math.min((accents[j+1] ?? to) - x, high ? 1.25 : tenor ? .625 : .75);
+      put(x, length, high ? 'Wa' : tenor ? 'dm' : 'Da', hook ? 1.22 : 1.03, true);
+      busy.add(x);
+    }
+    t = to;
+  }
+  return result;
+}
+
+// Work outwards from the fixed lines. A chord tone has to be available
+// throughout the note, not just at the attack. Two passes let a low answer
+// free space for the neighbouring pad without ever retuning the answer.
+function settleVoices(p: ScoreProject, flexible: Set<NoteEvent>) {
+  const voices = p.parts.filter(v => v.role !== 'percussion');
+  const { seconds } = scoreClock(p);
+  const original = new Map([...flexible].map(n => [n, n.midi!]));
+  const active = voices.flatMap((part,i) => part.notes.filter(pitched).map(note =>
+    ({ note, index: part.role === 'lead' ? -1 : i })));
+  const events = voices.flatMap((part,i) => part.role !== 'harmony' ? [] : part.notes.flatMap((n,j) => {
+    if (!flexible.has(n) || !pitched(n)) return [];
+    const register = part.id.startsWith('voice-s') ? 'S' : part.id.startsWith('voice-a') ? 'A' : 'T';
+    const range = p.arrangement!.options.ensemble?.ranges?.[register] ?? part.range;
+    const chords = p.chords.filter(c => c.start < end(n) - eps && end(c) > n.start + eps);
+    if (!range || !chords.length || chords[0].start > n.start + eps || end(chords.at(-1)!) < end(n)-eps ||
+        chords.some((c,k) => k && c.start > end(chords[k-1]) + eps)) return [];
+    const choices: number[] = [];
+    for (let m = range[0]; m <= range[1]; m++) {
+      if (chords.every(c => c.pitches.some(t => (m-t)%12 === 0))) choices.push(m);
+    }
+    const peers = active.filter(r => r.index !== i && r.note.start < end(n) - eps && end(r.note) > n.start + eps);
+    const prev = part.notes[j-1], next = part.notes[j+1];
+    return [{ n, i, part, choices, peers, prev, next }];
+  }));
+  for (const batch of [events, [...events].reverse()]) {
+    for (const { n, i, part, choices, peers, prev, next } of batch) {
+      let best = Infinity, pitch = n.midi;
+      for (const m of choices) {
+        const trial = { ...n, midi: m };
+        let cost = .43 * Math.abs(m-original.get(n)!);
+        for (const v of [prev,next]) {
+          if (!v || !pitched(v)) continue;
+          const [a,b] = v === prev ? [v,trial] : [trial,v];
+          const gap = seconds(b.start)-seconds(end(a));
+          if (awkwardVocalLeap(part,a,b,b.start-end(a),gap,4)) cost += 150;
+          if (gap < .6) cost += .22 * Math.abs(v.midi-m);
+        }
+        for (const {note,index} of peers) {
+          const duration = Math.min(end(note),end(n)) - Math.max(note.start,n.start);
+          if (index !== -1 && (index-i)*(note.midi-m)>0) cost += flexible.has(note) ? 12 : 48;
+          const distance = Math.abs(note.midi-m);
+          const weight = Math.min(1, duration) * (duration < .24 ? .25 : 1);
+          if (rub(note.midi,m)) cost += weight * (distance <= 13 ? 15 : 7);
+          if (distance%12 === 0) cost += weight * (distance ? 1 : 3);
+        }
+        if (cost < best) { best = cost; pitch = m; }
+      }
+      n.midi = pitch;
+    }
+  }
+  const moved = [...original].filter(([n, m]) => n.midi !== m).length;
+  if (moved) p.arrangement!.report.changes.push('为给叠唱和答句留出音区，' + moved + ' 个伴唱音改用同和弦里的邻近音。');
+}
+
+export function writeRecordingParts(source: ScoreProject, p: ScoreProject, protectedSpans: Span[] = []) {
+  const { options } = p.arrangement!;
+  if (!hasSyllablePhrasing(p) || options.engine !== 'groove' || options.groovePhrasing !== 'pulse' ||
+      options.vocalSplit || options.accompanimentIds?.length || p.timeSignature.join('/') !== '4/4') return;
+  const lead = source.parts.find(v => v.id === options.leadPartId);
+  if (!lead || lead.role !== 'lead' || !lead.notes.length) return;
+  const band = recordingBasis(source, lead);
+  if (!band?.driven || band.bass?.id !== options.bassPartId) return;
+  const first = Math.min(...lead.notes.map(n => n.start));
+  const cue = openingLine(source, p, first, protectedSpans);
+  if (options.difficulty === 'easy' || p.tempo < 78 || p.tempo > 156) return;
+  if (cue) {
+    pickup(source, p, cue, protectedSpans);
+    openingRhythm(source, p, first, protectedSpans);
+  }
+  if (!band.bass) return;
+  const bars = bandPhrases(source, p, band.bass);
+  if (bars.filter(b => b.offbeats.length > 0).length < 3) return;
+  const occupied = new Set(p.parts.filter(v => v.role === 'harmony').flatMap(v =>
+    v.notes.filter(n => n.vocalTask).map(n => n.start)));
+  const before = occupied.size;
+  const flexible = new Set<NoteEvent>();
+  const edges = [...p.chords.map(c => c.start), ...bars.map((_, i) => i * 4)].sort((a,b) => a-b);
+  for (const id of ['voice-s', 'voice-t', 'voice-a', 'voice-a2', 'voice-s2']) {
+    const part = p.parts.find(v => v.id === id);
+    if (!part) continue;
+    const free = pads(part, protectedSpans);
+    part.notes = part.notes.flatMap(n => {
+      if (!free.has(n) || !pitched(n)) return [n];
+      const line = id.endsWith('2') || n.duration < 1 ? [n] : articulate(n, id, bars, occupied, edges);
+      line.forEach(v => flexible.add(v));
+      return line;
+    });
+  }
+  settleVoices(p, flexible);
+  if (occupied.size > before) p.arrangement!.report.changes.push('按低音和鼓分配了 ' + (occupied.size - before) +
+    ' 处切分，主唱密集时收短伴唱，在延长音下轮流回答。');
+}

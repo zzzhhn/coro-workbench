@@ -578,6 +578,44 @@ def resolve_foreground(directory, project, request, status):
                     report['maskedDelivery'] = {'status': 'measured', 'phrases': spoken}
                     analysis['transforms'].append(
                         f"有 {len(spoken)} 处念白与唱音重叠。念白保留原始音高，可在属性中切回按音高唱。")
+            from . import vocal_syllables
+            try:
+                revised = vocal_syllables.refine(
+                    directory, notes, clock, info['rhythm'], project.get('timeSignature'), mixed_contour,
+                    contour, report, decoded['source']['analysis'][branch.FIELD], status.check_cancelled)
+            except Cancelled:
+                raise
+            except (ValueError, OSError, KeyError, TypeError, IndexError):
+                logging.exception('Syllable evidence unavailable')
+                report['syllables'] = {'status': 'unavailable'}
+            else:
+                if revised:
+                    notes, clock, opening, updates = revised
+                    report.update(updates)
+                    quality = analysis['quality']
+                    measured = report['syllables']
+                    quality.update(syllableVersion=vocal_syllables.VERSION, syllableChanges=len(measured['changes']),
+                                   syllableAddedNotes=measured['added'], syllableRemovedNotes=len(measured['displaced']),
+                                   openingNotes=len(opening))
+                    if 'phraseRecovery' in updates:
+                        quality.update(leadRecoveredNotes=len(updates['phraseRecovery']['events']),
+                                       leadRecoveredPhrases=len(updates['phraseRecovery']['phrases']))
+                    analysis['transforms'].append('用总人声和两个分轨中的起音、音高变化与重复乐句核对连唱和短音。')
+                    if opening:
+                        intro = dict(lead, id=vocal_syllables.OPENING, name='前奏 · 循环声线',
+                                     shortName='Intro', role='harmony', color='#508682', notes=opening)
+                        # There is no separately isolated recording of this figure.
+                        intro.pop('stemUrl', None)
+                        result['parts'].append(intro)
+                        analysis['transforms'].append('前奏反复出现的独立声线另列一轨，保留原来的音高与节奏。')
+                        if measured.get('openingPulses') and harmony:
+                            from .vocal_layers import _anchors
+                            analysis['openingRhythm'] = dict(
+                                version='opening-rhythm-1', backingPartId='harmony-backing', bpm=info['rhythm']['bpm'],
+                                offsetSeconds=info['rhythm']['offsetSeconds'], until=notes[0]['start'],
+                                opening=_anchors(opening, 0, notes[0]['start']),
+                                backing=_anchors(harmony, 0, notes[0]['start']),
+                                pulses=measured['openingPulses'])
             # A separator can put two voices in the same branch. Resolve
             # the register *before* generating any dependent note anchors.
             from . import vocal_registers
@@ -634,7 +672,8 @@ def resolve_foreground(directory, project, request, status):
         evidence['foregroundPath'] = {**report, 'mixedNotesBefore': lead['notes']}
         evidence['mixedSingingScore'] = score
         summary = {**score['summary'], 'scoreNotes': len(notes), 'foregroundVersion': VERSION}
-        if narration or report.get('maskedDelivery', {}).get('phrases') or report.get('spokenCalls'):
+        if (narration or report.get('maskedDelivery', {}).get('phrases') or report.get('spokenCalls')
+                or report.get('syllables', {}).get('changes')):
             summary['spokenNotes'] = sum(n.get('vocalDelivery') == 'spoken' for n in notes)
         updated = {'summary': summary, 'details': {**score['details'], 'timing': clock,
                    'vocalPhase': {'applied': bool(report['phaseSeconds']), 'method': VERSION,

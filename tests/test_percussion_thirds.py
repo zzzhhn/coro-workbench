@@ -29,6 +29,18 @@ def test_straight_sixteenths_and_syncopations_do_not_turn_into_tuplets(interpret
     assert [n["start"] for n in score] == pytest.approx(positions)
 
 
+@pytest.mark.parametrize('interpret', [quantize_polyphonic_events, infer_part_rhythm])
+@pytest.mark.parametrize('shift, fraction', [(-.016, 1/3), (.014, 2/3), (-.014, 3/8)])
+def test_whole_stroke_pair_can_push_or_lay_back_without_changing_its_subdivision(interpret, shift, fraction):
+    seconds = .55
+    attacks = [1, 1+fraction, 3, 3+fraction]
+    events = [[a*seconds+shift, a*seconds+shift+.04, m, .7] for a,m in zip(attacks, [38,36,38,36])]
+    score, _ = interpret(events, {'bpm': 60/seconds, 'offsetSeconds': 0}, 5, 'vp', percussion=True)
+    assert [n['start'] for n in score] == pytest.approx(attacks)
+    assert [n['duration'] for n in score] == pytest.approx([fraction, 1-fraction]*2)
+    assert repeated_hit_grids([a + .04 for a in attacks], seconds) == {}
+
+
 def test_no_spurious_triplet_from_stacks_far_recurrence_or_a_mixed_beat():
     assert repeated_hit_grids([0, 0, 1/3, 1/3, 5, 5+1/3], .5) == {}
     assert repeated_hit_grids([0, 1/3, 1, 1+1/3, 1.5], .5) == {}

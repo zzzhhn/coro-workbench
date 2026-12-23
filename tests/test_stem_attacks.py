@@ -65,3 +65,24 @@ def test_kick_evidence_does_not_move_a_hat_or_fill_a_missing_pulse(tmp_path):
     for midi, expected in [(36, ATTACKS), (42, hats)]:
         assert [e['start'] for e in events if e['midi'] == midi] == pytest.approx(expected, abs=.025)
     assert len(report['recovered']) == len(ATTACKS)
+
+
+@pytest.mark.parametrize('count, decay, expected', [(6, 23, True), (2, 23, False), (6, 6, False)])
+def test_two_bright_bands_need_recurring_decay_not_just_a_loud_transient(tmp_path, count, decay, expected):
+    path = strokes(tmp_path, 'kick', ATTACKS)
+    audio, rate = sf.read(path)
+    t = np.arange(round(.19 * rate))/rate
+    shell = .25*np.sin(2*np.pi*850*t)*np.exp(-decay*t)
+    brush = .2*np.sin(2*np.pi*6130*t)*np.exp(-45*t)
+    accents = [.65, 1.55, 2.28, 2.805, 3.68, 4.07][:count]
+    for at in accents:
+        k = round(at * rate)
+        audio[k:k+len(t)] += shell + brush
+    sf.write(path, audio, rate)
+    events, report = resolve_hits([], path, from_stem=True)
+    assert [e['start'] for e in events if e['midi'] == 36] == pytest.approx(ATTACKS, abs=.025)
+    recovered = [e for e in report['recovered'] if e['reason'] == 'repeated_noise_decay']
+    assert [e['seconds'] for e in recovered] == pytest.approx(accents if expected else [], abs=.025)
+    if expected:
+        assert all(e['otherAttacks'] >= 3 for e in recovered)
+        assert [e['start'] for e in events if e['midi'] == 38] == pytest.approx(accents, abs=.025)

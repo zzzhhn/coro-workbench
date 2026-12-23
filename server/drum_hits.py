@@ -12,7 +12,7 @@ from scipy.spatial import cKDTree
 from .stem_signal import samples
 
 VERSION = 'stem-kit-hits-1'
-STEM_PROPOSAL_VERSION = 'drum-stem-attacks-2'
+STEM_PROPOSAL_VERSION = 'drum-stem-attacks-3'
 RATE, FPS = 24000, 200
 KICK = {35, 36}
 TOM = {41, 43, 45, 47, 48, 50}
@@ -87,10 +87,50 @@ def _kick_body(bands, frame, floor, *, unlabelled=False):
     return not unlabelled or (bottom <= low-1 and low >= hit[:, 1].max()-6)
 
 
+def _noisy_attack(bands, frame, peak, relative, rise):
+    """When a bright snare and a hat share the transient, measure the tail.
+
+    A noise hit can be equally strong in the last two bands. Its attack
+    still needs to separate from the bass and from the previous stroke.
+    No metric information or other song enters the comparison.
+    """
+    mid, top = relative[2:]
+    if (peak[2:].min() < -62 or relative[0] > -13 or relative[1] > -9 or
+            max(mid, top) < -8 or min(mid, top) < -14 or min(rise[2:]) < 10):
+        return
+    decay = peak[2:] - np.median(bands[frame+9:frame+18, 2:], axis=0)
+    if min(decay) < 4:
+        return
+    if mid >= -6 and decay[0] <= 16:
+        pitch = 38
+    elif top >= -8 and top-mid >= 3 and decay[0] > 16:
+        pitch = 42
+    else:
+        return
+    return pitch, (mid, top, *np.clip(decay, 0, 28))
+
+
+def _repeated_noise(hits, report):
+    for pitch in (38, 42):
+        group = [(f, x) for f, (m, x) in hits if m == pitch]
+        if len(group) < 4:
+            continue
+        shapes = np.array([x for _, x in group])
+        neighbours = cKDTree(shapes).query_ball_point(shapes, r=6, return_length=True)
+        for (frame, _), count in zip(group, neighbours):
+            if count < 4:
+                continue
+            start = round((frame-2)/FPS, 4)
+            report['recovered'].append(dict(seconds=start, midi=pitch, reason='repeated_noise_decay',
+                                            otherAttacks=int(count)-1))
+            yield dict(start=start, end=start+.01, midi=pitch, program=128, isDrum=True,
+                       velocity=.65, evidenceOrigins=[STEM_PROPOSAL_VERSION])
+
+
 def _propose_stem_attacks(bands, ref, floor, report, check):
     """Seed only well-supported kick, snare and hat candidates from stem attacks."""
     peaks, _ = _attacks(bands, floor)
-    candidates, bodies = [], []
+    candidates, bodies, noise = [], [], []
     for frame in peaks:
         check()
         peak = bands[frame-3:frame+7].max(axis=0)
@@ -102,8 +142,13 @@ def _propose_stem_attacks(bands, ref, floor, report, check):
         target = candidates
         if (band == 1 or ref[band] < -63 or relative[band] < -12
                 or rise[band] < 9 or weight[band] - weight[runner_up] < 4):
-            # Only reconsider an ambiguous low/shell attack. Never replace
-            # an identified snare or hat, or infer a hit from metric position.
+            # Reconsider only undecided hits. Require multiple independent
+            # examples of the same attack and decay elsewhere in the stem.
+            if {band, runner_up} == {2, 3}:
+                observed = _noisy_attack(bands, frame, peak, relative, rise)
+                if observed:
+                    noise.append((frame, observed))
+                continue
             if ({band, runner_up} != {0, 1} or min(ref[:2]) < -63 or rise[0] < 12 or rise[1] < 9
                     or not _kick_body(bands, frame-2, floor, unlabelled=True)):
                 continue
@@ -117,8 +162,9 @@ def _propose_stem_attacks(bands, ref, floor, report, check):
     if len(bodies) >= 4:
         report['recovered'].extend(dict(seconds=e['start'], midi=e['midi'], reason='two_band_decay')
                                    for e in bodies)
-        return sorted(candidates+bodies, key=lambda e: e['start'])
-    return candidates
+        candidates.extend(bodies)
+    candidates.extend(_repeated_noise(noise, report))
+    return sorted(candidates, key=lambda e: e['start'])
 
 
 def _unlabelled_hit(frame, peak, tail, rise, votes):

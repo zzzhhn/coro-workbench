@@ -6,7 +6,9 @@ from collections import defaultdict
 
 
 def _tolerance(seconds_per_beat: float) -> float:
-    return min(.018, .018 / seconds_per_beat)
+    # A complete stroke pair can push the beat together. Limit absolute
+    # displacement to 18 ms; distinguish thirds from 3/8 by their spacing.
+    return min(.036, .018 / seconds_per_beat)
 
 
 def hit_beat(at: float, seconds_per_beat: float) -> int:
@@ -30,10 +32,15 @@ def repeated_hit_grids(onsets, seconds_per_beat: float) -> dict[int, int]:
     previous = {}
     for beat in sorted(groups):
         times = groups[beat]
+        downbeat = min(times, key=abs)
+        if abs(downbeat) > tolerance:
+            continue
         for grid in (3, 8):
-            cells = tuple(sorted({round(t * grid) for t in times}))
+            cells = tuple(sorted({round((t-downbeat) * grid) for t in times}))
             if (cells[0] != 0 or len(cells) < 2 or cells[-1] >= grid
-                    or any(abs(t - round(t * grid) / grid) > tolerance for t in times)):
+                    or any(abs(t - round(t * grid) / grid) > tolerance or
+                           abs(t - downbeat - round((t-downbeat) * grid) / grid) > min(.018, tolerance)
+                           for t in times)):
                 continue
             # Protect an explicitly repeated short-long binary rhythm, too.
             if grid == 8 and cells not in ((0, 3), (0, 5)):

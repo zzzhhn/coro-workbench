@@ -11,6 +11,7 @@ import { beatsPerBar, newId, transposeChordSymbol, transposeKey, validateProject
 import type { ArrangementOptions, ArrangementSectionPlan, ChordEvent, NoteEvent, ScorePart, ScoreProject } from './types';
 import { planVocalBreaths } from './vocalBreathing';
 import { recordingBasis } from './recordingArrangement';
+import { hasSyllablePhrasing } from './leadRelay';
 import { applyRecordedPhrasing, sungBass } from './arrangeRecording';
 
 const EPS = 1e-6;
@@ -127,8 +128,10 @@ function phraseLift(lead: Pitched[], sections: ArrangementSectionPlan[], measure
 
 /** Keep downbeats, changes of harmony and their source timing. In quieter
  * phrases let the bass breathe instead of singing every ghost or octave echo. */
-function phraseBass(source: Pitched[], chords: ChordEvent[], sections: ArrangementSectionPlan[], levels: number[], bar: number, transpose: number) {
+function phraseBass(source: Pitched[], chords: ChordEvent[], sections: ArrangementSectionPlan[], levels: number[], bar: number, transpose: number,
+  accents?: ReadonlyMap<number, number>) {
   const notes: Pitched[] = [];
+  const attacks = new Set(accents && source.map(n => n.start));
   let chord = -1, section = 0;
   for (const [i, n] of source.entries()) {
     const bi = Math.floor(n.start / bar);
@@ -141,7 +144,11 @@ function phraseBass(source: Pitched[], chords: ChordEvent[], sections: Arrangeme
     const anchor = !prev || Math.floor(prev.start / bar) !== bi || previousChord !== chord;
     const echo = prev && pc(prev.midi) === pc(n.midi);
     const returning = next && prev && pc(prev.midi) === pc(next.midi) && next.start - n.start <= 1;
-    if (!anchor && (mode === 'sustain' || lift < .46) && n.duration <= 1 && (echo || returning)) continue;
+    // A recurring pickup on the bass stem can be the groove itself. Keep
+    // only attacks actually present here; sungBass still enforces spacing.
+    const pulse = accents && (accents.has(n.start) || (n.velocity >= .6 && !Number.isInteger(n.start) &&
+      [-4, -2, -1, 1, 2, 4].some(k => attacks.has(n.start + k * bar))));
+    if (!anchor && !pulse && (mode === 'sustain' || lift < .46) && n.duration <= 1 && (echo || returning)) continue;
     const last = notes.at(-1);
     const sourceMotion = prev ? n.midi - prev.midi : 0;
     const desired = last ? last.midi + Math.max(-12, Math.min(12, sourceMotion)) : BASS.center;
@@ -636,7 +643,8 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
   const basis = options.groovePhrasing === 'pulse' && !options.accompanimentIds?.length ?
     recordingBasis(source, leadPart) : undefined;
   const band = basis?.driven && bassPart && basis.bass?.id === bassPart.id ? basis : undefined;
-  const line = levels ? phraseBass(sourceBass, project.chords, sections, levels, bar, transpose)
+  const accents = hasSyllablePhrasing(source, options) && options.difficulty !== 'easy' ? band?.accents : undefined;
+  const line = levels ? phraseBass(sourceBass, project.chords, sections, levels, bar, transpose, accents)
     : fitMonody(sourceBass, BASS, transpose, 'dum', .69);
   const bass = band ? sungBass(line, band, source.tempo, total, options.ensemble?.ranges?.B ?? BASS.range) : line;
   // A sparse bass may need support between attacks, but silence before its
@@ -774,7 +782,7 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
   if (!writtenChords.length) report.warnings.push('源谱没有可用的和弦标记，伴唱使用推断和弦，请对照原曲。');
   report.changes = [
     `Solo 保留已选主旋律的 ${leadNotes.length} 个发声音符、起拍和时值。`,
-    ...(recorded ? [`按分轨低音安排可唱的八度，内声部接住 ${recorded.articulations} 处伴奏重音。`] : []),
+    ...(recorded?.articulations ? [`按分轨低音安排可唱的八度，内声部接住 ${recorded.articulations} 处伴奏重音。`] : []),
     ...(recorded?.replies ? [`合唱声部接唱了 ${recorded.replies} 句与主唱对齐的和声候选。`] : []),
     ...(useBlocks ? [`键盘与低音共同支持 ${project.chords.filter(c => c.start % bar > EPS).length} 次小节内换和弦；其余沿用整小节推断。`] : []),
     ...(useSourcePlan ? [`伴唱和声改用原谱伴奏的逐拍和声计划，共 ${project.chords.length} 段；证据不足处沿用整小节推断。`] : []),

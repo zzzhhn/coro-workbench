@@ -323,6 +323,17 @@ export interface SourceInfo {
   warnings: string[];
   detectedInstruments?: Array<{ name: string; confidence: number; method: string }>;
   analysis?: {
+    /** Repeated vocal attacks heard under the opening. Rhythm only. */
+    openingRhythm?: {
+      version: 'opening-rhythm-1';
+      backingPartId: string;
+      bpm: number;
+      offsetSeconds: number;
+      until: number;
+      opening: VocalAnchor[];
+      backing: VocalAnchor[];
+      pulses: { start: number; sourceStartMs: number; distance: number; accent: boolean }[];
+    };
     independentVocals?: {
       version: 'independent-vocals-1';
       partId: string;

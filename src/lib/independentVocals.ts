@@ -1,4 +1,4 @@
-import { relayLead } from './leadRelay';
+import { hasSyllablePhrasing, relayLead } from './leadRelay';
 import { beatsPerBar } from './music';
 import { scoreClock } from './scoreClock';
 import type { BackingPhrase, NoteEvent, ScorePart, ScoreProject, VocalLayer } from './types';
@@ -10,7 +10,7 @@ const end = (n: { start: number; duration: number }) => n.start + n.duration;
 const sounding = (n: NoteEvent) => n.midi !== null && n.velocity > 0;
 const byStart = (a: NoteEvent, b: NoteEvent) => a.start - b.start;
 
-function aligned(notes: NoteEvent[], anchors: VocalLayer['anchors'], a: number, b: number) {
+export function vocalAnchorsMatch(notes: NoteEvent[], anchors: VocalLayer['anchors'], a: number, b: number) {
   if (!Array.isArray(anchors)) return false;
   const now = notes.filter((n) => n.start < b - eps && end(n) > a + eps);
   return (
@@ -104,8 +104,8 @@ export function currentVocalLayers(source: ScoreProject, lead: ScorePart): Vocal
       b = end(p.notes.at(-1)!);
     if (
       written.some((n) => n.start < b - eps && end(n) > a + eps) ||
-      !aligned(melody, p.anchors, a, b) ||
-      !aligned(guide, p.backingAnchors, a, b) ||
+      !vocalAnchorsMatch(melody, p.anchors, a, b) ||
+      !vocalAnchorsMatch(guide, p.backingAnchors, a, b) ||
       (p.kind === 'response') !== !p.anchors.length ||
       new Set(p.notes.map((n) => n.id)).size !== p.notes.length
     )
@@ -494,12 +494,25 @@ function hasSeparateAttacks(layer: VocalLayer, line: NoteEvent[], choir: NoteEve
   });
 }
 
+// A real second pitch can still be a section part. Leave a short harmonised
+// turn for ensembleCues unless it has a distinct rhythm, carries the tune
+// under speech, or is a separately measured register of a long vowel.
+function independentTurn(layer: VocalLayer, bar: number) {
+  if (layer.register || layer.anchors.some((n) => n.vocalDelivery === 'spoken')) return true;
+  if (layer.notes.some((n) => n.duration >= bar / 2)) return true;
+  const separate = layer.notes.filter((n) => n.pairedFrames >= 2 &&
+    !layer.anchors.some((m) => Math.abs(n.start - m.start) < .12));
+  return separate.length >= 2 && new Set(layer.notes.map((n) => n.midi)).size >= 2;
+}
+
 export function assignDuets(source: ScoreProject, p: ScoreProject, protectedSpans: ProtectedSpan[] = []) {
   const { options, report } = p.arrangement!;
   const lead = source.parts.find((v) => v.id === options.leadPartId);
   if (options.vocalWriting !== 'ensemble-2' || options.ensemble?.Solo !== 2 || !lead || options.vocalSplit)
     return;
-  const duets = currentVocalLayers(source, lead).filter((l) => l.kind === 'duet');
+  const shareTurns = hasSyllablePhrasing(p) && options.divisi?.some((v) => v !== 'B');
+  const duets = currentVocalLayers(source, lead).filter((l) => l.kind === 'duet' &&
+    (!shareTurns || independentTurn(l, beatsPerBar(p))));
   if (!duets.length) return;
   const { seconds } = scoreClock(p);
   const original = p.parts.find((v) => v.role === 'lead');

@@ -354,7 +354,45 @@ def _repeated(melody, switches):
     return live
 
 
-def decode(project, pair, tracks, contours, check=lambda: None, *, registers=None, directory=None, switches=()):
+def _joint_attacks(phrases, onsets, guides, melody, backing, tracks, contours, floor, origin, beat):
+    """The first separable stereo window need not be the first consonant.
+
+    Only revisit a certified pair within one sustained word. Require both
+    pitches in the recording, the original guide's measured onset and a
+    continuing f0 on the partner branch. Keep the stereo vote counts intact.
+    """
+    for layer in phrases:
+        n = layer['notes'][0]
+        lead = next((m for m in layer['anchors'] if m['id'] in onsets), None)
+        guide = guides.get(layer['register'].get('guideId', n['id']))
+        if (not lead or not guide or guide['start'] != lead['start'] or lead['duration']*beat < 1.
+                or not 0 < n['start']-lead['start'] <= 1.5 or _end(n) > _end(guide)+EPS):
+            continue
+        a = lead['start']
+        time = origin+a*beat
+        if (not 0 <= time or abs(guide['sourceStartMs']/1000-time) > beat/4
+                or abs(onsets[lead['id']]-guide['sourceStartMs']/1000) > .10
+                or _anchors(melody, a, _end(n)) != layer['anchors']
+                or _anchors(backing, a, _end(n)) != layer['backingAnchors']):
+            continue
+        side = 'backing' if layer['branch'] == 'backing' else 'lead'
+        sl = slice(round(time*FPS), round((origin+n['start']*beat)*FPS))
+        tone = n['midi']
+        seen = abs(contours[side][sl]-tone) <= .7
+        if len(seen) < 2:
+            continue
+        for pitch in (tone, lead['midi']):
+            for track in ('vocals', 'original'):
+                seen &= tracks[track][sl, pitch-BASE] >= floor
+        seen &= tracks[side][sl, tone-BASE] >= floor
+        if (seen.mean() < .60 or not seen[:3].any() or not seen[-4:].any()
+                or np.diff(np.flatnonzero(seen)).max(initial=0) > 4):
+            continue
+        n.update(start=a, duration=_end(n)-a, sourceStartMs=max(round(time*1000), guide['sourceStartMs']))
+
+
+def decode(project, pair, tracks, contours, check=lambda: None, *, registers=None, directory=None, switches=(),
+           sustain_onsets=None):
     grid = project['source']['analysis']['rhythm']
     origin, beat = grid['offsetSeconds'], 60/grid['bpm']
     lead, = [p for p in project['parts'] if p['role'] == 'lead']
@@ -368,6 +406,9 @@ def decode(project, pair, tracks, contours, check=lambda: None, *, registers=Non
     held = _holds(registers, melody, backing['notes'], pair, contours, tracks, floor, origin, beat)
     reserved.update(p['register']['guideId'] for p in held)
     phrases.extend(held)
+    if sustain_onsets:
+        _joint_attacks(phrases, sustain_onsets, {n['id']: n for n in pair['backing']}, melody, backing['notes'],
+                       tracks, contours, floor, origin, beat)
     withheld = Counter()
     for side in ('lead', 'backing'):
         group = []
@@ -446,10 +487,17 @@ def analyze(directory, project, tracks, check):
     count = len(tracks['vocals'])
     contours = {side: _sample(directory / folder / 'vocals-fcpe.npz', count)
                 for side, folder in [('lead', 'branch-scores'), ('backing', 'backing')]}
-    registers, switches = None, ()
+    registers, switches, onsets = None, (), {}
     if info['quality'].get('stereoRegisterVersion') or info['quality'].get('leadRecoveredPhrases'):
         register_report = read_json(directory/'quality-evidence.json')['foregroundPath']
         if info['quality'].get('stereoRegisterVersion'):
             registers = register_report.get('stereoRegisters')
         switches = register_report.get('refrainSwitches', ())
-    return decode(project, pair, tracks, contours, check, registers=registers, directory=directory, switches=switches)
+        if info['quality'].get('syllableVersion'):
+            changes = register_report.get('syllables', {}).get('changes', [])
+            ids = {item['noteId'] for item in changes if item['reason'] == 'sustain'}
+            timing = read_json(directory/'game/score-evidence.json')['details']['timing']
+            onsets = {r['noteId']: r['sourceStartSeconds'] for r in timing
+                      if r['noteId'] in ids and r.get('onsetEvidence') in ('original', 'decoder')}
+    return decode(project, pair, tracks, contours, check, registers=registers, directory=directory,
+                  switches=switches, sustain_onsets=onsets)
