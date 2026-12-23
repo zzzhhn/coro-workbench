@@ -6,7 +6,7 @@ import pytest
 
 from server import vocal_articulation as articulation, vocal_syllables
 from server.vocal_grid import MIX, LEAD, BACKING
-from server.vocal_sequence import Line
+from server.vocal_sequence import Line, _connected
 
 
 def grid(step):
@@ -325,3 +325,146 @@ def test_short_vowel_releases_need_both_voicing_and_an_independent_clock(shorten
     line = Line(notes)
     articulation.close_phrases(f, line, rows)
     assert line.slots[4].end == 4 + (3-length if case == 'match' else length)
+
+
+@pytest.mark.parametrize('short,step', [(True, .12), (False, .19)])
+@pytest.mark.parametrize('case', ['clear', 'syncopation', 'new word', 'linked', 'noise', 'one contour'])
+def test_metrical_landing_preserves_the_measured_attack_and_release(short, step, case):
+    f = grid(step)
+    a, b = (55, 59) if short else (66, 63)
+    i = 7
+    end = i + (2 if short else 4)
+    f.raw[:2, i] = b
+    f.activity[:2, i] = 17
+    f.curve[:2, i, 4] = 12
+    f.voiced[:2, i, :6] = a
+    f.voiced[:2, i, -3:] = b
+    f.voiced[:2, i+1:end+1] = b
+    notes = [dict(id='a', midi=a, start=1, duration=.75),
+             dict(id='b', midi=b, start=i/4, duration=(end-i)/4)]
+    t = f.t[i] + step*.56
+    release = f.t[end] if short else f.t[end+1]
+    rows = [dict(noteId=k, sourceIds=[k], sourceStartSeconds=s, sourceEndSeconds=e)
+            for k, s, e in [('a', f.t[4], t), ('b', t, release)]]
+    if case == 'syncopation':
+        f.voiced[:2, i] = b
+    if case == 'new word':
+        f.raw[LEAD, i+1] = b
+    if case == 'linked':
+        notes[0]['slurTo'] = 'b'
+    if case == 'noise':
+        f.voiced[:2, i+1] = 0
+    if case == 'one contour':
+        f.voiced[LEAD, i] = 0
+    f.core = np.median(f.voiced, axis=2)
+    line = Line(notes)
+    articulation.settled_landings(f, line, rows)
+    if case != 'clear':
+        assert [(x.start, x.end) for x in line.ordered()] == [(4, i), (i, end)]
+        return
+    out, times, _ = vocal_syllables._emit(f, line, {n['id']: n for n in notes}, {r['noteId']: r for r in rows})
+    assert [n['id'] for n in out] == ['a', 'b']
+    assert [(n['start'], n['duration']) for n in out] == [(1, 1), (2, .25 if short else 1)]
+    assert times[0]['sourceEndSeconds'] == times[1]['sourceStartSeconds'] == t
+    assert times[1]['sourceEndSeconds'] == release
+    assert times[1]['scoreStartSeconds'] == f.t[8]
+
+
+@pytest.mark.parametrize('direction', [1, -1])
+@pytest.mark.parametrize('case', ['clear', 'gap', 'restart', 'no partner', 'detached', 'legato', 'unsteady'])
+def test_an_attacked_returning_slide_requires_two_synchronised_observations(direction, case):
+    f = grid(.16)
+    base, tip = 62, 62+direction*4
+    notes = [dict(id=k, start=i/4, duration=.5, midi=base) for k, i in [('a', 2), ('b', 6)]]
+    rows = [dict(noteId=k, sourceIds=[k], sourceStartSeconds=f.t[i], sourceEndSeconds=f.t[i+2])
+            for k, i in [('a', 2), ('b', 6)]]
+    f.raw[MIX, [2, 4, 6]] = base, tip, base
+    f.activity[:, 4] = f.novel[:, 4] = 12
+    for side in [MIX, BACKING]:
+        f.voiced[side, 4:6] = np.linspace(base, tip, 24).reshape(2, 12)
+    hits = [(k, dict(start=f.t[4], end=f.t[6], midiFloat=tip)) for k in ('game-9', 'backing-1')]
+    f.witnesses = lambda i, p, _: hits if (i, p) == (4, tip) else []
+    if case == 'gap':
+        f.voiced[:2, 4] = 0
+    if case == 'restart':
+        f.raw[BACKING, 5] = tip
+    if case == 'no partner':
+        hits.pop()
+    if case == 'detached':
+        hits[1][1]['start'] += .08
+    if case == 'legato':
+        notes[0]['slurTo'] = 'b'
+    if case == 'unsteady':
+        f.voiced[BACKING, 5, 4] += 2
+    f.core = np.median(f.voiced, axis=2)
+    line = Line(notes)
+    articulation.close_phrases(f, line, rows)
+    if case != 'clear':
+        assert list(line.slots) == [2, 6]
+        return
+    out, times, changes = vocal_syllables._emit(f, line, {n['id']: n for n in notes}, {r['noteId']: r for r in rows})
+    assert [n['midi'] for n in out] == [base, base+direction*2, base]
+    assert times[1]['sourceIds'] == ['game-9']
+    assert times[1]['sourceEndSeconds'] == times[2]['sourceStartSeconds']
+    assert changes[0]['rawAttacks'] == ['game-9', 'backing-1']
+
+
+@pytest.mark.parametrize('case', ['steady', 'second gate', 'new consonant', 'interruption'])
+def test_one_decoder_restarting_a_steady_pitch_does_not_create_a_stutter(case):
+    f = grid(.13)
+    f.voiced[:2, 1:4] = 52
+    f.raw[MIX, 3] = 52
+    f.novel[:2, 3] = 7
+    f.activity[:2, 3] = 2.4
+    if case == 'second gate':
+        f.raw[LEAD, 3] = 52
+    if case == 'new consonant':
+        f.curve[LEAD, 3, 1] = 9
+    if case == 'interruption':
+        f.voiced[LEAD, 3, :6] = 0
+    line = Line([dict(id='one', start=.25, duration=.5, midi=52), dict(id='two', start=.75, duration=.25, midi=52)])
+    _connected(f, line)
+    assert len(line.slots) == (1 if case == 'steady' else 2)
+    if case == 'steady':
+        assert line.slots[1].end == 4 and line.joined == {'one': 'two'}
+
+
+@pytest.mark.parametrize('case', ['unvoiced', 'partner', 'no decay', 'no restart'])
+def test_only_a_quiet_unpitched_consonant_can_shorten_a_dotted_eighth(case):
+    f = grid(.125)
+    f.voiced[:2, 1] = 66
+    f.curve[:2, 3, 5] = -12
+    f.activity[:2, 4] = 15
+    if case == 'partner':
+        f.voiced[BACKING, 2:4] = 66
+    if case == 'no decay':
+        f.curve[LEAD, 3, 5] = -3
+    if case == 'no restart':
+        f.activity[MIX, 4] = 0
+    line = Line([dict(id='a', start=.25, duration=.75, midi=66), dict(id='b', start=1, duration=.5, midi=68)])
+    articulation._releases(f, line)
+    assert line.slots[1].end == (3 if case == 'unvoiced' else 4)
+
+
+@pytest.mark.parametrize('case', ['covered', 'early', 'reattack', 'wrong voice'])
+def test_a_louder_singer_can_cover_the_release_of_a_recovered_word(case):
+    f = grid(.14)
+    f.raw[:, 4] = [56, 63, 56]
+    f.raw[LEAD, 5] = 64
+    f.raw[[MIX, BACKING], 6] = 56
+    f.voiced[[MIX, BACKING], 4] = 56
+    f.voiced[:2, 5] = 64
+    hits = [(k, dict(start=f.t[4], end=f.t[6])) for k in ('game-2', 'backing-2')]
+    f.witnesses = lambda *_: hits
+    if case == 'early':
+        hits[1][1]['end'] = f.t[5]
+    if case == 'reattack':
+        f.raw[BACKING, 5] = 56
+    if case == 'wrong voice':
+        f.voiced[LEAD, 5] = 69
+    f.core = np.median(f.voiced, axis=2)
+    line = Line([dict(id='next', start=1.5, duration=.5, midi=56)])
+    line.put(4, 56, 5, 'attack')
+    articulation._releases(f, line)
+    assert line.slots[4].end == (6 if case == 'covered' else 5)
+    assert bool(line.fragments) == (case == 'covered')

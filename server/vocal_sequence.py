@@ -315,6 +315,15 @@ def _connected(f, line):
             matching = np.sum(abs(f.voiced[MIX, i]-n.midi) < .6)
             same = n.midi == prior.midi
             duplicate = same and ((change < 4.5 and onset < 6) or (onset < 2 and dip < .5 and matching < 8))
+            # A single decoder may retrigger near the end of one long,
+            # steady vowel. Require continuity on the two lead contours
+            # and no release, pitch restart or independent attack.
+            if (same and not prior.reason and prior.end-prior.start >= 2 and n.end-i == 1
+                    and not np.any(f.raw[1:, i]) and max(f.activity[:2, i]) < 3
+                    and max(f.curve[:2, i, 1]) < 1
+                    and np.mean(abs(f.voiced[:2, i-1:i+1]-n.midi) < .6, axis=2).min() > .7):
+                duplicate = True
+                line.joined[prior.key] = n.key
             drift = (not same and not matching and onset < 7 and change < 7
                      and (np.mean(abs(f.voiced[MIX, i]-prior.midi) < .64) > .6
                           or abs(f.core[BACKING, i]-prior.midi) < .6))
@@ -431,6 +440,7 @@ def propose(field, notes, clock, check, *, recovered=frozenset(), foreground_onl
         check()
         vocal_articulation.reopen_attacks(field, line, clock, recovered)
         vocal_articulation.foreground(field, line)
+        vocal_articulation.settled_landings(field, line, clock)
         return line
     _phrases(field, line)
     _align_runs(field, line, clock)
@@ -450,4 +460,5 @@ def propose(field, notes, clock, check, *, recovered=frozenset(), foreground_onl
     vocal_articulation.refine(field, line)
     vocal_articulation.close_phrases(field, line, clock)
     _confirm_returns(field, line, peers, costs, recovered)
+    vocal_articulation.settled_landings(field, line, clock)
     return line

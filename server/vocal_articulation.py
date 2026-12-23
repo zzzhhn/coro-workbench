@@ -361,12 +361,36 @@ def _releases(f, line, *, foreground_only=False):
         if i < 1 or after >= len(f.t):
             continue
         length = end-i
+        # A final fricative can share the note decoder's gate. When both
+        # vocal tracks have gone unvoiced and dropped well below the onset,
+        # leave room for the consonant before the next strong attack.
+        if (length == 3 and not n.reason and end == after and min(f.activity[:2, after]) > 10
+                and np.mean(abs(f.voiced[:2, i]-n.midi) < .6, axis=1).min() > .6
+                and np.sum(f.voiced[:, i+1:end] > 0, axis=(1, 2)).max() <= 1
+                and min(f.curve[:2, i, 5]-f.curve[:2, end-1, 5]) > 10):
+            n.end -= 1
+            n.reason = 'vowel-release'
+            continue
         if length != 1 and not 4 <= length <= 8:
             continue
         support = np.mean(abs(f.voiced[:, i:end+1] - n.midi) < .75, axis=2)
         mixed = support[MIX]
         partner = support[LEAD] if foreground_only else support[1:].max(axis=0)
         if length == 1:
+            # When another voice takes over the contour the recovered
+            # syllable can lose its second half. Independent clocks must
+            # agree on the release and the subsequent repeated attack.
+            if (not foreground_only and n.reason == 'attack' and after == i+2 and following.midi == n.midi
+                    and not np.any(f.raw[[MIX, BACKING], end]) and f.raw[LEAD, end]
+                    and abs(f.raw[LEAD, end]-n.midi) > 2 and abs(f.core[MIX, end]-f.core[LEAD, end]) < .6
+                    and min(mixed[0], support[BACKING, 0]) >= .6
+                    and max(abs(f.raw[[MIX, BACKING], after]-n.midi)) < .6):
+                hits = [(key, e) for key, e in f.witnesses(i, n.midi, False)
+                        if not key.startswith('lead-') and abs(e['end']-f.t[after]) < .35*f.step]
+                if len(hits) == 2 and abs(hits[0][1]['start']-hits[1][1]['start']) < .04:
+                    n.end = after
+                    line.fragments[n.key] = hits[0]
+                    continue
             # A brief gap between neighbouring eighths often belongs to
             # the vowel. Only fill it with a local continuation, never
             # over a fresh attack or through a new unvoiced phrase.
@@ -395,6 +419,38 @@ def _releases(f, line, *, foreground_only=False):
                 n.reason = 'vowel-release'
 
 
+def _scooped_turn(f, i, base):
+    """A moving vowel can miss the pitch test on its first subdivision.
+
+    Require a timed return to the previous note and a real *separate*
+    attack in two decodes. The decoder labels the tip of a scoop; the
+    written pitch follows the centre of the voiced part of the turn.
+    """
+    target = round(f.raw[MIX, i])
+    if (not 2 <= abs(target-base) <= 5 or f.activity[MIX, i] < 8 or f.novel[MIX, i] < 8
+            or abs(f.raw[MIX, i+2]-base) > .65 or abs(f.raw[MIX, i-2]-base) > .65
+            or np.any(f.raw[:, i+1])):
+        return None
+    witnesses = list(f.witnesses(i, target, False))
+    if len(witnesses) < 2 or not witnesses[0][0].startswith('game-'):
+        return None
+    first = witnesses[0][1]
+    centres = []
+    for key, e in witnesses:
+        side = MIX if key.startswith('game-') else LEAD if key.startswith('lead-') else BACKING
+        if (abs(e['start']-first['start']) > .04 or abs(e['start']-f.t[i]) > .4*f.step
+                or abs(e['end']-f.t[i+2]) > .4*f.step or f.activity[side, i] < 7):
+            return None
+        body = f.voiced[side, i:i+2].ravel()
+        v = body[body > 0]
+        if (len(v) < max(7, len(body)*.45) or abs(v[0]-base) > .75 or abs(v[-1]-target) > .8
+                or np.max(abs(np.diff(v))) > 1 or np.mean(np.diff(v)*np.sign(target-base) >= -.15) < .8):
+            return None
+        centres.append(round(np.median(v)))
+    if len(set(centres)) == 1 and centres[0] != base:
+        return centres[0], witnesses[0]
+
+
 def close_phrases(f, line, clock):
     """Resolve holes left by a shortened gate against the two source clocks.
 
@@ -413,6 +469,12 @@ def close_phrases(f, line, clock):
         row = rows[n.key]
         if (k >= len(f.t) or not line.reserved.isdisjoint(range(i, k)) or not row['sourceIds']
                 or abs(row['sourceStartSeconds']-f.t[i]) > .6*f.step):
+            continue
+        if j-i == k-j == 2 and n.midi == after.midi and not n.reason:
+            turn = _scooped_turn(f, j, n.midi)
+            if turn and row['sourceEndSeconds'] <= turn[1][1]['start']+.025:
+                line.put(j, turn[0], k, 'scooped-turn')
+                line.fragments[line.slots[j].key] = turn[1]
             continue
         # A final consonant can last as long as the pitched syllable. Keep
         # the source clock intact and give the singer the actual release.
@@ -446,6 +508,59 @@ def close_phrases(f, line, clock):
                 and not np.any(f.raw[:2, j+1]) and min(f.novel[:2, j]) >= 5):
             line.put(j, pitch, k, 'inner-step')
             line.fragments[line.slots[j].key] = hit
+
+
+def settled_landings(f, line, clock):
+    """A consonant can lead the metrical vowel across a beat boundary.
+
+    Require a single attack with a late pitch transition in *both* lead
+    observations. Keep actual syncopations, breaths and linked notes. The
+    attack, including its noisy approach, stays on the recording clock.
+    """
+    rows = {r['noteId']: r for r in clock}
+    notes = line.ordered()
+    for j, (a, b) in enumerate(zip(notes, notes[1:]), 1):
+        if (a.reason not in ('', 'short-step') or b.reason or a.spoken or b.spoken or b.key not in rows
+                or a.end != b.start or b.start % 2 != 1 or b.end % 1 or a.start % 1
+                or b.end-b.start < 2 or not 2 <= abs(a.midi-b.midi) <= 7):
+            continue
+        i, end = int(b.start), int(b.end)
+        if end >= len(f.t) or not line.reserved.isdisjoint(range(i, end+1)):
+            continue
+        row = rows[b.key]
+        delay = (row['sourceStartSeconds']-f.t[i])/f.step
+        if not row['sourceIds'] or not .2 < delay < .75:
+            continue
+        # The phase estimate of a whole phrase can pull a short passing
+        # note forward. Both contours must still have the preceding pitch
+        # in the first half, and the exact new pitch on both sides of i+1.
+        if np.any(f.raw[:2, i+1]):
+            continue
+        body = f.voiced[:2, i]
+        if end-i == 2:
+            if (delay <= .5 or abs(f.raw[MIX, i]-b.midi) >= .55
+                    or np.max(abs(body[:, :3]-a.midi)) >= .6 or np.max(abs(body[:, -3:]-b.midi)) >= .6
+                    or np.max(abs(f.voiced[:2, i+1, :2]-b.midi)) >= .6):
+                continue
+        else:
+            if (i % 4 != 3 or a.end-a.start < 2 or max(abs(f.raw[:2, i]-b.midi)) > .6
+                    or min(f.activity[:2, i]) < 10 or min(f.curve[:2, i, 4]) < -4
+                    or min(f.curve[:2, i, 4]-f.curve[:2, i+1, 4]) < 7):
+                continue
+            distance = abs(f.voiced[:2, i:i+4]-b.midi)
+            if (not (abs(body-a.midi) < .75).any(axis=1).all()
+                    or (distance[:, 0] < .65).mean(axis=1).max() > .38
+                    or (distance[:, 1:] < .65).mean(axis=2).min() < .7):
+                continue
+        # Also restore a final subdivision only if it is actually sounding.
+        if (end-i >= 3 and (j+1 == len(notes) or notes[j+1].start >= end+1)
+                and row['sourceEndSeconds'] >= f.t[end]+f.step*.8 and not np.any(f.raw[:2, end])
+                and np.mean(abs(f.voiced[:2, end]-b.midi) < .7, axis=1).min() > .65):
+            b.end += 1
+        del line.slots[i]
+        a.end = b.start = i+1
+        b.reason = 'vowel-landing'
+        line.slots[b.start] = b
 
 
 def foreground(field, line):

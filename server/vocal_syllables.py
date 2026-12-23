@@ -117,7 +117,8 @@ def _emit(field, sequence, before, timing):
             last = timing[sequence.joined[key]]
             release, tail = last['sourceEndSeconds'], 'decoder'
             ids = list(dict.fromkeys([*ids, *last['sourceIds']]))
-        elif row and (old['start']+old['duration'] == end or event.reason in ('vowel-release', 'spoken-pattern')):
+        elif row and (old['start']+old['duration'] == end or
+                      event.reason in ('vowel-release', 'vowel-landing', 'spoken-pattern')):
             release, tail = row['sourceEndSeconds'], 'original'
         else:
             # When several attacks become one vowel, prefer its observed
@@ -141,12 +142,14 @@ def _emit(field, sequence, before, timing):
         if old != note or onset != 'original' or tail != 'original':
             i = int(event.start)
             updated.update(onsetEvidence=onset, releaseEvidence=tail)
+            # A scoop's decoder names the tip, not the centre of the slide.
+            raw_pitch = round(sequence.fragments[key][1]['midiFloat']) if event.reason == 'scooped-turn' else pitch
             changes.append(dict(noteId=key, reason=event.reason or 'gate', before=old, beforeTiming=row,
                                 midi=pitch, startBeat=start, endBeat=end,
                                 attack=round(float(field.activity[0, i]), 3),
                                 timbreChange=round(float(field.novel[0, i]), 3),
                                 centers=field.core[:, i].round(2).tolist(),
-                                rawAttacks=[w[0] for w in field.witnesses(i, pitch, event.reason == 'sustain')]))
+                                rawAttacks=[w[0] for w in field.witnesses(i, raw_pitch, event.reason == 'sustain')]))
         elif row:
             updated = row
         if key in sequence.linked and (old != note or row != updated):
