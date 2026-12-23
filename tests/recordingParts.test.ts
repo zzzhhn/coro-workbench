@@ -60,6 +60,22 @@ function withPickup() {
 }
 
 describe('Scoring the voice and the band from a recording', () => {
+  it.each([96, 108, 148])('fits two clipped plucks into a single bass voice at %s BPM', tempo => {
+    const source = recording(tempo);
+    source.source.analysis!.quality!.syllableVersion = 'vocal-syllables-1';
+    const bass = source.parts[2];
+    bass.notes.splice(0, 1, ...[0, .5].map((start, i) => ({ ...bass.notes[0], id:'pair'+i, start, duration:.125 })));
+    const kit = source.parts[3];
+    kit.notes.splice(1, 0, {...kit.notes[0], id:'answer', start:.5});
+    const before = structuredClone(source);
+    const [a, b] = arrange(source, 2).parts.find(v => v.role === 'bass')!.notes;
+    expect([a.start, b.start]).toEqual([0, .5]);
+    expect(a.midi).toBe(b.midi);
+    expect(a.duration*60/tempo).toBeGreaterThanOrEqual(.17);
+    expect(a.duration).toBe(tempo < 120 ? .375 : .5);
+    expect(source).toEqual(before);
+  });
+
   it('detaches a repeated bass response only under a singer with a measured kick and backbeat', () => {
     const source = recording();
     source.source.analysis!.quality!.syllableVersion = 'vocal-syllables-1';

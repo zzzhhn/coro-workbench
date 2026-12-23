@@ -47,6 +47,33 @@ def _cycles(x, check):
     return contour.T
 
 
+def _short_strokes(runs, minimum, beat, x, power, ref, clarity):
+    """Allow short repeated plucks only if each body supports its own pitch.
+
+    The 140 ms pitch window can borrow cycles across an attack. Check the
+    waveform inside each note again, with a real drop between the two.
+    """
+    short = set()
+    for (a, b, midi), (c, d, other) in zip(runs, runs[1:]):
+        if (midi != other or min(b-a, d-c) >= minimum or max(b-a, d-c) > 2*minimum
+                or c-b < 5 or c-a > 75*beat):
+            continue
+        weaker = min(max(power[a:b]), max(power[c:d]))
+        if weaker < ref - 12 or np.median(power[b:c]) > weaker - 18:
+            continue
+        lag = round(RATE / (440 * 2**((midi-69)/12)))
+        for i, j in ((a, b), (c, d)):
+            y = x[i*HOP:j*HOP]
+            if len(y) < lag*5 or np.median(clarity[i:j]) < .8:
+                break
+            left, right = y[:-lag], y[lag:]
+            if 2*np.dot(left, right) < .75*(np.dot(left, left) + np.dot(right, right)):
+                break
+        else:
+            short.update(i for i, j in ((a, b), (c, d)) if j-i < minimum)
+    return short
+
+
 def track_bass(path: Path, seconds_per_beat: float, check=lambda: None) -> tuple[list[dict], dict]:
     x = samples(path, RATE, check)
     report = dict(version=VERSION, status='insufficient', claimsInstrumentTruth=False)
@@ -85,10 +112,12 @@ def track_bass(path: Path, seconds_per_beat: float, check=lambda: None) -> tuple
             runs[-1][1] = b
         else:
             runs.append([a, b, midi])
-    events = []
+    short = _short_strokes(runs, minimum, seconds_per_beat, x, power, ref, clarity)
+    events, recovered = [], []
     for a, b, midi in runs:
-        if b - a < minimum or np.median(clarity[a:b]) < .74:
+        if (b - a < minimum and a not in short) or np.median(clarity[a:b]) < .74:
             continue
+        is_short = a in short
         # Avoid losing a quiet onset behind the center of the pitch window.
         while a > 0 and a not in attacks and audible[a-1] and not reliable[a-1] and (
                 not events or a-1 >= round(events[-1]['end']*100)):
@@ -98,7 +127,10 @@ def track_bass(path: Path, seconds_per_beat: float, check=lambda: None) -> tuple
         peak = float(max(level[a:b]))
         velocity = np.clip(.78 + (peak - ref) / 42., .26, .95)
         events.append(dict(midi=midi, start=a / 100, end=b / 100, velocity=round(float(velocity), 3)))
+        if is_short:
+            recovered.append(a / 100)
     report.update(status='measured', referenceDb=round(ref, 2), notes=len(events),
+                  shortStrokes=recovered,
                   activeSeconds=round(float(audible.sum()) / 100, 2),
                   periodicShare=round(float(reliable.sum()) / max(1, int(audible.sum())), 4))
     return events, report

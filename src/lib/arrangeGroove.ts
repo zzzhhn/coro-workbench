@@ -157,14 +157,15 @@ function phraseBass(source: Pitched[], chords: ChordEvent[], sections: Arrangeme
       + (last ? Math.max(0, Math.abs(m - last.midi) - 7) * .9 : 0);
     const midi = pitchesIn([pc(n.midi + transpose)], BASS.range).sort((a,b) => cost(a) - cost(b))[0];
     const strength = .52 + .16 * lift + (anchor ? .08 : 0) + (n.velocity - .65) * .25;
-    // A source line of very short threes ("Attention" writes 0.375-beat
-    // notes) leaves the harmony with no floor for most of the bar once it is
-    // sung. Hold the pitch to the next source attack, the next chord, or half
-    // a beat, whichever comes first; the printed rhythm of the choir, not of
-    // the bass sample, is what a singer can follow.
+    // Support the chord under isolated short notes. For two clipped plucks
+    // answering the drum, let sungBass give the first syllable only the
+    // time the singer needs so the separation between strokes survives.
     const nextStart = next?.start ?? Infinity;
     const nextChord = chords[chord + 1]?.start ?? Infinity;
-    const floor = Math.min(nextStart, nextChord, n.start + Math.max(n.duration, bar / 8));
+    const paired = next && accents?.has(next.start) && next.midi === n.midi && next.start - n.start <= .75 &&
+      next.start - endOf(n) >= .25 && [n, next].every(x => x.duration <= .25 && x.origin === 'transcribed' &&
+        !x.lyric && !x.tieTo && !x.slurTo && !x.sourceTuplet);
+    const floor = paired ? endOf(n) : Math.min(nextStart, nextChord, n.start + Math.max(n.duration, bar / 8));
     const end = Math.max(endOf(n), Math.min(floor, n.start + bar / 2));
     scoreNote(BASS, notes, midi, { start: n.start, end, strength, lyric: !last || n.start - endOf(last) >= bar / 2 ? 'dum' : n.lyric });
   }

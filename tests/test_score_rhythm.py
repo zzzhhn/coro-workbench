@@ -10,6 +10,21 @@ def rhythm(events, **kwargs):
     return infer_part_rhythm(events, {'bpm': 120, 'offsetSeconds': 0}, 20, 'test', **kwargs)
 
 
+def test_bass_fill_tolerates_opposite_errors_without_erasing_fast_attacks():
+    beats = [.5, 1., 1.25, 1.5]
+    starts = [b/2 + jitter for b, jitter in zip(beats, (.043, -.018, .009, -.014))]
+    events = [[s, s+.065, m, .8] for s, m in zip(starts, (38, 38, 43, 38))]
+    notes, audit = rhythm(events, program=34, single_line=True)
+    assert [n['start'] for n in notes] == beats
+    assert [n['sourceStartSeconds'] for n in audit['boundaryChanges']] == starts
+    assert notes[0]['start'] + notes[0]['duration'] < notes[1]['start']
+    # A real extra pluck on a thirty-second is not tracking jitter.
+    events[0] = [.25, .295, 38, .8]
+    events.insert(1, [.3125, .38, 40, .8])
+    notes, _ = rhythm(events, program=34, single_line=True)
+    assert [n['start'] for n in notes[:2]] == [.5, .625]
+
+
 def test_detached_eighths_are_written_as_notes_with_staccato_not_tiny_rests():
     events = [[i * .25 + .006, i * .25 + .13, 60 + i % 5, .8] for i in range(16)]
     before = copy.deepcopy(events)

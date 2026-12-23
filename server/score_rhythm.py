@@ -671,6 +671,13 @@ def infer_part_rhythm(events: list, grid: dict, duration: float, part_id: str,
     bar_at = lambda at: max(0, math.floor((at + .035 / spb) / 2))
     for onset in onsets:
         bars[bar_at(onset)].append(onset)
+    plucked = set()
+    if single_line and not percussion and 32 <= program <= 39:
+        for (a, b, m, _), (c, d, n, _) in zip(rows, rows[1:]):
+            if m == n and max(b-a, d-c) <= .12 and c-b >= .05 and c-a <= .75*spb:
+                first = bar_at((a-offset)/spb)
+                if first == bar_at((c-offset)/spb):
+                    plucked.add(first)
     steps = {}
     pattern_bars = []
     for bar, values in bars.items():
@@ -684,6 +691,12 @@ def infer_part_rhythm(events: list, grid: dict, duration: float, part_id: str,
             pattern = (len(intervals) >= 3 and statistics.median(intervals) <= .025
                        and max(intervals) <= .09 and statistics.mean(errors) <= .075
                        and errors[min(len(errors) - 1, math.floor(len(errors) * .9))] <= .09)
+            # In a plucked bass fill the first good period can lag an
+            # attack while the next one leads. Adjacent errors then add
+            # instead of cancelling. Require the whole run to fit, with
+            # distinct attacks, before preferring readable sixteenths.
+            if bar in plucked and step == .25 and len(straight) == len(values) >= 4:
+                pattern |= max(errors) <= min(.05, .10*spb) and statistics.mean(errors) <= .03
             exact = not errors or (statistics.mean(errors) <= .035
                                    and errors[min(len(errors) - 1, math.floor(len(errors) * .9))] <= .035)
             if not errors or (shortest >= step * .65 and (exact or pattern)):
