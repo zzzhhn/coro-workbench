@@ -148,6 +148,13 @@ def _observations(files, low, high, guide, present, start, stop, check):
     sustained = present[first:last] & voice[5] & backing[5] & (voice[4] == high) & (backing[4] == high)
     for a, b, counts in _runs(voice, backing, guide[first:last], high):
         t, u = (first+a)/FPS, (first+b)/FPS
+        # The first admissible FFT centre can be almost 40 ms after the
+        # guide. Rounding that centre inwards *again* moves a simultaneous
+        # entrance a whole sixteenth. Test a window centred on the actual
+        # boundary in all three recordings. It contributes no extra vote.
+        if (a == 0 and 0 < t-start < 1/FPS and guide[first]
+                and _at_boundary(files, start, low, high, hop, fft)):
+            t = start
         # A release is additional evidence only if the principal continues
         # without the pair. Never connect two attacks across a breath.
         tail = b
@@ -167,6 +174,20 @@ def _observations(files, low, high, guide, present, start, stop, check):
                 continue
         if not any(_unison(f, low, high, t, u, shared=True) for f in stems):
             yield t, u, counts
+
+
+def _at_boundary(files, start, low, high, hop, fft):
+    rate = files[0].samplerate
+    pos = round(rate*start) - 2*hop
+    if pos < 0:
+        return False
+    voice, mix, backing = [_slices(f, pos, 4*hop, hop, 1, fft) for f in files]
+    for spec in (voice, backing):
+        both, series, placed, distinct, upper, sustain = _observe(
+            spec, mix, np.array([0]), np.array([low]), fft/rate)
+        if not (both[0] and series[0] and sustain[0] and upper[0] == high and (distinct[0] or placed[0])):
+            return False
+    return True
 
 
 def measure(directory, candidates, tracks, contour, floor, origin, beat, check):

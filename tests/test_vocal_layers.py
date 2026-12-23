@@ -643,12 +643,13 @@ def shared_take(tmp_path, main=67, pad=55, issue=None):
         phase = 2*np.pi*np.cumsum(hz)/rate
         return gate*sum(g*np.sin(i*phase) for i, g in enumerate(gains, 1))
 
-    left = vowel(main, .77, 3.24, 4.25, [.18, .08, .075, .035, .02])
+    onset = .43 if issue == 'joint' else .77
+    left = vowel(main, onset, 3.24, 4.25, [.18, .08, .075, .035, .02])
     if issue == 'bright':
         left = vowel(pad, .77, 3.24, 4.25, [.045, .20, .04, .12, .022, .048])
     if issue == 'breath':
         left[(t > 1.95) & (t < 2.35)] = 0
-    right = vowel(pad, .5, 3.5, 5.8, [.11, .037, .068, .015, .012, .01])
+    right = vowel(pad, .43 if issue == 'joint' else .5, 3.5, 5.8, [.11, .037, .068, .015, .012, .01])
     if issue in ('release', 'rest', 'bright low', 'filtered low', 'detuned low', 'spill at release'):
         # A held, tuned centre outlasts a wide ensemble layer. Several
         # singers reinforce the low line during the attack.
@@ -705,6 +706,18 @@ def test_measured_same_stem_keeps_its_direction_and_actual_edges(tmp_path, main,
     assert layer['anchors'][0]['midi'] == layer['backingAnchors'][0]['midi'] == pad
     assert layer['register']['sharedFrames'] >= 17 and 'contourFrames' not in layer['register']
     assert .68 <= note['start']/2 <= .94 and 3.00 <= (note['start']+note['duration'])/2 <= 3.32
+
+
+@pytest.mark.parametrize('main,pad', [(67, 55), (74, 62)])
+def test_a_verified_joint_entrance_between_fft_frames_stays_on_the_guide(tmp_path, main, pad):
+    # A .5 s guide begins halfway between the .48 s and .52 s FFT centres.
+    # Both tones are already audible at that position. Waiting for the next
+    # sixteenth would give the two singers different attacks.
+    layer, = shared_take(tmp_path, main, pad, 'joint')
+    n, = layer['notes']
+    assert n['sourceStartMs'] == 500
+    assert n['start'] == layer['anchors'][0]['start'] == layer['backingAnchors'][0]['start']
+    assert n['midi'] == main
 
 
 @pytest.mark.parametrize('issue', ['one', 'no mix', 'bright', 'manual', 'spoken', 'clock', 'missing', 'guitar',
