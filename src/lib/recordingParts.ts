@@ -1,6 +1,7 @@
 import { hasSyllablePhrasing } from './leadRelay';
 import { vocalAnchorsMatch } from './independentVocals';
 import { recordingBasis } from './recordingArrangement';
+import { writeDetachedChords } from './recordingComping';
 import { scoreClock } from './scoreClock';
 import type { NoteEvent, ScorePart, ScoreProject } from './types';
 import { awkwardVocalLeap, MIN_BREATH_SECONDS, phraseLimitSeconds, vocalPhrases } from './vocalBreathing';
@@ -375,7 +376,6 @@ export function writeRecordingParts(source: ScoreProject, p: ScoreProject, prote
   if (bars.filter(b => b.offbeats.length > 0).length < 3) return;
   const occupied = new Set(p.parts.filter(v => v.role === 'harmony').flatMap(v =>
     v.notes.filter(n => n.vocalTask).map(n => n.start)));
-  const before = occupied.size;
   const flexible = new Map<NoteEvent, number>();
   const edges = [...p.chords.map(c => c.start), ...bars.map((_, i) => i * 4)].sort((a,b) => a-b);
   for (const id of ['voice-s', 'voice-t', 'voice-a', 'voice-a2', 'voice-s2']) {
@@ -391,6 +391,8 @@ export function writeRecordingParts(source: ScoreProject, p: ScoreProject, prote
     });
   }
   settleVoices(p, flexible);
-  if (occupied.size > before) p.arrangement!.report.changes.push('按低音和鼓分配了 ' + (occupied.size - before) +
+  writeDetachedChords(source, p, band.bass, flexible, protectedSpans);
+  const turns = new Set(p.parts.flatMap(v => v.notes.filter(n => flexible.has(n) && n.vocalTask).map(n => n.start)));
+  if (turns.size) p.arrangement!.report.changes.push('按低音和鼓分配了 ' + turns.size +
     ' 处切分，主唱密集时收短伴唱，在延长音下轮流回答。');
 }

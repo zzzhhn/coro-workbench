@@ -11,6 +11,7 @@ import soundfile as sf
 from .accompaniment_bass import VERSION as LOW_VOICE, write_low_voice
 from .audio_quality import run_quality_models
 from .backing_harmony import finish_phrases, transcribe_backing_line
+from .comping import comping_cues
 from .game import transcribe_lead
 from .lead_event_anchors import attach_lead_event_anchors
 from .lead_phrase_review import attach_lead_phrase_review
@@ -97,6 +98,11 @@ def transcribe_arrangement_draft(directory: Path, project: dict, request: dict, 
     else:
         source['warnings'].append('伴奏和弦证据不足，底稿将这层留空。')
     describe_section(project, section, from_stems=True)
+    cues = comping_cues(harmony, parts, rhythm_audits, grid, chords)
+    if cues:
+        source['analysis']['comping'] = cues
+        quality.update(compingVersion=cues['version'], compingBars=len(cues['bars']))
+        transforms.append(f"有 {len(cues['bars'])} 小节里低音和伴奏短和弦同时起落，编配时可据此安排短句。")
     measured = rhythm_audits.get('bass', {}).get('lowVoiceNotes', 0)
     if measured:
         quality.update(accompanimentBassVersion=LOW_VOICE, accompanimentBassNotes=measured)

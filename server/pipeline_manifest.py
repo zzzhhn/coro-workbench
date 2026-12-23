@@ -162,6 +162,8 @@ def build_manifest(directory: Path, request: dict, project: dict | None, runtime
                 'drumProposalVersion': quality.get('drumProposalVersion'),
                 'accompanimentBassVersion': quality.get('accompanimentBassVersion'),
                 'accompanimentBassNotes': quality.get('accompanimentBassNotes', 0),
+                'compingVersion': quality.get('compingVersion'),
+                'compingBars': quality.get('compingBars', 0),
                 'instrumentalCueStatus': quality.get('instrumentalCueStatus'),
             }} if quality.get('arrangementDraftVersion') else {}),
             'sourceRefinementVersion': quality.get('sourceRefinementVersion'),

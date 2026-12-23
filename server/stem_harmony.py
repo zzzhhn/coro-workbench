@@ -12,6 +12,7 @@ import numpy as np
 
 from .accompaniment_bass import VERSION as LOW_VOICE, exposed_bass
 from .backing_spectrum import BASE, FPS, RATE, _spectrum
+from .comping import detached_chords
 from .stem_signal import samples
 
 VERSION = 'accompaniment-segments-1'
@@ -175,6 +176,7 @@ def resolve_accompaniment(directory, events, grid, duration, check=lambda: None)
         if extra:
             report['lowVoice'] = dict(version=LOW_VOICE, measured=len(extra),
                                       stems=sorted({e['sourceId'] for e in extra}), claimsInstrumentTruth=False)
+        report['detached'] = detached_chords(spectra, line, 60/bpm, check)
         return _dynamics(events, spectra)+extra, chords, {**report, 'used': True}
     except (OSError, RuntimeError, ValueError):
         logging.exception('Accompaniment spectra unavailable')

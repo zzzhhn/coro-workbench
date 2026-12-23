@@ -323,6 +323,18 @@ export interface SourceInfo {
   warnings: string[];
   detectedInstruments?: Array<{ name: string; confidence: number; method: string }>;
   analysis?: {
+    /** Chord stabs on the selected recording's bass clock, not sung notes. */
+    comping?: {
+      version: 'detached-chords-1';
+      partId: string;
+      bpm: number;
+      offsetSeconds: number;
+      bars: Array<{
+        start: number;
+        chords: ChordEvent[];
+        accents: Array<VocalAnchor & { velocity: number; sourceStartMs: number; sourceEndMs: number; pitches: number[] }>;
+      }>;
+    };
     /** Repeated vocal attacks heard under the opening. Rhythm only. */
     openingRhythm?: {
       version: 'opening-rhythm-1';
