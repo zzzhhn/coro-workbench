@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .accompaniment_bass import VERSION as LOW_VOICE, exposed_bass
 from .backing_spectrum import BASE, FPS, RATE, _spectrum
 from .stem_signal import samples
 
@@ -158,18 +159,23 @@ def resolve_accompaniment(directory, events, grid, duration, check=lambda: None)
         spectra = read_spectra(directory, check)
         bpm, offset = grid['bpm'], grid['offsetSeconds']
         beats = 4 * int(np.ceil((duration-offset)*bpm/240))
-        bass = [dict(midi=e['midi'], start=(e['start']-offset)*bpm/60,
-                     duration=(e['end']-e['start'])*bpm/60)
-                for e in events if not e['isDrum'] and 32 <= e['program'] <= 39]
-        if not spectra or any(abs(len(s)/FPS-duration) > .1 for s in spectra.values()):
+        if not spectra or any(not len(s) or abs(len(s)/FPS-duration) > .1 or not np.isfinite(s).all()
+                              for s in spectra.values()):
             return events, [], dict(version=VERSION, status='missing_or_unaligned')
+        line = [e for e in events if not e['isDrum'] and 32 <= e['program'] <= 39]
+        extra = exposed_bass(spectra, line, 60/bpm, check)
+        bass = [dict(midi=e['midi'], start=(e['start']-offset)*bpm/60,
+                     duration=(e['end']-e['start'])*bpm/60) for e in line+extra]
         chords, report = analyze_accompaniment(directory, [dict(role='bass', notes=bass)],
                                                beats, bpm, offset, spectra=spectra)
         # Short leaks into a largely silent accompaniment do not warrant a
         # wholesale replacement of the symbolic proposal.
         if not chords or report.get('coverage', 0) < .4:
             return events, [], {**report, 'used': False}
-        return _dynamics(events, spectra), chords, {**report, 'used': True}
+        if extra:
+            report['lowVoice'] = dict(version=LOW_VOICE, measured=len(extra),
+                                      stems=sorted({e['sourceId'] for e in extra}), claimsInstrumentTruth=False)
+        return _dynamics(events, spectra)+extra, chords, {**report, 'used': True}
     except (OSError, RuntimeError, ValueError):
         logging.exception('Accompaniment spectra unavailable')
         return events, [], dict(version=VERSION, status='unavailable')

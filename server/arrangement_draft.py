@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
+from .accompaniment_bass import VERSION as LOW_VOICE, write_low_voice
 from .audio_quality import run_quality_models
 from .backing_harmony import finish_phrases, transcribe_backing_line
 from .game import transcribe_lead
@@ -26,16 +27,19 @@ VERSION = 'recording-arrangement-draft-1'
 
 def _rhythm_parts(events: list[dict], grid: dict, duration: float, job_id: str) -> tuple[list[dict], dict]:
     parts, audits = [], {}
+    extra = [e for e in events if not e['isDrum'] and e.get('evidenceOrigins') == [LOW_VOICE]]
     for kind, percussion, program, role, label, short_name, instrument, color in (
         ('bass', False, 33, 'bass', '低音 · 分轨候选', 'Bass', 'Demucs / periodic bass', '#5e8170'),
         ('drums', True, 0, 'percussion', '打击乐 · 起音候选', 'Perc', 'Demucs / acoustic drum attacks', '#81708a'),
     ):
         rows = [[e['start'], e['end'], e['midi'], e['velocity']]
-                for e in events if e['isDrum'] == percussion]
+                for e in events if e['isDrum'] == percussion and e.get('evidenceOrigins') != [LOW_VOICE]]
         if not rows:
             continue
         notes, audit = infer_part_rhythm(rows, grid, duration, kind, percussion=percussion,
                                          program=program, single_line=not percussion)
+        if extra and not percussion and notes:
+            write_low_voice(extra, grid, duration, notes, audit)
         audits[kind] = audit
         if notes:
             parts.append(dict(id=kind, sourceId=kind, name=label, shortName=short_name,
@@ -93,6 +97,13 @@ def transcribe_arrangement_draft(directory: Path, project: dict, request: dict, 
     else:
         source['warnings'].append('伴奏和弦证据不足，底稿将这层留空。')
     describe_section(project, section, from_stems=True)
+    measured = rhythm_audits.get('bass', {}).get('lowVoiceNotes', 0)
+    if measured:
+        quality.update(accompanimentBassVersion=LOW_VOICE, accompanimentBassNotes=measured)
+        transforms.append(f'低音分轨休止处，另从伴奏和弦中测得 {measured} 个低声部音符。单听低音分轨不含这些音。')
+        for part in parts:
+            if part['id'] == 'bass':
+                part.update(name='低音 · 低音与伴奏分轨', instrument='Periodic bass + accompaniment low voice')
 
     receipt = {'version': VERSION, 'analyzedSeconds': duration, 'grid': grid, 'beatEvidence': beat_evidence,
                'rhythmSection': section, 'harmony': harmony, 'scoreTiming': rhythm_audits,
