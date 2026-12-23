@@ -14,6 +14,45 @@ const arrange = (source: ScoreProject, transpose = 0) => generateArrangementVers
 const choir = (p: ScoreProject) => p.parts.filter(v => v.role === 'harmony').flatMap(v => v.notes);
 
 describe('upper turns over a moving lead', () => {
+  it.each(['free', 'linked', 'manual', 'locked', 'range', 'stale', 'partial'])(
+    'keeps a shared sung entrance with one singer and never doubles it an octave lower: %s', mode => {
+      const source = recording();
+      const a = source.source.analysis!, lead = source.parts[0];
+      a.quality!.syllableVersion = 'vocal-syllables-1';
+      const notes = [74, 77, 77, 76].map((midi, i) => ({ id: 'sung-' + i, midi, start: 8 + i / 2,
+        duration: .5, sourceStartMs: 4800 + i * 300, sourceEndMs: 5100 + i * 300,
+        supportFrames: 6, independentFrames: 4 }));
+      const sung = notes.slice(1, 3).map(n => ({ ...n, pairedFrames: 3 }));
+      sung[1].duration = .75;
+      a.independentVocals!.upperTurns = [{ notes, anchors: structuredClone(lead.notes.slice(6, 9)), backingAnchors: [] }];
+      a.independentVocals!.phrases.push({ branch: 'lead', kind: 'duet', notes: sung,
+        anchors: structuredClone(lead.notes.slice(7, 9)), backingAnchors: [] });
+      const p = arrange(source);
+      p.parts.forEach(part => { if (part.role === 'harmony') part.notes = []; });
+      const [high, low] = p.parts.filter(v => v.id.startsWith('voice-s'));
+      low.notes = sung.map((n, i) => ({ id: 'cue-' + i, sourceRef: n.id, start: n.start, duration: n.duration,
+        midi: n.midi - 12, velocity: .55, origin: 'arranged', vocalTask: 'recorded-harmony' }));
+      if (mode === 'manual') low.notes[0].origin = 'manual';
+      if (mode === 'linked') low.notes[0].tieTo = low.notes[1].id;
+      if (mode === 'range') high.range = [60, 76];
+      if (mode === 'stale') sung[1].sourceEndMs -= 20;
+      if (mode === 'partial') low.notes.pop();
+      const before = structuredClone(low.notes);
+      const original = structuredClone(source);
+      writeRecordingParts(source, p, mode === 'locked' ? [{start: 9, end: 10}] : []);
+      expect(source).toEqual(original);
+      if (mode !== 'free') {
+        expect(choir(p)).toEqual(before);
+        return;
+      }
+      expect(low.notes).toHaveLength(0);
+      expect(high.notes.map(n => [n.midi, n.start, n.duration, n.sourceRef])).toEqual([
+        [74, 8, .5, undefined], [77, 8.5, .5, 'sung-1'], [77, 9, .75, 'sung-2'], [76, 9.75, .25, undefined],
+      ]);
+      expect(choir(p)).toEqual(high.notes);
+    },
+  );
+
   it.each(['clear', 'manual', 'guide-rest', 'shifted', 'stale-pitch', 'range', 'harmonic', 'locked', 'short'])
   ('keeps an entire answer together and retires it on a stale source: %s', mode => {
     const source = recording();

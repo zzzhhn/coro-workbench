@@ -1,5 +1,5 @@
 import { hasSyllablePhrasing, relayLead } from './leadRelay';
-import { currentUpperTurns, vocalAnchorsMatch } from './independentVocals';
+import { currentUpperTurns, currentVocalLayers, vocalAnchorsMatch } from './independentVocals';
 import { recordingBasis } from './recordingArrangement';
 import { writeDetachedChords } from './recordingComping';
 import { scoreClock } from './scoreClock';
@@ -211,6 +211,45 @@ function openingRhythm(source: ScoreProject, p: ScoreProject, first: number, pro
   }
 }
 
+// Divisi can fit a short measured response an octave down before the
+// whole upper contour is known. If both passes heard the same consonants,
+// carry the original events into the longer line instead of singing twice.
+function sharedAnswer(p: ScoreProject, turn: ReturnType<typeof currentUpperTurns>[number],
+  layers: ReturnType<typeof currentVocalLayers>, line: Pitch[], room: Span) {
+  const ids = new Set(turn.notes.map(n => n.id));
+  const matches = p.parts.flatMap(part => part.notes.filter(n => n.sourceRef && ids.has(n.sourceRef))
+    .map(note => ({ part, note })));
+  if (!matches.length) return { line };
+  const donor = matches[0].part;
+  const layer = layers.find(l => l.branch === 'lead' && l.notes.length === matches.length &&
+    l.notes.every((n,i) => n.id === matches[i].note.sourceRef));
+  if (!layer || donor.role !== 'harmony' || donor.roleSource === 'manual') return;
+  const moved = new Set<NoteEvent>();
+  for (const [i, {part,note}] of matches.entries()) {
+    const src = layer.notes[i];
+    const j = turn.notes.findIndex(n => n.id === src.id);
+    const item = turn.notes[j];
+    if (part !== donor || note.vocalTask !== 'recorded-harmony' || note.origin !== 'arranged' ||
+        !pitched(note) || !plain(note) || note.retainedLeadEvent || note.writtenPitch ||
+        note.midi + 12 !== line[j].midi || src.midi !== item.midi || src.start !== item.start ||
+        src.sourceStartMs !== item.sourceStartMs || src.sourceEndMs !== item.sourceEndMs ||
+        note.start !== src.start || note.duration !== src.duration || end(note) > room.end + eps ||
+        donor.notes.some(n => n.tieTo === note.id || n.slurTo === note.id)) return;
+    line[j] = { ...note, midi: line[j].midi };
+    moved.add(note);
+  }
+  // Only a proposed vowel can yield to the recorded release.
+  for (let i = 1; i < line.length; i++) {
+    const at = end(line[i-1]), n = line[i];
+    if (at <= n.start + eps) continue;
+    if (n.sourceRef || end(n) - at < .25 - eps) return;
+    line[i] = { ...n, start: at, duration: end(n) - at };
+  }
+  const remaining = donor.notes.filter(n => !moved.has(n));
+  if (!singable(p, donor, remaining, room)) return;
+  return { line, donor, remaining, moved };
+}
+
 // A short bend heard over an independent line can suggest a section
 // answer, but cannot identify another soloist. Keep the whole contour in
 // one register. A real singer's line takes priority over the proposal.
@@ -218,19 +257,23 @@ function upperAnswers(source: ScoreProject, p: ScoreProject, lead: ScorePart, pr
   const { options, report } = p.arrangement!;
   const turns = currentUpperTurns(source, lead);
   if (!turns.length) return;
+  const layers = currentVocalLayers(source, lead);
   let written = 0;
   for (const [k, turn] of turns.entries()) {
     const room = { start: turn.notes[0].start, end: end(turn.notes.at(-1)!) };
     if (protectedSpans.some(r => r.start < room.end && r.end > room.start)) continue;
-    const line: Pitch[] = turn.notes.map((n,i) => ({
+    const proposed = turn.notes.map((n,i): Pitch => ({
       id: 'upper-turn-' + k + '-' + i, midi: n.midi + options.transpose, start: n.start, duration: n.duration,
       velocity: i && n.start === end(turn.notes[i-1]) ? .55 : .64,
       lyric: !i || n.start > end(turn.notes[i-1]) ? 'Ooh' : 'oo', origin: 'arranged', vocalTask: 'upper-answer',
     }));
+    const answer = sharedAnswer(p, turn, layers, proposed, room);
+    if (!answer) continue;
+    const { line, donor, remaining, moved } = answer;
     const fixed = p.parts.flatMap((v,j) => {
       if (v.role === 'percussion') return [];
       const free = v.role === 'harmony' ? pads(v, protectedSpans) : new Set();
-      return v.notes.filter(pitched).filter(n => intersects(n, room) && !free.has(n))
+      return v.notes.filter(pitched).filter(n => intersects(n, room) && !free.has(n) && !moved?.has(n))
         .map(note => ({note, rank: v.role === 'lead' ? -1 : j}));
     });
     if (line.some(n => fixed.some(({note}) => Math.abs(n.midi-note.midi) === 1 &&
@@ -255,6 +298,10 @@ function upperAnswers(source: ScoreProject, p: ScoreProject, lead: ScorePart, pr
     const best = seats.sort((a,b) => a.cost-b.cost)[0];
     if (best) {
       best.v.notes = best.notes;
+      if (donor && remaining) {
+        donor.notes = remaining;
+        report.changes.push(best.v.shortName + ' 在原音区接完整句，' + donor.shortName + ' 不再重复同一组起音。');
+      }
       written++;
     }
   }
