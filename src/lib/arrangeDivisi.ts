@@ -188,16 +188,18 @@ function writePart(
     volume: volume * 0.8, notes, muted: false, solo: false } };
 }
 
-/** Divisi is additive unless the caller explicitly requests written vocal redistribution. */
-export function arrangeDivisi(project: ScoreProject, divisions: readonly DivisiVoice[], source?: ScoreProject): ScoreProject {
+/** Ordinary splits are additive. Only a new recording arrangement may
+ * revoice its own generated vowels to keep a measured response in register. */
+export function arrangeDivisi(project: ScoreProject, divisions: readonly DivisiVoice[], source?: ScoreProject, protectedSpans: Span[] = []): ScoreProject {
   if (!divisions.length || !PRIMARY.every((id) => project.parts.some((part) => part.id === id))) return project;
   const options = project.arrangement?.options;
   const separate = options?.engine === 'groove' && options.vocalSplit === 'upper' && divisions.includes('S')
     && project.parts.some(p => p.id === 'solo') && !project.parts.some(p => p.id === 'voice-s2');
   const priorWarnings = separate ? new Set(inspectArrangement(project).warnings) : undefined;
-  if (separate) project = { ...project, parts: structuredClone(project.parts) };
+  if (separate || (source && options?.vocalWriting === 'ensemble-2'))
+    project = { ...project, parts: structuredClone(project.parts), arrangement: structuredClone(project.arrangement) };
   const written = separate ? splitWrittenVocals(project, VOICES.S.range) : undefined;
-  const cues = source && options?.vocalWriting ? ensembleCues(source, project, VOICES) : undefined;
+  const cues = source && options?.vocalWriting ? ensembleCues(source, project, VOICES, protectedSpans) : undefined;
   const bar = beatsPerBar(project);
   const windows = phraseWindows(project, bar);
   const parts = new Map(project.parts.map((part) => [part.id, part]));

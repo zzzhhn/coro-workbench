@@ -437,12 +437,13 @@ const harmonySeats = new Map<string, 'S' | 'A' | 'T'>([
 // measured lead emerges later, audition one alternative backing chord tone.
 // Reserve the entire syllable, including the part outside the overlap.
 // This is a proposal only. Never alter the choir for an unsingable duet.
-function harmonyAlternative(
+export function harmonyAlternative(
   p: ScoreProject,
   event: NoteEvent,
-  incoming: NoteEvent,
+  incoming: NoteEvent[],
   seconds: (beat: number) => number,
   protectedSpans: ProtectedSpan[],
+  below?: ScorePart,
 ) {
   const { options } = p.arrangement!;
   const voice = p.parts.find((part) => part.notes.includes(event));
@@ -458,6 +459,9 @@ function harmonyAlternative(
     (event.lyric && !/^(?:ooh?|hoo|hmm)$/i.test(event.lyric)) ||
     event.lyricReading ||
     event.sourceRef ||
+    event.retainedLeadEvent ||
+    event.sourceTuplet ||
+    event.graceBefore?.length ||
     event.vocalTask ||
     event.tieTo ||
     event.slurTo ||
@@ -491,7 +495,12 @@ function harmonyAlternative(
       .filter((n) => n !== event && sounding(n) && hasPitch(n) && together(n, event) > eps)
       .map((n) => ({ pitch: n.midi!, order: part.role === 'lead' ? 0 : Math.sign(i - index) })),
   );
-  other.push({ pitch: incoming.midi!, order: 0 });
+  // An inner response sits immediately below its section leader. A lead
+  // has no fixed vertical order. Test the entire vowel against every turn.
+  const order = below ? (singers.indexOf(below) < index ? -1 : 1) : 0;
+  for (const n of incoming) {
+    if (hasPitch(n) && together(n, event) > eps) other.push({ pitch: n.midi, order });
+  }
   const bar = beatsPerBar(p);
   function leap(a: NoteEvent, b: NoteEvent) {
     return awkwardVocalLeap(voice!, a, b, b.start - end(a), seconds(b.start) - seconds(end(a)), bar);
@@ -580,7 +589,7 @@ export function assignDuets(source: ScoreProject, p: ScoreProject, protectedSpan
     const conflicts = [...choir, ...leads.flatMap((l) => l.notes)].filter((m) => clashesWith(line, m));
     const proposal =
       conflicts.length === 1 && layer.branch === 'stereo'
-        ? harmonyAlternative(p, conflicts[0], line[0], seconds, protectedSpans)
+        ? harmonyAlternative(p, conflicts[0], line, seconds, protectedSpans)
         : undefined;
     if (conflicts.length && !proposal) {
       if (layer.branch === 'stereo') blocked++;

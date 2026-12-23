@@ -613,7 +613,7 @@ function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, inte
     // continuous Solo once its phrases have been given to actual singers.
     const prior = options.vocalWriting === 'ensemble-2' ? new Set(inspectArrangement(base).warnings) : undefined;
     assignDuets(source,base,interludeContext?.protectedSpans);
-    const project = arrangeDivisi(base, options.divisi ?? [], source);
+    const project = arrangeDivisi(base, options.divisi ?? [], source, interludeContext?.protectedSpans);
     const vp = options.vocalWriting ? ensembleVP(source,project,options,sketch)
       : options.vpSourceId ? vocalPercussionPart(source,project,options.vpSourceId,options.difficulty) : undefined;
     if (vp) {

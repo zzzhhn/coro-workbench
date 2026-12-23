@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { recording } from './fixtures/vocalRecording';
+import { arrangeDivisi } from '../src/lib/arrangeDivisi';
 import { recommendDraft, smallChoir } from '../src/lib/arrangementAdvisor';
 import {
   generateArrangementVersion,
@@ -34,6 +35,41 @@ function write(p: ScoreProject, members = roster) {
 }
 
 describe('Independent voices in a real first draft', () => {
+  it.each(['free', 'locked tail', 'written', 'linked', 'range', 'other chord'])
+  ('keeps the recorded register when a whole generated pad can move: %s', (mode) => {
+    const source = recording(108);
+    const [lead, guide] = source.parts;
+    const data = source.source.analysis!;
+    data.quality!.syllableVersion = 'vocal-syllables-1';
+    const [phrase] = data.independentVocals!.phrases;
+    data.independentVocals!.phrases = [phrase];
+    phrase.kind = 'harmony';
+    phrase.notes[0].midi = guide.notes[0].midi = phrase.backingAnchors[0].midi = 70;
+    lead.notes[1].midi = phrase.anchors[0].midi = 67;
+    const base = write(source);
+    const pad: NoteEvent = { id:'groove-a-1', midi:69, start:0, duration:4, origin:'arranged', velocity:.5 };
+    if (mode === 'written') pad.sourceRef = 'fixed';
+    if (mode === 'linked') pad.slurTo = 'tail';
+    base.parts = [clone(lead), ...['s','a','t','b'].map((voice,i): ScorePart => ({
+      ...clone(guide), id:'voice-'+voice, role:i === 3 ? 'bass' : 'harmony', range:[52,69],
+      notes:[i === 1 ? pad : { ...pad, id:voice, midi:[76,69,55,48][i] }],
+    }))];
+    if (mode === 'range') base.arrangement!.options.ensemble!.ranges = { S:[60,69] };
+    if (mode === 'other chord') base.chords[0].duration = 2;
+    const snapshot = structuredClone([source,base]);
+    const result = arrangeDivisi(base, ['S','A'], source, mode === 'locked tail' ? [{start:3,end:4}] : []);
+    expect([source,base]).toEqual(snapshot);
+    const alto = result.parts.find(v => v.id === 'voice-a')!.notes[0];
+    const reply = result.parts.find(v => v.id === 'voice-s2')?.notes.find(n => n.sourceRef === guide.notes[0].id);
+    if (mode === 'free') {
+      expect(reply).toMatchObject({ midi:70, start:.5, duration:1.5, vocalTask:'recorded-harmony' });
+      expect(alto).toMatchObject({ midi:64, start:0, duration:4 });
+    } else {
+      expect(reply).toBeUndefined();
+      expect(alto).toEqual(pad);
+    }
+  });
+
   it('does not reserve a handoff for a rejected duet over a wide leap', () => {
     const source = recording();
     const [lead, guide] = source.parts;

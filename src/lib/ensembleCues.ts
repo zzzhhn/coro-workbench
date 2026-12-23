@@ -5,7 +5,8 @@ import type { ChoirVoice, NoteEvent, ScorePart, ScoreProject } from './types';
 import { awkwardVocalLeap, MIN_BREATH_SECONDS, vocalPhrases } from './vocalBreathing';
 import { additionalSolo, hasPitch, supportingSolo } from './vocalDelivery';
 import { writtenAnswers } from './vocalSketch';
-import { currentVocalLayers, layerNotes, unclaimedPhrases } from './independentVocals';
+import { currentVocalLayers, harmonyAlternative, layerNotes, unclaimedPhrases } from './independentVocals';
+import { hasSyllablePhrasing } from './leadRelay';
 import { writeSectionParts } from './sectionParts';
 
 const end = (n: NoteEvent) => n.start + n.duration;
@@ -99,6 +100,7 @@ export function ensembleCues(
   source: ScoreProject,
   p: ScoreProject,
   ranges: Record<ChoirVoice, { range: [number, number] }>,
+  protectedSpans: { start: number; end: number }[] = [],
 ) {
   const reserved: Record<ChoirVoice, NoteEvent[]> = { S: [], A: [], T: [], B: [] };
   const meta = p.arrangement!;
@@ -157,6 +159,7 @@ export function ensembleCues(
     .flatMap((v) => v.notes.filter(hasPitch));
   const observed = [...written, ...recorded, ...heard];
   const fallback = cadences(p, melody);
+  let moved = 0;
   function place(cue: Cue, k: number) {
     const line = cue.notes;
     if (
@@ -188,12 +191,16 @@ export function ensembleCues(
           awkwardVocalLeap(neighbour, a, b, b.start - end(a), seconds(b.start) - seconds(end(a)), meter);
         if ((before && badJoin(before, mapped[0])) || (after && badJoin(mapped.at(-1)!, after))) return [];
         let double = 0;
+        const conflicts = new Set<NoteEvent>();
         for (const [i, n] of mapped.entries()) {
           if (!hasPitch(n)) continue;
           if (n.midi < lo || n.midi > hi || (i && badJoin(mapped[i - 1], n))) return [];
           const rub = (s: NoteEvent) =>
             hasPitch(s) && [1, 13].includes(Math.abs(s.midi - n.midi)) && overlap(s, n) > 0.17;
-          if (cue.kind !== 'written' && (sung.some(rub) || backing.some(rub) || placed.some(rub))) return [];
+          if (cue.kind !== 'written') {
+            if (sung.some(rub) || placed.some(rub)) return [];
+            for (const other of backing) if (rub(other)) conflicts.add(other);
+          }
           if (neighbour.notes.some((m) => hasPitch(m) && m.midi === n.midi && overlap(n, m) > eps)) double++;
           cost +=
             (Math.abs(n.midi - (lo + hi) / 2) +
@@ -202,12 +209,28 @@ export function ensembleCues(
             line.length;
         }
         if (double === line.length && cue.kind !== 'written') return [];
+        // Try the recorded register before folding a high answer onto a
+        // lower singer. A proposal must be safe across the entire pad,
+        // including any earlier reserved cue that extends into the vowel.
+        let proposal: ReturnType<typeof harmonyAlternative>;
+        if (conflicts.size) {
+          if (conflicts.size !== 1 || octave || cue.kind !== 'recorded' || !hasSyllablePhrasing(p)) return [];
+          const [pad] = conflicts;
+          if (placed.some((n) => overlap(n, pad) > eps)) return [];
+          proposal = harmonyAlternative(p, pad, mapped, seconds, protectedSpans, neighbour);
+          if (!proposal) return [];
+          cost += 0.25 * Math.abs(proposal.midi - pad.midi!);
+        }
         cost += (double * 1.5) / line.length + existing.length * 0.018;
-        return [{ v, cost, mapped }];
+        return [{ v, cost, mapped, proposal }];
       });
     });
     const best = audition.sort((a, b) => a.cost - b.cost)[0];
     if (!best) return;
+    if (best.proposal) {
+      best.proposal.event.midi = best.proposal.midi;
+      moved++;
+    }
     const ids = new Map(best.mapped.map((n, i) => [n.id, `cue-${best.v}-${k}-${i}`]));
     for (const [i, n] of best.mapped.entries()) {
       const item: NoteEvent = {
@@ -239,6 +262,7 @@ export function ensembleCues(
     );
   }
   fallback.forEach((cue, k) => place(cue, observed.length + k));
+  if (moved) meta.report.changes.push(`保留录音答句的音区，${moved} 个伴唱长音改唱同一和弦内的邻音。`);
   if (observed.length || fallback.length)
     meta.report.changes.push(
       `分部接唱了 ${counts.written} 句谱上人声、${counts.heard + counts.recorded} 句录音提示和 ${counts.composed} 句新写的句尾和声。`,
