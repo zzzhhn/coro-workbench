@@ -5,6 +5,7 @@ import { recommendDraft, smallChoir } from '../src/lib/arrangementAdvisor';
 import { generateArrangementVersion, musicalContent } from '../src/lib/arrangementVersions';
 import { validateProject } from '../src/lib/music';
 import { writeRecordingParts } from '../src/lib/recordingParts';
+import { spreadUnderMelody } from '../src/lib/recordingVoicing';
 import type { NoteEvent, ScoreProject } from '../src/lib/types';
 
 const profile = { ...smallChoir, S: 2, A: 2, Solo: 2, VP: 1 } as const;
@@ -12,6 +13,27 @@ const arrange = (source: ScoreProject, transpose = 0) => generateArrangementVers
   ...recommendDraft(source, source.parts[0], profile), transpose,
 }).project;
 const choir = (p: ScoreProject) => p.parts.filter(v => v.role === 'harmony').flatMap(v => v.notes);
+
+it('moves the entire supporting chord under a held lead without disturbing a locked line or a failed group', () => {
+  const [solo, soprano, alto, tenor] = [72, 72, 67, 64].map((midi, i) => ({
+    id: 'n' + i, midi, start: 0, duration: 2, velocity: .6,
+  }));
+  const notes = [soprano, alto, tenor];
+  const sample = recording().parts[0];
+  const rows = notes.map((n, i) => ({
+    n, i, part: { ...sample, id: ['voice-s', 'voice-a', 'voice-t'][i], notes: [n] },
+    choices: [[67, 71, 72], [64, 67], [60, 64]][i],
+    peers: [{ note: solo, index: -1 }, ...notes.map((note, index) => ({ note, index })).filter(p => p.index !== i)],
+  }));
+  const original = structuredClone([solo, ...notes]);
+  spreadUnderMelody(rows.slice(0, 2).map(e => ({ ...e, choices: [67] })), new Set([solo]), t => t);
+  expect(tenor).toEqual(original[3]);
+  soprano.midi = 72;
+  spreadUnderMelody(rows.map(e => e.i === 2 ? { ...e, choices: [70] } : e), new Set([solo]), t => t);
+  expect([solo, ...notes]).toEqual(original);
+  spreadUnderMelody(rows, new Set([solo]), t => t);
+  expect([solo, ...notes]).toEqual(original.map((n, i) => ({ ...n, midi: [72, 67, 64, 60][i] })));
+});
 
 describe('upper turns over a moving lead', () => {
   it.each(['free', 'linked', 'manual', 'locked', 'range', 'stale', 'partial'])(

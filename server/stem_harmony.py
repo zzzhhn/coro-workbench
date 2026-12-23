@@ -103,6 +103,49 @@ def _segments(frames, bass_notes, beats, bpm, offset, floor):
     return chords[::-1]
 
 
+def _recurrent_sevenths(chords, frames, bass, beat, offset, floor):
+    """Recover a quiet major seventh without fitting one to every triad.
+
+    The mean chroma favours a loud root over a quieter sustained colour.
+    Require co-voicing in the same frames, a bass anchor and a second
+    occurrence. A single passing note in the same key isn't a witness.
+    """
+    candidates = {}
+    for chord in chords:
+        root = chord['pitches'][0]
+        shape = tuple(p - root for p in chord['pitches'])
+        if shape not in (SHAPES[''], SHAPES['add9']):
+            continue
+        start, duration = chord['start'], chord['duration']
+        stop = start + duration
+        low = sum(max(0, min(stop, n['start'] + n['duration']) - max(start, n['start']))
+                  for n in bass if n['midi'] is not None and (n['midi'] - root) % 12 == 0)
+        if low < duration / 2:
+            continue
+        a, b = (int(np.ceil((offset + t * beat) * FPS - 1e-6)) for t in (start, stop))
+        if a < 0 or b > len(frames) or b - a < 6:
+            continue
+        here = frames[a:b]
+        level = here.max(axis=1)
+        r, third, flat, seventh = here[:, [(root + j) % 12 for j in (0, 4, 10, 11)]].T
+        together = ((level >= floor) & (r > .13 * level) & (third > .13 * level) &
+                    (seventh > .16 * level) & (seventh > 1.5 * flat))
+        edges = np.diff(np.r_[0, together, 0])
+        runs = np.flatnonzero(edges == -1) - np.flatnonzero(edges == 1)
+        if together.mean() >= .5 and runs.max(initial=0) >= 6:
+            candidates.setdefault(root, []).append((chord, int(together.sum())))
+
+    changes = []
+    for root, group in candidates.items():
+        if len({c['start'] // 4 for c, _ in group}) < 2:
+            continue
+        for chord, count in group:
+            label = 'maj9' if len(chord['pitches']) == 4 else 'maj7'
+            changes.append(dict(start=chord['start'], before=chord['symbol'], frames=count))
+            chord.update(symbol=NAMES[root % 12] + label, pitches=[root + i for i in SHAPES[label]])
+    return changes
+
+
 def analyze_accompaniment(directory: Path, parts, beats, bpm, offset, check=lambda: None, spectra=None):
     if spectra is None:
         spectra = read_spectra(directory, check)
@@ -116,7 +159,11 @@ def analyze_accompaniment(directory: Path, parts, beats, bpm, offset, check=lamb
     if ref < .2:
         return [], audit
     bass = [n for p in parts if p['role'] == 'bass' for n in p['notes']]
-    chords = _segments(frames, bass, beats, bpm, offset, max(.06, ref*.018))
+    floor = max(.06, ref*.018)
+    chords = _segments(frames, bass, beats, bpm, offset, floor)
+    colours = _recurrent_sevenths(chords, frames, bass, 60/bpm, offset, floor)
+    if colours:
+        audit['recurrentSevenths'] = colours
     audit.update(status='measured' if chords else 'insufficient', segments=len(chords),
                  coverage=round(sum(c['duration'] for c in chords)/max(1, beats), 4))
     return chords, audit

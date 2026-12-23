@@ -10,6 +10,7 @@ import {
 import {
   assignDuets,
   currentVocalLayers,
+  octaveLeads,
   overlapsVocalLayer,
   unclaimedPhrases,
 } from '../src/lib/independentVocals';
@@ -455,6 +456,25 @@ describe('Independent voices in a real first draft', () => {
     const top = p.parts.find((v) => v !== pickup)!.notes.find((n) => n.start === 0.5)!;
     expect(top.midi).toBe(72);
     expect(held!.velocity).toBeLessThan(top.velocity);
+  });
+
+  it.each([-3, 0, 2])('reserves the higher melody only over its measured octave pad, transpose %i', transpose => {
+    const { source, p, layer } = octave();
+    assignDuets(source, p);
+    p.source.analysis!.quality!.syllableVersion = 'vocal-syllables-1';
+    p.arrangement!.options.transpose = transpose;
+    const top = tune(p).find(n => n.midi === 72)!;
+    const pad = extra(p)[0];
+    top.duration = 2;
+    top.midi = 72 + transpose;
+    pad.midi = 60 + transpose;
+    expect(octaveLeads(p, [layer])).toEqual([top]);
+    expect(octaveLeads(p, [])).toEqual([]);
+    const wrong = clone(layer);
+    wrong.anchors[0].id = 'other-phrase';
+    expect(octaveLeads(p, [wrong])).toEqual([]);
+    pad.duration = .25;
+    expect(octaveLeads(p, [layer])).toEqual([]);
   });
 
   it.each([0.5, 1, 1.5])('keeps a split foreground on the same singer around a short pad at %s', (at) => {

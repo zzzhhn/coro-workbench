@@ -12,10 +12,11 @@ const eps = 1e-5;
 
 // One singer takes the bass. Preserve its pitch classes and choose the
 // octaves as a line, so a register decision anticipates the following note.
-function singableRegister(line: Pitch[], [low, high]: readonly [number, number], tempo: number) {
+function singableRegister(line: Pitch[], [low, high]: readonly [number, number], tempo: number, melody: Pitch[]) {
   const costs: { midi: number; cost: number; parent: number }[][] = [];
   for (const [i, n] of line.entries()) {
     const adjacent = i && ((n.start - end(line[i - 1])) * 60) / tempo < 0.6;
+    const sung = melody.filter(v => overlapping(v, n) > eps);
     const row = [];
     for (let m = low; m <= high; m++) {
       if ((m - n.midi) % 12) continue;
@@ -29,7 +30,11 @@ function singableRegister(line: Pitch[], [low, high]: readonly [number, number],
           parent = j;
         }
       }
-      row.push({ midi: m, cost: cost + 0.26 * Math.abs(m - (low + high) / 2), parent });
+      // Check the actual gate after aligning to the kick. A low passing
+      // solo can still sound across the next pluck. Prefer its other
+      // octave, but never change the rhythm, pitch class or singer's range.
+      const rub = sung.some(v => Math.abs(v.midi - m) === 1);
+      row.push({ midi: m, cost: cost + 0.26 * Math.abs(m - (low + high) / 2) + (rub ? 16 : 0), parent });
     }
     if (!row.length) return; // leave narrow custom ranges to the normal fit and review
     costs.push(row);
@@ -72,6 +77,7 @@ export function sungBass(
   tempo: number,
   total: number,
   range: readonly [number, number],
+  melody: Pitch[] = [],
 ) {
   const minBeats = (0.17 * tempo) / 60;
   // The singing threshold is physical time. Engrave the shortest usable
@@ -107,7 +113,7 @@ export function sungBass(
       lyric: !placed || start - end(placed) >= 0.5 ? 'Dum' : 'dn',
     });
   }
-  singableRegister(notes, range, tempo);
+  singableRegister(notes, range, tempo, melody);
   return notes;
 }
 

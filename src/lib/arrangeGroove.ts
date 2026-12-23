@@ -12,6 +12,7 @@ import type { ArrangementOptions, ArrangementSectionPlan, ChordEvent, NoteEvent,
 import { planVocalBreaths } from './vocalBreathing';
 import { recordingBasis } from './recordingArrangement';
 import { hasSyllablePhrasing } from './leadRelay';
+import { currentVocalLayers, layerNotes } from './independentVocals';
 import { applyRecordedPhrasing, sungBass } from './arrangeRecording';
 
 const EPS = 1e-6;
@@ -645,9 +646,19 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
     recordingBasis(source, leadPart) : undefined;
   const band = basis?.driven && bassPart && basis.bass?.id === bassPart.id ? basis : undefined;
   const accents = hasSyllablePhrasing(source, options) && options.difficulty !== 'easy' ? band?.accents : undefined;
+  // The single-note staff may carry the lower answer. Reserve the heard
+  // melody when choosing chord tones, before a pad can bridge changes
+  // and make assigning the actual duet impossible. This adds no notes.
+  const [soloLow, soloHigh] = options.ensemble?.ranges?.Solo ?? [48, 79];
+  const recovered = accents && options.ensemble?.Solo === 2 && !options.vocalSplit
+    ? currentVocalLayers(source, leadPart).filter(l => l.branch === 'stereo')
+        .flatMap(l => layerNotes(l, transpose, 'countervoice')).filter(hasPitch)
+        .filter(n => n.midi >= soloLow && n.midi <= soloHigh)
+    : [];
   const line = levels ? phraseBass(sourceBass, project.chords, sections, levels, bar, transpose, accents)
     : fitMonody(sourceBass, BASS, transpose, 'dum', .69);
-  const bass = band ? sungBass(line, band, source.tempo, total, options.ensemble?.ranges?.B ?? BASS.range) : line;
+  const bass = band ? sungBass(line, band, source.tempo, total, options.ensemble?.ranges?.B ?? BASS.range,
+    accents ? sung.concat(recovered) : undefined) : line;
   // A sparse bass may need support between attacks, but silence before its
   // first entrance is orchestration. A chord symbol is not an entrance cue.
   // The source-plan option changes what the upper voices sing. Filling bass
@@ -708,7 +719,8 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
       // losing the top voice altogether.
       tasks[0] = sopranoResponse(slot, leadHere, motif, levels[Math.floor(slot.start / bar)], section, bar) ?? tasks[0];
     }
-    const next = chooseVoicing(slot.chord, tasks, leadHere, bassHere, motif, voicing, options.style, refresh,
+    const melody = leadHere.concat(recovered.filter(n => overlap(n, slot) > EPS));
+    const next = chooseVoicing(slot.chord, tasks, melody, bassHere, motif, voicing, options.style, refresh,
       useSourcePlan && options.harmonyColours ? options.harmonyColours : false);
     if (!next) continue;
     voicing = next;

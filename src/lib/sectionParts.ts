@@ -127,8 +127,12 @@ function melodyPath(
         const missesTurn =
           previous !== undefined && slot.direction && direction(previous, pitch) !== slot.direction;
         const repeats = previous === pitch;
-        const cost =
-          tone + step * 0.27 + Number(missesTurn) * 2 + Number(repeats) * (section === 'S' ? 2 : 0.7);
+        // Resolve the moving voice by step under a longer vowel. A
+        // temporary unison with a block chord may open out when the
+        // section takes its final positions, after the counterline.
+        const resolution = held.length && slot === slots.at(-1) && step > 0 && step <= 2;
+        const cost = tone + step * 0.27 + Number(missesTurn) * 2 +
+          Number(repeats) * (section === 'S' ? 2 : 0.7) - Number(resolution) * 2;
         choices.push({ cost: path.cost + cost, pitches: [...path.pitches, pitch] });
       }
       if (choices.length) next.push(choices.sort((a, b) => a.cost - b.cost)[0]);

@@ -5,7 +5,7 @@ import type { ChoirVoice, NoteEvent, ScorePart, ScoreProject } from './types';
 import { awkwardVocalLeap, MIN_BREATH_SECONDS, vocalPhrases } from './vocalBreathing';
 import { additionalSolo, hasPitch, supportingSolo } from './vocalDelivery';
 import { writtenAnswers } from './vocalSketch';
-import { currentVocalLayers, harmonyAlternative, layerNotes, unclaimedPhrases } from './independentVocals';
+import { currentVocalLayers, harmonyAlternative, layerNotes, octaveLeads, unclaimedPhrases } from './independentVocals';
 import { hasSyllablePhrasing } from './leadRelay';
 import { writeSectionParts } from './sectionParts';
 
@@ -124,6 +124,7 @@ export function ensembleCues(
   const sung = soloists.filter(hasPitch);
   const claimed = new Set(soloists.filter(additionalSolo).map((n) => n.sourceRef));
   const measured = o.vocalWriting === 'ensemble-2' ? currentVocalLayers(source, lead) : [];
+  const featured = octaveLeads(p, measured);
   const recorded: Cue[] = measured
     .filter((l) => l.branch !== 'stereo' && !l.notes.some((n) => claimed.has(n.id)))
     .map((l) => ({
@@ -195,10 +196,14 @@ export function ensembleCues(
         for (const [i, n] of mapped.entries()) {
           if (!hasPitch(n)) continue;
           if (n.midi < lo || n.midi > hi || (i && badJoin(mapped[i - 1], n))) return [];
-          const rub = (s: NoteEvent) =>
-            hasPitch(s) && [1, 13].includes(Math.abs(s.midi - n.midi)) && overlap(s, n) > 0.17;
+          const rub = (s: NoteEvent) => hasPitch(s) && s.velocity > 0 &&
+            ((Math.abs(s.midi - n.midi) === 1 && overlap(s, n) > eps) ||
+             (Math.abs(s.midi - n.midi) === 13 && overlap(s, n) > 0.17));
           if (cue.kind !== 'written') {
             if (sung.some(rub) || placed.some(rub)) return [];
+            // Try the complete answer in a lower register before placing
+            // a section singer in front of an already assigned melody.
+            if (featured.some(s => n.midi >= s.midi && overlap(s, n) > eps)) cost += 16;
             for (const other of backing) if (rub(other)) conflicts.add(other);
           }
           if (neighbour.notes.some((m) => hasPitch(m) && m.midi === n.midi && overlap(n, m) > eps)) double++;

@@ -3,6 +3,7 @@ import { notePlaybackLevel, notesWithActiveDynamics } from './dynamics';
 import { scoreClock } from './scoreClock';
 import { awkwardVocalLeap, MIN_BREATH_SECONDS, phraseLimitSeconds } from './vocalBreathing';
 import { hasPitch } from './vocalDelivery';
+import { octaveLeads } from './independentVocals';
 import type { NoteEvent, ScorePart, ScoreProject } from './types';
 
 const EPS = 1e-6;
@@ -168,6 +169,7 @@ function copyRun(run: Run, nextId: () => string, source: NoteEvent[], written: N
  * hear/see the same events. Read every donor from the unmodified snapshot. */
 export function fillSectionUnisons(project: ScoreProject) {
   const length = beatsPerBar(project);
+  const leads = octaveLeads(project);
   const timing = { length, seconds: scoreClock(project).seconds, limit: phraseLimitSeconds(project.arrangement?.options.difficulty) };
   const locked = new Set<number>();
   for (const { first, last } of project.arrangement?.locks ?? [])
@@ -202,8 +204,12 @@ export function fillSectionUnisons(project: ScoreProject) {
         for (const { part: donor } of others) {
           // An assigned answer is for this singer only. Do not give the
           // answer back to the caller, or undo a written exchange on replay.
-          if (bars.get(donor)![i].some(n => n.vocalTask)) continue;
-          const fit = fitBar(bars.get(donor)![i], starts.get(donor)!, part, timing, from, previous,
+          // An exposed lead already has its recorded partner. Preserve the
+          // other singer's rest instead of adding another copy of the pad.
+          const source = bars.get(donor)![i];
+          if (source.some(n => n.vocalTask || leads.some(l =>
+            Math.min(to, n.start + n.duration, l.start + l.duration) > Math.max(from, n.start, l.start) + EPS))) continue;
+          const fit = fitBar(source, starts.get(donor)!, part, timing, from, previous,
             heads[cursor], prior?.donor === donor && prior.to === from);
           if (!fit) continue;
           if (fit.whole || !choice || fit.sung > choice.sung + EPS) choice = { donor, ...fit };

@@ -3,7 +3,7 @@ import { beatsPerBar } from './music';
 import { scoreClock } from './scoreClock';
 import type { BackingPhrase, NoteEvent, ScorePart, ScoreProject, VocalLayer } from './types';
 import { awkwardVocalLeap, phraseLimitSeconds, vocalPhrases } from './vocalBreathing';
-import { additionalSolo, hasPitch, vocalPitchRange } from './vocalDelivery';
+import { additionalSolo, hasPitch, supportingSolo, vocalPitchRange } from './vocalDelivery';
 
 const eps = 1e-5;
 const end = (n: { start: number; duration: number }) => n.start + n.duration;
@@ -348,6 +348,32 @@ export function layerNotes(
   }));
 }
 
+// Only an octave pair that was actually assigned can reserve the upper
+// register. The measured note can be the pad OR the recovered melody.
+export function octaveLeads(p: ScoreProject, layers = p.source.analysis?.independentVocals?.phrases) {
+  const options = p.arrangement?.options;
+  if (!hasSyllablePhrasing(p) || !options || !Array.isArray(layers)) return [];
+  const solos = p.parts.filter(v => v.role === 'lead').flatMap(v => v.notes.filter(hasPitch)).filter(sounding);
+  const support = solos.filter(supportingSolo);
+  const evidence = new Map<string, VocalLayer>();
+  for (const layer of layers) {
+    if (layer?.kind !== 'duet' || !Array.isArray(layer.notes)) continue;
+    for (const note of layer.notes) if (note?.id) evidence.set(note.id, layer);
+  }
+  return solos.filter(n => !supportingSolo(n) && n.duration >= 2 && support.some(m => {
+    if (n.midi !== m.midi + 12 || together(n, m) < 1 - eps) return false;
+    const recovered = n.vocalTask === 'recorded-lead';
+    const measured = recovered ? n : m;
+    const layer = measured.sourceRef && evidence.get(measured.sourceRef);
+    if (!layer || !layer.notes.some(t => t?.id === measured.sourceRef && t.midi + options.transpose === measured.midi)) return false;
+    if (recovered) return layer.branch === 'stereo' && m.vocalTask === 'lead-response';
+    // A moving harmony may arrive at an octave without a register receipt
+    // for the entire phrase. Check the assigned partner AND this anchor.
+    return layer.branch === 'backing' && m.vocalTask === 'countervoice' && Array.isArray(layer.anchors) &&
+      layer.anchors.some(a => a?.id === n.id && a.midi !== null && a.midi + options.transpose === n.midi);
+  }));
+}
+
 /** Avoid singing a unison spill as a new solo. Preserve the observed register,
  * word boundaries and release rather than shifting a difficult note in isolation. */
 function fits(part: ScorePart, line: NoteEvent[], p: ScoreProject, seconds: (beat: number) => number) {
@@ -457,9 +483,14 @@ function continueRegister(
 type ProtectedSpan = { start: number; end: number };
 const together = (a: NoteEvent, b: NoteEvent) => Math.min(end(a), end(b)) - Math.max(a.start, b.start);
 const rub = (a: number, b: number) => [1, 13].includes(Math.abs(a - b));
+// Even a passing tone inside a sustained vowel belongs to the singer.
+// A compound ninth has room to pass; an actual minor second does not.
 const clashesWith = (line: NoteEvent[], m: NoteEvent) =>
-  sounding(m) && hasPitch(m) &&
-  line.some((n) => rub(n.midi!, m.midi) && together(n, m) > Math.min(0.25, n.duration * 0.4));
+  sounding(m) && hasPitch(m) && line.some((n) => {
+    const distance = Math.abs(n.midi! - m.midi);
+    return distance === 1 ? together(n, m) > eps :
+      distance === 13 && together(n, m) > Math.min(0.25, n.duration * 0.4);
+  });
 const harmonySeats = new Map<string, 'S' | 'A' | 'T'>([
   ['voice-s', 'S'],
   ['voice-a', 'A'],
