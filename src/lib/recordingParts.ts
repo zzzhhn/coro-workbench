@@ -1,5 +1,5 @@
 import { hasSyllablePhrasing } from './leadRelay';
-import { vocalAnchorsMatch } from './independentVocals';
+import { currentUpperTurns, vocalAnchorsMatch } from './independentVocals';
 import { recordingBasis } from './recordingArrangement';
 import { writeDetachedChords } from './recordingComping';
 import { scoreClock } from './scoreClock';
@@ -181,6 +181,56 @@ function openingRhythm(source: ScoreProject, p: ScoreProject, first: number, pro
   part.notes = joined;
   p.arrangement!.report.changes.push(part.shortName + ' 在前奏高声线下接过反拍。' + line.length +
     ' 个起音来自伴唱分轨，衬词和长短可按排练调整。');
+}
+
+// A short bend heard over an independent line can suggest a section
+// answer, but cannot identify another soloist. Keep the whole contour in
+// one register. A real singer's line takes priority over the proposal.
+function upperAnswers(source: ScoreProject, p: ScoreProject, lead: ScorePart, protectedSpans: Span[]) {
+  const { options, report } = p.arrangement!;
+  const turns = currentUpperTurns(source, lead);
+  if (!turns.length) return;
+  let written = 0;
+  for (const [k, turn] of turns.entries()) {
+    const room = { start: turn.notes[0].start, end: end(turn.notes.at(-1)!) };
+    if (protectedSpans.some(r => r.start < room.end && r.end > room.start)) continue;
+    const line: Pitch[] = turn.notes.map((n,i) => ({
+      id: 'upper-turn-' + k + '-' + i, midi: n.midi + options.transpose, start: n.start, duration: n.duration,
+      velocity: i && n.start === end(turn.notes[i-1]) ? .55 : .64,
+      lyric: !i || n.start > end(turn.notes[i-1]) ? 'Ooh' : 'oo', origin: 'arranged', vocalTask: 'upper-answer',
+    }));
+    const fixed = p.parts.flatMap((v,j) => {
+      if (v.role === 'percussion') return [];
+      const free = v.role === 'harmony' ? pads(v, protectedSpans) : new Set();
+      return v.notes.filter(pitched).filter(n => intersects(n, room) && !free.has(n))
+        .map(note => ({note, rank: v.role === 'lead' ? -1 : j}));
+    });
+    if (line.some(n => fixed.some(({note}) => Math.abs(n.midi-note.midi) === 1 &&
+      n.start < end(note) - eps && end(n) > note.start + eps))) continue;
+    if (line.filter(n => fixed.some(({note}) => n.midi === note.midi &&
+      Math.min(end(n),end(note)) - Math.max(n.start,note.start) >= n.duration/2)).length >= line.length/2) continue;
+    const seats = p.parts.flatMap((v,rank) => {
+      if (v.role !== 'harmony' || !/^voice-[sa]2?$/.test(v.id)) return [];
+      const which = v.id.startsWith('voice-s') ? 'S' : 'A';
+      const range = options.ensemble?.ranges?.[which] ?? v.range;
+      if (!range || line.some(n => n.midi < range[0] || n.midi > range[1] ||
+          fixed.some(f => f.rank >= 0 && (f.rank-rank)*(f.note.midi-n.midi) > 0 &&
+            f.note.start < end(n)-eps && end(f.note) > n.start+eps))) return [];
+      const kept = roomInPads(v, room, protectedSpans);
+      if (!kept) return [];
+      const notes = kept.concat(line).sort(order);
+      if (!singable(p, v, notes, room)) return [];
+      const centre = (range[0]+range[1])/2;
+      const cost = line.reduce((s,n) => s+Math.abs(n.midi-centre), 0)/line.length;
+      return [{v, notes, cost}];
+    });
+    const best = seats.sort((a,b) => a.cost-b.cost)[0];
+    if (best) {
+      best.v.notes = best.notes;
+      written++;
+    }
+  }
+  if (written) report.changes.push('参考人声里的高音转折，给分部写了 ' + written + ' 句答唱。');
 }
 
 // Build each bar from its own kit and bass attacks. Recurrence and a
@@ -374,6 +424,7 @@ export function writeRecordingParts(source: ScoreProject, p: ScoreProject, prote
   if (!band.bass) return;
   const bars = bandPhrases(source, p, band.bass);
   if (bars.filter(b => b.offbeats.length > 0).length < 3) return;
+  upperAnswers(source, p, lead, protectedSpans);
   const occupied = new Set(p.parts.filter(v => v.role === 'harmony').flatMap(v =>
     v.notes.filter(n => n.vocalTask).map(n => n.start)));
   const flexible = new Map<NoteEvent, number>();

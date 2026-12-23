@@ -15,6 +15,7 @@ import soundfile as sf
 from .backing_spectrum import BASE, FPS, TOP, pitch_at
 from .branch_score_review import VERSION as PAIR_VERSION
 from .storage import read_json
+from .upper_turns import upper_turns
 
 VERSION = 'independent-vocals-1'
 EPS = 1e-5
@@ -605,8 +606,18 @@ def decode(project, pair, tracks, contours, check=lambda: None, *, registers=Non
             except (OSError, sf.SoundFileError, ValueError, TypeError, KeyError):
                 withheld['octave-edges-unavailable'] += 1
     phrases.sort(key=lambda p: p['notes'][0]['start'])
-    return dict(version=VERSION, partId=lead['id'], backingPartId=backing['id'],
-                bpm=grid['bpm'], offsetSeconds=origin, phrases=phrases, withheld=dict(+withheld))
+    result = dict(version=VERSION, partId=lead['id'], backingPartId=backing['id'],
+                  bpm=grid['bpm'], offsetSeconds=origin, phrases=phrases)
+    if project['source']['analysis'].get('quality', {}).get('syllableVersion'):
+        turns = []
+        for line in upper_turns(melody, pair['lead'], tracks, contours, origin, beat, floor, check):
+            a, b = line[0]['start'], _end(line[-1])
+            turns.append(dict(notes=line, anchors=_anchors(melody, a, b),
+                              backingAnchors=_anchors(backing['notes'], a, b)))
+        if turns:
+            result['upperTurns'] = turns
+    result['withheld'] = dict(+withheld)
+    return result
 
 
 def _sustain_clock(timing, changes, registers, melody, grid):

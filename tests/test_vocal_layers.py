@@ -41,6 +41,39 @@ def example(melody, backing, *, reverse=False, frames=120):
     return project, pair, signals, contours
 
 
+@pytest.mark.parametrize('issue', ['distinct', 'mask', 'spill', 'one guide', 'wrong clock', 'harmonics', 'solo', 'cut'])
+def test_upper_answer_needs_a_chain_of_simultaneous_independent_pitches(issue):
+    low = [line(f'm{i}', i, 1, 51) for i in range(3)]
+    pitches = [63, 70, 63] if issue == 'harmonics' else [66, 64, 62]
+    high = [line(f'h{i}', i, 1, p) for i, p in enumerate(pitches)]
+    project, pair, tracks, contours = example(low, high, reverse=True)
+    project['source']['analysis']['quality'] = {'syllableVersion': 'vocal-syllables-1'}
+    tracks['residual'] = np.zeros_like(tracks['original'])
+    if issue == 'mask':
+        tracks['original'][:, pitches[1]-BASE] = 0
+    if issue == 'spill':
+        tracks['residual'][:] = 10*tracks['lead']
+    if issue == 'cut':
+        tracks['residual'] = tracks['residual'][:4]
+    if issue == 'one guide':
+        contours['lead'][13:25] = np.nan
+    if issue == 'wrong clock':
+        high[1]['sourceStartMs'] += 500
+    if issue == 'solo':
+        tracks['backing'][:] = 0
+    before = [dict(n) for n in low]
+    result = decode(project, pair, tracks, contours)
+    assert low == before
+    if issue != 'distinct':
+        assert 'upperTurns' not in result
+        return
+    turn, = result['upperTurns']
+    assert [n['midi'] for n in turn['notes']] == pitches
+    assert [n['id'] for n in turn['anchors']] == ['m0', 'm1', 'm2']
+    assert [n['id'] for n in turn['notes']] == ['h0', 'h1', 'h2']
+    assert all(n['independentFrames'] >= 10 for n in turn['notes'])
+
+
 @pytest.mark.parametrize('issue', [None, 'stale', 'moved', 'same', 'speech', 'lost', 'protected'])
 def test_repeated_melody_does_not_throw_away_an_independently_sung_answer(issue):
     from server.refrain import OVERLAP_VERSION

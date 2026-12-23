@@ -216,6 +216,41 @@ export function currentVocalLayers(source: ScoreProject, lead: ScorePart): Vocal
   return accepted.sort((a, b) => a.notes[0].start - b.notes[0].start);
 }
 
+/** These contours are not additional duet events. Keep a complete current
+ * pair of source staves, including the rests underneath the proposed turn. */
+export function currentUpperTurns(source: ScoreProject, lead: ScorePart) {
+  const data = source.source.analysis?.independentVocals, grid = source.source.analysis?.rhythm;
+  if (source.source.kind !== 'audio' || !grid || data?.version !== 'independent-vocals-1' ||
+      !Array.isArray(data.upperTurns) || data.upperTurns.length > source.measures * 4 ||
+      data.partId !== lead.id || lead.roleSource === 'manual' || data.bpm !== grid.bpm || data.bpm !== source.tempo ||
+      !Number.isFinite(data.offsetSeconds) || data.offsetSeconds !== grid.offsetSeconds) return [];
+  const guide = source.parts.find(v => v.id === data.backingPartId && v.role === 'harmony');
+  if (!guide || guide.roleSource === 'manual') return [];
+  const melody = lead.notes.filter(sounding).sort(byStart), backing = guide.notes.filter(sounding).sort(byStart);
+  const manual = source.parts.filter(v => v.role === 'harmony' || v.role === 'lead')
+    .flatMap(v => v.notes.filter(n => v.roleSource === 'manual' || n.origin === 'manual'));
+  const seconds = (b: number) => data.offsetSeconds + b*60/data.bpm;
+  return data.upperTurns.filter(t => {
+    if (!t || !Array.isArray(t.notes) || t.notes.length < 3 || t.notes.length > 32) return false;
+    if (!t.notes.every((n, i) => n && typeof n.id === 'string' && !!n.id && Number.isInteger(n.start*4) &&
+        n.start >= 0 && n.duration >= .25 && n.duration <= 2.25 && Number.isInteger(n.duration*4) &&
+        Number.isInteger(n.midi) && n.midi >= 36 && n.midi <= 88 && n.sourceStartMs >= 0 &&
+        Number.isInteger(n.sourceStartMs) && Number.isInteger(n.sourceEndMs) &&
+        Math.min(seconds(end(n)), n.sourceEndMs/1000) > Math.max(seconds(n.start), n.sourceStartMs/1000) &&
+        Number.isInteger(n.supportFrames) && n.supportFrames >= 2 &&
+        n.supportFrames <= Math.ceil((n.sourceEndMs-n.sourceStartMs)/40) &&
+        Number.isInteger(n.independentFrames) && n.independentFrames >= 0 && n.independentFrames <= n.supportFrames &&
+        (!i || (n.start >= end(t.notes[i-1]) && n.start-end(t.notes[i-1]) <= .5 &&
+          Math.abs(n.midi-t.notes[i-1].midi) <= 5)))) return false;
+    const a = t.notes[0].start, b = end(t.notes.at(-1)!);
+    return b <= source.measures*4 && b-a <= 8 && new Set(t.notes.map(n => n.id)).size === t.notes.length &&
+      new Set(t.notes.filter(n => n.independentFrames).map(n => n.midi)).size >= 2 &&
+      t.notes.reduce((sum, n) => sum+n.independentFrames, 0) >= 6 &&
+      !manual.some(n => n.start < b && end(n) > a) && Array.isArray(t.anchors) && t.anchors.length > 0 &&
+      vocalAnchorsMatch(melody, t.anchors, a, b) && vocalAnchorsMatch(backing, t.backingAnchors, a, b);
+  });
+}
+
 /** The older spectral pass and the separated lines can hear the same singer.
  * Keep a single owner for a measured line even when its estimate is octave shifted. */
 export function overlapsVocalLayer(

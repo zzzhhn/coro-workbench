@@ -13,6 +13,34 @@ const arrange = (source: ScoreProject, transpose = 0) => generateArrangementVers
 }).project;
 const choir = (p: ScoreProject) => p.parts.filter(v => v.role === 'harmony').flatMap(v => v.notes);
 
+describe('upper turns over a moving lead', () => {
+  it.each(['clear', 'manual', 'guide-rest', 'shifted', 'stale-pitch', 'range', 'harmonic', 'locked', 'short'])
+  ('keeps an entire answer together and retires it on a stale source: %s', mode => {
+    const source = recording();
+    const a = source.source.analysis!, [lead, guide] = source.parts;
+    a.quality!.syllableVersion = 'vocal-syllables-1';
+    const notes = [76, 74, 72].map((midi, i) => ({id: 'high-'+i, midi, start: 8+i*.5, duration:.5,
+      sourceStartMs:4800+i*300, sourceEndMs:5100+i*300, supportFrames:5, independentFrames:4}));
+    a.independentVocals!.upperTurns = [{notes, anchors: structuredClone(lead.notes.slice(6,9)), backingAnchors:[]}];
+    if (mode === 'manual') lead.notes[6].origin = 'manual';
+    if (mode === 'guide-rest') guide.notes.push({...guide.notes[0], id:'new', start:8});
+    if (mode === 'shifted') a.independentVocals!.offsetSeconds += .4;
+    if (mode === 'stale-pitch') lead.notes[6].midi!++;
+    if (mode === 'harmonic') notes[0].independentFrames = notes[1].independentFrames = 0;
+    if (mode === 'short') notes[1].sourceEndMs -= 260;
+    const p = arrange(source, mode === 'range' ? 5 : 0);
+    p.parts.forEach(v => { if (v.role === 'harmony') v.notes = []; });
+    writeRecordingParts(source, p, mode === 'locked' ? [{start: 8.5, end: 9}] : []);
+    if (mode !== 'clear') {
+      expect(choir(p)).toEqual([]);
+      return;
+    }
+    const out = p.parts.find(v => v.role === 'harmony' && v.notes.length)!;
+    expect(out.notes.map(n => n.midi)).toEqual([76,74,72]);
+    expect(out.notes.every(n => n.vocalTask === 'upper-answer' && !n.sourceRef)).toBe(true);
+  });
+});
+
 function withPickup() {
   const p = recording();
   const [lead, guide, bass, kit] = p.parts;

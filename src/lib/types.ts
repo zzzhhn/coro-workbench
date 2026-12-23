@@ -353,6 +353,10 @@ export interface SourceInfo {
       bpm: number;
       offsetSeconds: number;
       phrases: VocalLayer[];
+      /** Partial upper contours for composing answers, never singer assignments. */
+      upperTurns?: Array<Pick<VocalLayer, 'anchors' | 'backingAnchors'> & {
+        notes: Array<Omit<VocalLayer['notes'][number], 'pairedFrames'> & { independentFrames: number }>;
+      }>;
     };
     backingPhrases?: {
       version: 'sung-phrases-1';
