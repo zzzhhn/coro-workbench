@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createDemoProject } from '../src/lib/demo';
 import { generateArrangementVersion } from '../src/lib/arrangementVersions';
 import { ensembleVP, vocalPercussionPart, vpSources } from '../src/lib/arrangeVocalPercussion';
+import { vocalPhrases } from '../src/lib/vocalBreathing';
 import type { ArrangementOptions, ScorePart } from '../src/lib/types';
 
 const settings: ArrangementOptions = { preset: 'solo-satb', style: 'pop', difficulty: 'medium', transpose: 0, percussion: true };
@@ -15,6 +16,25 @@ function source() {
   return project;
 }
 describe('one vocal percussionist reading a source part', () => {
+  it.each([92, 108, 132])('measures the actual time off after each backbeat at %i bpm', tempo => {
+    const p = source();
+    p.tempo = tempo;
+    p.measures = 18;
+    p.source = {kind:'audio', warnings:[], analysis:{transforms:[],quality:{drumProposalVersion:'drum-stem-attacks-4'}}};
+    const kit = p.parts.at(-1)!;
+    kit.sourceId = 'drums';
+    kit.notes = Array.from({length:68}, (_, i) => ({
+      id:'kit-'+i, midi:i%2 ? 38 : 36, start:i, duration:.5, velocity:.75,
+      origin:i % 3 ? 'transcribed' : 'manual',
+    }));
+    const original = structuredClone(kit.notes);
+    const vp = ensembleVP(p,p,{...settings, vpSourceId:kit.id},false)!.notes;
+    expect(kit.notes).toEqual(original);
+    expect(vp.map(n => [n.sourceRef,n.midi,n.start])).toEqual(original.map(n => [n.id,n.midi,n.start]));
+    expect(vp.filter((n,i) => n.duration !== original[i].duration && (tempo < 100 || i%3 === 0))).toEqual([]);
+    for (const span of vocalPhrases(vp, tempo)) expect((span.end-span.start)*60/tempo).toBeLessThanOrEqual(10);
+  });
+
   it('keeps the measured colours, releases and ghost-note decisions with the new stem only', () => {
     const p = source();
     p.tempo = 102;

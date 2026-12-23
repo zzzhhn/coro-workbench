@@ -1,6 +1,8 @@
 import { beatsPerBar } from './music';
 import { metronomeGrid } from './audio';
 import { singleVP } from './singleVP';
+import { scoreClock } from './scoreClock';
+import { MIN_BREATH_SECONDS, phraseLimitSeconds, vocalPhrases } from './vocalBreathing';
 import type { ArrangementOptions, NoteEvent, ScorePart, ScoreProject } from './types';
 
 // One mouth can articulate one onset at a time. Preserve the stronger drum
@@ -18,11 +20,15 @@ export function vpSources(source: ScoreProject) {
     note.velocity > 0 && note.midi !== null && byKey.has(note.midi)));
 }
 
+function measuredKit(source: ScoreProject, kit: ScorePart) {
+  return source.source.kind === 'audio' && source.source.analysis?.quality?.drumProposalVersion === 'drum-stem-attacks-4'
+    && kit.sourceId === 'drums' && kit.roleSource !== 'manual';
+}
+
 export function vocalPercussionPart(source: ScoreProject, arrangement: ScoreProject, sourceId: string, difficulty: ArrangementOptions['difficulty']): ScorePart {
   const sourcePart = vpSources(source).find(part => part.id === sourceId);
   if (!sourcePart) throw new Error('请选择含有可演奏鼓点的原谱打击乐声部。');
-  const measured = source.source.kind === 'audio' && source.source.analysis?.quality?.drumProposalVersion === 'drum-stem-attacks-4'
-    && sourcePart.sourceId === 'drums' && sourcePart.roleSource !== 'manual';
+  const measured = measuredKit(source, sourcePart);
   const measure = beatsPerBar(source);
   if (String(arrangement.timeSignature) !== String(source.timeSignature) || arrangement.measures !== source.measures)
     throw new Error('请先将原谱鼓轨与编配的小节对齐。');
@@ -88,6 +94,37 @@ export function vocalPercussionPart(source: ScoreProject, arrangement: ScoreProj
   return { id: 'voice-vp', sourceId, name: 'Vocal Percussion', shortName: 'VP', role: 'percussion',
     clef: 'percussion', instrument: 'vocal_percussion', program: 0, volume: 0.64, pan: 0,
     muted: false, solo: false, color: '#847083', notes };
+}
+
+// A half-beat rest after reducing the hats can be too short at the
+// actual tempo. Shorten a single gate at the last usable gap, keeping the
+// attack, the following backbeat and complete swing cells intact.
+function releaseStrokes(p: ScoreProject, kit: ScorePart, line: NoteEvent[], difficulty: ArrangementOptions['difficulty']) {
+  const { seconds } = scoreClock(p);
+  const limit = phraseLimitSeconds(difficulty);
+  const eligible = new Set(kit.notes.filter(n => n.origin === 'transcribed' && !n.sourceTuplet &&
+    !n.tieTo && !n.slurTo && !n.articulation && !n.graceBefore?.length).map(n => n.id));
+  let shortened = 0, unresolved = 0;
+  for (const phrase of vocalPhrases(line, seconds)) {
+    let first = phrase.first;
+    while (seconds(phrase.end) - seconds(line[first].start) > limit + 1e-6) {
+      const deadline = seconds(line[first].start) + limit;
+      let cut = -1;
+      for (let i = first; i < phrase.last; i++) {
+        const n = line[i];
+        if (seconds(n.start + .25) > deadline + 1e-6) break;
+        if (eligible.has(n.sourceRef ?? '') && n.duration > .25 && Number.isInteger(n.start * 4) &&
+            Number.isInteger(line[i+1].start * 4) &&
+            seconds(line[i+1].start) - seconds(n.start + .25) >= MIN_BREATH_SECONDS - 1e-6) cut = i;
+      }
+      if (cut < 0) { unresolved++; break; }
+      line[cut].duration = .25;
+      shortened++;
+      first = cut + 1;
+    }
+  }
+  if (shortened) p.arrangement?.report.changes.push('VP 在 ' + shortened + ' 处提前收音换气，鼓点位置不变。');
+  if (unresolved) p.arrangement?.report.warnings.push('VP 有 ' + unresolved + ' 段连续鼓点需核对换气。');
 }
 
 /** A real drum stem owns the attacks. For an explicitly requested VP on
@@ -169,6 +206,8 @@ export function ensembleVP(
   const colour = vp.notes.filter(ornament);
   const min = { easy: 210, medium: 165, advanced: 115 }[options.difficulty];
   vp.notes = singleVP(core, colour, p.tempo, min);
+  const kit = source.parts.find(v => v.id === options.vpSourceId);
+  if (kit && measuredKit(source, kit)) releaseStrokes(p, kit, vp.notes, options.difficulty);
   vp.instrument = 'pop_vp';
   return vp;
 }
