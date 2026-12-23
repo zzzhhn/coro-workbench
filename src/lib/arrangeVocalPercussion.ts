@@ -21,6 +21,8 @@ export function vpSources(source: ScoreProject) {
 export function vocalPercussionPart(source: ScoreProject, arrangement: ScoreProject, sourceId: string, difficulty: ArrangementOptions['difficulty']): ScorePart {
   const sourcePart = vpSources(source).find(part => part.id === sourceId);
   if (!sourcePart) throw new Error('请选择含有可演奏鼓点的原谱打击乐声部。');
+  const measured = source.source.kind === 'audio' && source.source.analysis?.quality?.drumProposalVersion === 'drum-stem-attacks-4'
+    && sourcePart.sourceId === 'drums' && sourcePart.roleSource !== 'manual';
   const measure = beatsPerBar(source);
   if (String(arrangement.timeSignature) !== String(source.timeSignature) || arrangement.measures !== source.measures)
     throw new Error('请先将原谱鼓轨与编配的小节对齐。');
@@ -37,11 +39,14 @@ export function vocalPercussionPart(source: ScoreProject, arrangement: ScoreProj
   }
   const solo = arrangement.parts.filter(part => part.role === 'lead').flatMap(v=>v.notes).filter(n => n.midi !== null && n.velocity > 0);
   const candidates = sourcePart.notes.flatMap(note => {
-    const gesture = byKey.get(note.midi ?? -1);
+    const heard = measured && note.origin === 'transcribed';
+    const gesture = heard && note.midi === 37 ? { midi: 37, lyric: 'ka', priority: 2 }
+      : heard && note.midi === 46 ? { midi: 46, lyric: 'tsi', priority: 2 } : byKey.get(note.midi ?? -1);
     return gesture && note.velocity > 0 && note.start >= 0 && note.start < total ? [{ note, gesture }] : [];
   }).sort((a, b) => a.note.start - b.note.start);
   const selected: typeof candidates = [];
   const minimumSeconds = { easy: 0.22, medium: 0.13, advanced: 0.085 }[difficulty];
+  const ghost = (note: NoteEvent) => measured && note.origin === 'transcribed' && note.midi === 38 && note.velocity < .3;
   for (const candidate of candidates) {
     const { note, gesture } = candidate;
     // A weak closed-hat subdivision under a held vocal chord can yield to the
@@ -51,7 +56,8 @@ export function vocalPercussionPart(source: ScoreProject, arrangement: ScoreProj
       && note.articulation !== 'accent' && (attacks.get(Math.floor(note.start / measure))?.size ?? 0) <= 3
       && solo.some(n => n.start <= note.start && n.start + n.duration > note.start)) continue;
     const previous = selected.at(-1);
-    if (!previous || (candidate.note.start - previous.note.start) * beatSeconds >= minimumSeconds) {
+    const gap = difficulty === 'medium' && previous && (ghost(note) || ghost(previous.note)) ? .165 : minimumSeconds;
+    if (!previous || (candidate.note.start - previous.note.start) * beatSeconds >= gap) {
       selected.push(candidate);
     } else if (candidate.gesture.priority > previous.gesture.priority ||
         (candidate.gesture.priority === previous.gesture.priority && candidate.note.velocity > previous.note.velocity)) {
@@ -63,10 +69,18 @@ export function vocalPercussionPart(source: ScoreProject, arrangement: ScoreProj
     const until = Math.min(selected[i + 1]?.note.start ?? total, barEnd) - note.start;
     // MIDI percussion gates can be one tick long. Spell the vocal stroke to
     // the next attack or an eighth note when the source carries only that gate.
-    const stroke = note.duration < pulse / 8 ? pulse / 2 : Math.min(pulse, note.duration);
+    // The recognizer holds an isolated drum to the next attack. Release
+    // the syllable early for air, but retain the long part of a triplet.
+    const gate = measured && note.origin === 'transcribed' && !note.sourceTuplet && note.duration > 2*pulse/3 + 1e-6
+      ? pulse / 2 : pulse;
+    const stroke = note.duration < pulse / 8 ? pulse / 2 : Math.min(gate, note.duration);
+    // The short click and hiss samples have no resonant drum body.
+    // Compress their range gently without boosting the actual backbeat.
+    const colour = gesture.lyric === 'ka' || gesture.lyric === 'tsi';
+    const velocity = colour ? Math.min(.75, .9 * Math.sqrt(note.velocity)) : note.velocity;
     return {
       id: `vp-hit-${i + 1}`, start: note.start, duration: Math.min(until, stroke),
-      midi: gesture.midi, lyric: gesture.lyric, velocity: note.velocity, origin: 'arranged',
+      midi: gesture.midi, lyric: gesture.lyric, velocity, origin: 'arranged',
       sourceRef: note.sourceRef ?? note.id,
       ...(note.articulation === 'accent' ? { articulation: note.articulation } : {}),
     };
@@ -150,7 +164,7 @@ export function ensembleVP(
     color: '#847083',
     notes: strokes,
   };
-  const ornament = (n: NoteEvent) => n.midi === 42 || n.midi === 46;
+  const ornament = (n: NoteEvent) => n.midi === 42 || n.midi === 46 || n.midi === 37;
   const core = vp.notes.filter((n) => !ornament(n));
   const colour = vp.notes.filter(ornament);
   const min = { easy: 210, medium: 165, advanced: 115 }[options.difficulty];

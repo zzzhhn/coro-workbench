@@ -86,3 +86,46 @@ def test_two_bright_bands_need_recurring_decay_not_just_a_loud_transient(tmp_pat
     if expected:
         assert all(e['otherAttacks'] >= 3 for e in recovered)
         assert [e['start'] for e in events if e['midi'] == 38] == pytest.approx(accents, abs=.025)
+
+
+def varied_kit(tmp_path, bpm, *, decay=14, subdivisions=7, clicks=8, hats=7, offset=0):
+    beat = 60/bpm
+    audio = np.zeros(round(20*beat*RATE))
+    t = np.arange(round(.28*RATE))/RATE
+
+    def tone(hz, drop):
+        return np.sin(2*np.pi*hz*t) * np.exp(-drop*t)
+
+    def hit(at, body):
+        a = round(at*beat*RATE)
+        audio[a:a+len(t)] += body
+
+    for i in range(1, 11):
+        hit(i, .27*tone(846, 24) + .18*tone(6160, 44) + .087*tone(200, 58))
+        hit(i+2/3, .32*tone(58, 16) + .39*tone(210, 75))
+    for i in range(1, subdivisions+1):
+        hit(i+1/3, .024*(tone(2420, 92)+tone(7421, 92)))
+    for i in range(1, clicks+1):
+        hit(10+i, .09*tone(2368, 36))
+    for i in range(1, hats+1):
+        hit(10.5+i, .09*tone(6610, decay))
+    path = tmp_path/'varied.wav'
+    sf.write(path, audio, RATE)
+    return resolve_hits([], path, from_stem=True, grid={'bpm': bpm, 'offsetSeconds': offset})
+
+
+@pytest.mark.parametrize('bpm', [83, 100, 123])
+def test_isolated_colours_and_quiet_thirds_keep_the_recorded_clock(tmp_path, bpm):
+    events, info = varied_kit(tmp_path, bpm)
+    for midi, count, start in [(38, 10, 1), (36, 10, 1+2/3), (42, 7, 1+1/3), (37, 8, 11), (46, 7, 11.5)]:
+        times = [e['start'] for e in events if e['midi'] == midi]
+        assert times == pytest.approx([(i+start)*60/bpm for i in range(count)], abs=.018)
+    assert all(c['otherAttacks'] >= 3 for c in info['colours'])
+    assert not info['claimsInstrumentTruth']
+
+
+@pytest.mark.parametrize('params', [{'offset': .09}, {'subdivisions': 2}, {'subdivisions': 0}])
+def test_transient_and_recurrence_both_required_for_a_quiet_third(tmp_path, params):
+    events, info = varied_kit(tmp_path, 100, decay=65, clicks=2, **params)
+    assert not any(e['midi'] in (37, 46) for e in events)
+    assert not any(e.get('reason') == 'subdivision_transient' for e in info['recovered'])

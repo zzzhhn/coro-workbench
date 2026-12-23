@@ -45,9 +45,13 @@ def repeated_hit_grids(onsets, seconds_per_beat: float) -> dict[int, int]:
             # Protect an explicitly repeated short-long binary rhythm, too.
             if grid == 8 and cells not in ((0, 3), (0, 5)):
                 continue
-            last = previous.get((grid, cells))
-            if last is not None and beat - last <= 4:
-                result[beat] = result[last] = grid
-            previous[grid, cells] = beat
+            # A full triplet and a pair starting on the beat corroborate
+            # their shared subdivision. Both beats still have to fit the
+            # same grid independently (no mixed/staggered flams).
+            for cell in cells[1:]:
+                last = previous.get((grid, cell))
+                if last is not None and beat - last <= 4:
+                    result[beat] = result[last] = grid
+                previous[grid, cell] = beat
             break
     return result

@@ -62,7 +62,7 @@ def resolve_section(events: list[dict], directory: Path, grid: dict, duration: f
     if (hits or from_stems) and path.is_file():
         try:
             _verify_clock(path, duration)
-            resolved, info = (resolve_hits(hits, path, check, from_stem=True) if from_stems
+            resolved, info = (resolve_hits(hits, path, check, from_stem=True, grid=grid) if from_stems
                               else resolve_hits(hits, path, check))
             if info['status'] == 'measured' and resolved:
                 result = [e for e in result if not e['isDrum']] + resolved

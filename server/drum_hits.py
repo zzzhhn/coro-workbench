@@ -12,7 +12,7 @@ from scipy.spatial import cKDTree
 from .stem_signal import samples
 
 VERSION = 'stem-kit-hits-1'
-STEM_PROPOSAL_VERSION = 'drum-stem-attacks-3'
+STEM_PROPOSAL_VERSION = 'drum-stem-attacks-4'
 RATE, FPS = 24000, 200
 KICK = {35, 36}
 TOM = {41, 43, 45, 47, 48, 50}
@@ -127,7 +127,130 @@ def _repeated_noise(hits, report):
                        velocity=.65, evidenceOrigins=[STEM_PROPOSAL_VERSION])
 
 
-def _propose_stem_attacks(bands, ref, floor, report, check):
+def _stroke_colours(peaks, candidates, bands, floor, report, check):
+    """Distinguish a sustained hiss and a rim click from a shell.
+
+    Work only on independently measured transients, never a beat grid.
+    Repeated examples must agree on both the attack and the release. In
+    particular do not count a second hit as a long tail on the first.
+    """
+    known = {round(e['start']*FPS)+2: e for e in candidates}
+    voices = {37: [], 42: [], 46: []}
+    shells = 0
+    for i, frame in enumerate(peaks):
+        if i % 128 == 0:
+            check()
+        if frame < 15 or frame + 29 >= len(bands):
+            continue
+        event = known.get(frame)
+        if event and event['midi'] == 36:
+            continue
+        peak = bands[frame-3:frame+7].max(axis=0)
+        low, shell, mid, high = peak-floor
+        if low > -13 or shell > -9 or max(peak[2:]) < -64:
+            continue
+        rise = peak - np.percentile(bands[frame-15:frame-4], 75, axis=0)
+        decay = peak - np.median(bands[frame+9:frame+18], axis=0)
+        bright = peak[3] - peak[2]
+        if event and event['midi'] == 38 and mid >= -6 and shell >= -26 and min(rise[2:]) >= 10:
+            shells += 1
+        if (bright > 3 and high >= -17 and rise[3] >= 7 and 1 < decay[3] <= 12 and
+                (i+1 == len(peaks) or peaks[i+1]-frame > .165*FPS) and
+                peak[3] - bands[frame+7:frame+26, 3].min() <= 18):
+            late = peak[3] - np.median(bands[frame+18:frame+28, 3])
+            if 1 < late <= 18:
+                voices[46].append((frame, [max(-24, mid), high, decay[3], late]))
+        elif (event and event['midi'] == 38 and shell < -23 and mid >= -16 and high < -2 and rise[2] >= 10
+              and peak[2]-peak[1] >= 27 and bright <= -8 and 7 < decay[2] < 30):
+            voices[37].append((frame, [mid, max(-24, high), .6*decay[2], .5*np.clip(decay[3], 0, 25)]))
+        elif (not event and shell < -16 and mid > -19 and high > -20 and rise[2] > 8 and rise[3] > 10
+              and (i+1 == len(peaks) or peaks[i+1]-frame >= .12*FPS)
+              and decay[2] > 14 and decay[3] > 16 and bright >= -12):
+            voices[42].append((frame, [mid, high, .5*decay[2], .5*decay[3]]))
+    for midi, observations in voices.items():
+        # A weak snare is not a side stick just because it lacks bass.
+        # We need a contrasting body sound in the very same kit.
+        if len(observations) < 4 or (midi == 37 and shells < 8):
+            continue
+        shapes = [shape for _, shape in observations]
+        counts = cKDTree(shapes).query_ball_point(shapes, r=7, return_length=True)
+        for (frame, _), count in zip(observations, counts):
+            if count < 4:
+                continue
+            event = known.get(frame)
+            seconds = round((frame-2)/FPS, 4)
+            if event:
+                report.setdefault('colours', []).append(dict(seconds=seconds, fromMidi=event['midi'],
+                    toMidi=midi, otherAttacks=int(count)-1))
+                event['midi'] = midi
+            else:
+                report['recovered'].append(dict(seconds=seconds, midi=midi, reason='repeated_hat',
+                                                otherAttacks=int(count)-1))
+                candidates.append(dict(start=seconds, end=seconds+.01, midi=midi, program=128,
+                                       isDrum=True, velocity=.53, evidenceOrigins=[STEM_PROPOSAL_VERSION]))
+
+
+def _quiet_divisions(events, bands, floor, grid, report, check):
+    """Check for repeated quiet taps between stronger strokes.
+
+    A soft tick can be 20 dB below a backbeat in the same band. Use the
+    actual stronger attack as the clock. A subdivision pattern alone never
+    authorises a stroke and mixed beats remain on their original grid.
+    """
+    if not grid or not 65 <= grid['bpm'] <= 155 or not events or grid.get('confidence') == 0:
+        return
+    beat = 60 / grid['bpm']
+    tol = min(.036, .018/beat)
+    frames = {round(e['start']*FPS)+2: e for e in events}
+    times = sorted(frames)
+    occupied = np.array(times)
+    groups = {1: [], 2: []}
+    for i, where in enumerate(times):
+        if i % 128 == 0:
+            check()
+        at = (frames[where]['start'] - grid['offsetSeconds'])/beat
+        if abs(at-round(at)) > tol:
+            continue
+        here = (occupied[i+1:i+6] - where)/(FPS*beat)
+        if any(abs(t-round(t*3)/3) > .025 for t in here if t < 1 - tol):
+            continue
+        for cell in groups:
+            aim = where + round(cell*beat*FPS/3)
+            if aim < 12 or aim + 12 >= len(bands):
+                continue
+            peak = bands[aim-2:aim+3, 2:]
+            before = bands[aim-10:aim-4, 2:].mean(axis=0)
+            after = bands[aim+5:aim+12, 2:].mean(axis=0)
+            rise = peak - np.maximum(before, after)
+            edge, band = np.unravel_index(rise.argmax(), rise.shape)
+            k = int(aim + edge - 2)
+            delta = (k-where)/(beat*FPS)
+            if (abs(delta-cell/3) > .018 or abs(at+delta-round(at)-cell/3) > tol or
+                    peak[edge,band] < -64 or peak[edge,band]-floor[band+2] < -24 or rise[edge,band] < 6):
+                continue
+            if (bands[k-2:k+4, :2].max(axis=0)-floor[:2]).max() > -14:
+                continue
+            levels = peak.max(axis=0)-floor[2:]
+            # A dry click under a decaying cymbal may be just as bright
+            # in absolute level. Only the newly arrived energy votes.
+            midi = 37 if levels[0]-levels[1] > 6 or peak[:,1].max()-before[1] < 4 else 42
+            groups[cell].append((round(at), k, [*np.maximum(levels,-28), .5*min(24,rise[edge,band])], midi))
+    for cell, hits in groups.items():
+        for idx, (pulse, k, shape, midi) in enumerate(hits):
+            # The same colour must recur locally on independent beats.
+            near = hits[max(0, idx-12):idx+13]
+            peers = sum(0 < abs(j-pulse) <= 12 and np.linalg.norm(np.subtract(shape,s)) <= 8 for j, _, s, _ in near)
+            start_at = max(0, np.searchsorted(occupied, k)-1)
+            if peers < 2 or np.min(np.abs(occupied[start_at:start_at+2]-k)) < .1*FPS:
+                continue
+            start = round((k-2)/FPS, 4)
+            report['recovered'].append(dict(seconds=start, midi=midi, reason='subdivision_transient',
+                                            otherAttacks=int(peers), subdivision=cell))
+            events.append(dict(start=start, end=start+.01, midi=midi, program=128,
+                               isDrum=True, velocity=.45, evidenceOrigins=[STEM_PROPOSAL_VERSION]))
+
+
+def _propose_stem_attacks(bands, ref, floor, report, check, grid):
     """Seed only well-supported kick, snare and hat candidates from stem attacks."""
     peaks, _ = _attacks(bands, floor)
     candidates, bodies, noise = [], [], []
@@ -164,6 +287,8 @@ def _propose_stem_attacks(bands, ref, floor, report, check):
                                    for e in bodies)
         candidates.extend(bodies)
     candidates.extend(_repeated_noise(noise, report))
+    _stroke_colours(peaks, candidates, bands, floor, report, check)
+    _quiet_divisions(candidates, bands, floor, grid, report, check)
     return sorted(candidates, key=lambda e: e['start'])
 
 
@@ -368,7 +493,7 @@ def _limit_accents(events, bands):
     return result
 
 
-def resolve_hits(events: list[dict], path: Path, check=lambda: None, *, from_stem=False) -> tuple[list[dict], dict]:
+def resolve_hits(events: list[dict], path: Path, check=lambda: None, *, from_stem=False, grid=None) -> tuple[list[dict], dict]:
     """Keep independent simultaneous instruments; reconcile competing shell labels."""
     report = dict(version=VERSION, status='insufficient', withheld=[], shortened=[], measured=[], recovered=[],
                   claimsInstrumentTruth=False)
@@ -383,7 +508,7 @@ def resolve_hits(events: list[dict], path: Path, check=lambda: None, *, from_ste
         return events, report
     floor = np.maximum(ref, max(ref.max()-28, -75))
     if from_stem:
-        events = _propose_stem_attacks(bands, ref, floor, report, check)
+        events = _propose_stem_attacks(bands, ref, floor, report, check, grid)
         report.update(proposalVersion=STEM_PROPOSAL_VERSION, sourceCount=len(events), proposedEvents=events)
         if not events:
             return events, report

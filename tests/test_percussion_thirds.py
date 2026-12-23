@@ -42,6 +42,8 @@ def test_whole_stroke_pair_can_push_or_lay_back_without_changing_its_subdivision
 
 
 def test_no_spurious_triplet_from_stacks_far_recurrence_or_a_mixed_beat():
+    assert repeated_hit_grids([0, 1/3, 2/3, 2, 1/3+2], .5) == {0: 3, 2: 3}
+    assert repeated_hit_grids([0, 1/3, 2, 2/3+2], .5) == {}
     assert repeated_hit_grids([0, 0, 1/3, 1/3, 5, 5+1/3], .5) == {}
     assert repeated_hit_grids([0, 1/3, 1, 1+1/3, 1.5], .5) == {}
     assert repeated_hit_grids([0, 1/3, 2+1/3], .5) == {}
