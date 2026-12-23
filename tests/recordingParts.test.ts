@@ -60,6 +60,28 @@ function withPickup() {
 }
 
 describe('Scoring the voice and the band from a recording', () => {
+  it('detaches a repeated bass response only under a singer with a measured kick and backbeat', () => {
+    const source = recording();
+    source.source.analysis!.quality!.syllableVersion = 'vocal-syllables-1';
+    const [, , bass, kit] = source.parts;
+    for (const n of bass.notes) n.duration = n.start % 4 ? 2 : 1.5;
+    kit.notes = kit.notes.filter(n => n.start !== 4);
+    bass.notes[4].origin = 'manual';
+    bass.notes[6].slurTo = bass.notes[7].id;
+    const before = structuredClone(source);
+    const p = arrange(source, 2);
+    const line = p.parts.find(v => v.role === 'bass')!.notes;
+    expect(line.map(n => n.start)).toEqual(bass.notes.map(n => n.start));
+    expect(line.every((n, i) => (n.midi! - 2 - bass.notes[i].midi!) % 12 === 0)).toBe(true);
+    expect(line.slice(0, 2).map(n => n.duration)).toEqual([1.25, 1.5]);
+    expect(line.slice(2, 8).map(n => n.duration)).toEqual([1.5, 2, 1.5, 2, 1.5, 2]);
+    expect(source).toEqual(before);
+    line[0].duration = 1;
+    p.arrangement!.locks = [{first:1,last:1}];
+    const again = generateArrangementVersion(source,p.arrangement!.options,p).project;
+    expect(again.parts.find(v => v.role === 'bass')!.notes[0]).toEqual(line[0]);
+  });
+
   it.each(['free', 'linked', 'manual', 'source', 'locked', 'no room'])('gives a recorded answer space before a tenor pickup (%s)', state => {
     const source = recording();
     source.source.analysis!.quality!.syllableVersion = 'vocal-syllables-1';

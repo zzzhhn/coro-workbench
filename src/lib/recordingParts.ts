@@ -434,6 +434,60 @@ function settleVoices(p: ScoreProject, flexible: Map<NoteEvent, number>) {
   if (delayed) p.arrangement!.report.changes.push('有 ' + delayed + ' 处伴唱在主唱或答句收音后进入，避免声部交叉或半音相撞。');
 }
 
+// On a repeated syncopated riff, let the mouth close on the last quarter
+// of each long syllable. The instrument can keep ringing. Work on the
+// finished bass so all voicings still account for the full source gate.
+function releaseBass(source: ScoreProject, p: ScoreProject, bass: ScorePart, protectedSpans: Span[]) {
+  const { options, report } = p.arrangement!;
+  const kit = source.parts.find(v => v.role === 'percussion' && v.id === options.vpSourceId);
+  const singer = p.parts.find(v => v.id === 'voice-b' && v.role === 'bass');
+  if (!kit || !singer || kit.roleSource === 'manual' || bass.roleSource === 'manual' || options.bassDevelopment) return;
+  const fixed = new Set([...bass.notes, ...singer.notes].flatMap(n => [n.tieTo, n.slurTo]));
+  const byBar = (part: ScorePart) => {
+    const bars = Array.from({length: p.measures}, () => [] as Pitch[]);
+    for (const n of part.notes.filter(pitched)) bars[Math.floor(n.start / 4)]?.push(n);
+    return bars;
+  };
+  const drums = byBar(kit), sourceNotes = byBar(bass);
+  const vocal = new Set(source.parts.find(v => v.id === options.leadPartId)?.notes.filter(pitched)
+    .map(n => Math.floor(n.start / 4)));
+  const patterns = new Map<string, Pitch[][]>();
+  for (const [bar, notes] of byBar(singer).entries()) {
+    if (!vocal.has(bar)) continue;
+    const start = bar * 4;
+    const strokes = drums[bar].filter(n => n.velocity >= .5 && n.origin === 'transcribed');
+    if (!strokes.some(n => n.midi === 36 && n.start === start) || !strokes.some(n => n.midi === 38)) continue;
+    if (notes[0]?.start !== start || notes.filter(n => n.duration >= 1.25).length < 2 ||
+        !notes.some(n => Math.abs(n.start - Math.floor(n.start) - .5) <= .125)) continue;
+    const origin = sourceNotes[bar];
+    if (origin.length !== notes.length || origin.some((n, i) => n.origin !== 'transcribed' || n.lyric ||
+        !plain(n) || fixed.has(n.id) || Math.abs(n.start - notes[i].start) > .125 ||
+        (n.midi + options.transpose - notes[i].midi) % 12)) continue;
+    // Use the contour and rough pulse to recognise repeats, never to
+    // replace the local pitches, attacks or an existing breathing rest.
+    const key = notes.map(n => Math.round((n.start - start) * 2) + ':' + (n.midi - notes[0].midi)).join(',');
+    const group = patterns.get(key) ?? [];
+    group.push(notes);
+    patterns.set(key, group);
+  }
+  let count = 0;
+  for (const bars of patterns.values()) {
+    if (bars.length < 2) continue;
+    for (const n of bars.flat()) {
+      if (n.duration < 1.25 || n.duration > 3.25 || n.origin !== 'arranged' || n.vocalTask || n.sourceRef ||
+          !/^groove-b-\d+$/.test(n.id) || !plain(n) || fixed.has(n.id) || n.articulation ||
+          (n.lyric !== 'Dum' && n.lyric !== 'dn') ||
+          !Number.isInteger(n.start * 16) || protectedSpans.some(r => intersects(n, r))) continue;
+      const release = Math.round(4 * n.start + 3 * n.duration) / 4;
+      if (release <= n.start || release >= end(n)) continue;
+      n.duration = release - n.start;
+      n.lyric = n.lyric === 'Dum' ? 'Dm' : 'dm';
+      count++;
+    }
+  }
+  if (count) report.changes.push('Bass 在重复切分里提前收住 ' + count + ' 个长音，给鼓点和下一次咬字留空。');
+}
+
 export function writeRecordingParts(source: ScoreProject, p: ScoreProject, protectedSpans: Span[] = []) {
   const { options } = p.arrangement!;
   if (!hasSyllablePhrasing(p) || options.engine !== 'groove' || options.groovePhrasing !== 'pulse' ||
@@ -450,6 +504,7 @@ export function writeRecordingParts(source: ScoreProject, p: ScoreProject, prote
     openingRhythm(source, p, first, protectedSpans);
   }
   if (!band.bass) return;
+  releaseBass(source, p, band.bass, protectedSpans);
   const bars = bandPhrases(source, p, band.bass);
   if (bars.filter(b => b.offbeats.length > 0).length < 3) return;
   upperAnswers(source, p, lead, protectedSpans);
