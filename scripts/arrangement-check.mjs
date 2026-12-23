@@ -107,7 +107,7 @@ try {
     throw new Error('原谱改变或编配校验失败。');
   const { parts } = project;
   const layers = currentVocalLayers(source, lead);
-  const tasks = ['countervoice', 'recorded-lead', 'lead-response', 'recorded-harmony', 'upper-answer', 'inner-pulse'];
+  const tasks = ['countervoice', 'recorded-lead', 'lead-response', 'recorded-harmony', 'upper-answer', 'inner-pulse', 'opening-call'];
   const roles = Object.fromEntries(tasks.map((task) => [
     task, parts.reduce((n, part) => n + part.notes.filter(event => event.vocalTask === task).length, 0),
   ]));

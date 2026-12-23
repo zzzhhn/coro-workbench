@@ -1,4 +1,4 @@
-import { hasSyllablePhrasing } from './leadRelay';
+import { hasSyllablePhrasing, relayLead } from './leadRelay';
 import { currentUpperTurns, vocalAnchorsMatch } from './independentVocals';
 import { recordingBasis } from './recordingArrangement';
 import { writeDetachedChords } from './recordingComping';
@@ -143,44 +143,72 @@ function pickup(source: ScoreProject, p: ScoreProject, cue: NoteEvent[], protect
   report.changes.push('低音进来前，按伴唱和鼓共同出现的节奏为中声部写了轮答。');
 }
 
-// The sound of the exposed pickup continues behind the opening melody.
-// We write unpitched mouth sounds in a free part. The vowel, colour and
-// duration are choices for the choir, not transcribed speech or harmonies.
-function openingRhythm(source: ScoreProject, p: ScoreProject, first: number, protectedSpans: Span[]) {
+// Re-check the rests as well as both measured lines before assigning
+// unpitched calls. Only the attack times come from the recording.
+export function currentOpeningPulses(source: ScoreProject, first: number) {
   const data = source.source.analysis?.openingRhythm, grid = source.source.analysis?.rhythm;
   const opening = source.parts.find(v => v.id === 'vocal-opening');
   const guide = source.parts.find(v => v.id === data?.backingPartId && v.role === 'harmony');
-  const part = p.parts.find(v => v.id === 'voice-s2' && v.role === 'harmony');
-  if (!part || !opening?.notes.length || !guide?.notes.length || guide.roleSource === 'manual' ||
+  if (!opening?.notes.length || opening.roleSource === 'manual' || !guide?.notes.length || guide.roleSource === 'manual' ||
       data?.version !== 'opening-rhythm-1' || !grid || data.bpm !== grid.bpm || data.bpm !== source.tempo ||
       data.offsetSeconds !== grid.offsetSeconds || !Number.isFinite(data.offsetSeconds) || data.until !== first ||
       !Array.isArray(data.pulses) || data.pulses.length < 6 || data.pulses.length > 128 ||
       !vocalAnchorsMatch(opening.notes, data.opening, 0, first) ||
       !vocalAnchorsMatch(guide.notes, data.backing, 0, first)) return;
-  const range = p.arrangement!.options.ensemble?.ranges?.S ?? part.range;
   const start = Math.min(...opening.notes.map(n => n.start));
-  if (!range || guide.notes.some(n => n.start < first && (n.origin !== 'transcribed' || n.lyric || !plain(n)))) return;
-  const window = { start, end: first };
-  const kept = roomInPads(part, window, protectedSpans);
-  if (!kept) return;
-  const line: NoteEvent[] = [];
+  if ([...opening.notes, ...guide.notes].some(n => n.start < first && (n.origin !== 'transcribed' || n.lyric || !plain(n)))) return;
+  const pulses: { start: number; duration: number; accent: boolean }[] = [];
   for (const pulse of data.pulses) {
     if (!pulse || !Number.isInteger(pulse.start * 4) || pulse.start <= start || pulse.start >= first ||
         !Number.isInteger(pulse.sourceStartMs) || pulse.sourceStartMs < 0 || typeof pulse.accent !== 'boolean' ||
         !(pulse.distance >= 0 && pulse.distance <= 7) ||
         Math.abs(pulse.sourceStartMs / 1000 - (grid.offsetSeconds + pulse.start * 60 / grid.bpm)) > .08 ||
-        (line.length && pulse.start - line.at(-1)!.start < 1)) return;
+        (pulses.length && pulse.start - pulses.at(-1)!.start < 1)) return;
     const duration = Math.min(first - pulse.start, pulse.accent ? .5 : .25);
     if (duration < .25) continue;
-    line.push({ id: 'opening-pulse-' + line.length, origin: 'arranged', vocalTask: 'inner-pulse',
-      midi: Math.round((range[0] + range[1]) / 2), start: pulse.start, duration,
-      velocity: pulse.accent ? .53 : .43, lyric: pulse.accent ? 'Eh-weh' : 'Eh', vocalDelivery: 'spoken' });
+    pulses.push({ start: pulse.start, duration, accent: pulse.accent });
   }
-  const joined = kept.concat(line).sort(order);
-  if (!line.length || !singable(p, part, joined, window)) return;
-  part.notes = joined;
-  p.arrangement!.report.changes.push(part.shortName + ' 在前奏高声线下接过反拍。' + line.length +
-    ' 个起音来自伴唱分轨，衬词和长短可按排练调整。');
+  if (pulses.length >= 6) return { start, pulses };
+}
+
+function openingRhythm(source: ScoreProject, p: ScoreProject, first: number, protectedSpans: Span[]) {
+  const guide = currentOpeningPulses(source, first);
+  if (!guide) return;
+  const { start, pulses } = guide;
+  const window = { start, end: first };
+  const { options, report } = p.arrangement!;
+  const { seconds } = scoreClock(p);
+  // A long response can become the other half of a spoken pickup. Let
+  // one singer answer the high figure and the partner take the downbeat.
+  const pickup = p.parts.filter(v => v.role === 'lead').flatMap(v => v.notes)
+    .filter(n => n.start >= first && n.start < first+4 && n.velocity > 0).sort(order);
+  const relay = options.ensemble?.Solo === 2 && !options.trimIntroBars && first-start >= 8 && first-pulses.at(-1)!.start <= 2 &&
+    pickup.length >= 2 && pickup[0].start === first && pickup.slice(0, 2).every(n => n.vocalDelivery === 'spoken');
+  // With no measured duets the relay would otherwise run only after
+  // writing the sections. Do not force a split in a one-phrase tune.
+  if (relay) relayLead(p);
+  const solos = p.parts.filter(v => v.role === 'lead');
+  const answer = relay && solos.length === 2 && solos.find(v => v.notes.every(n =>
+    seconds(n.start) - seconds(first) >= MIN_BREATH_SECONDS));
+  const section = p.parts.find(v => v.id === 'voice-s2' && v.role === 'harmony');
+  for (const part of [answer, section]) {
+    if (!part) continue;
+    const solo = part.role === 'lead';
+    const range = options.ensemble?.ranges?.[solo ? 'Solo' : 'S'] ?? part.range;
+    const kept = roomInPads(part, window, protectedSpans);
+    if (!range || !kept) continue;
+    const line = pulses.map(({start, duration, accent}, i): NoteEvent => ({
+      id: 'opening-pulse-' + i, origin: 'arranged', vocalTask: solo ? 'opening-call' : 'inner-pulse',
+      midi: Math.round((range[0] + range[1]) / 2), start, duration,
+      velocity: accent ? .53 : .43, lyric: accent ? 'Eh-weh' : 'Eh', vocalDelivery: 'spoken',
+    }));
+    const joined = kept.concat(line).sort(order);
+    if (!singable(p, part, joined, window)) continue;
+    part.notes = joined;
+    report.changes.push(part.shortName + ' 在前奏高声线下接过反拍。' + line.length +
+      ' 个起音来自伴唱分轨，衬词和长短可按排练调整。');
+    return;
+  }
 }
 
 // A short bend heard over an independent line can suggest a section

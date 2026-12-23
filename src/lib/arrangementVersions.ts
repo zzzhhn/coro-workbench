@@ -7,6 +7,7 @@ import { fitRanges, reviseInPlace } from './arrangementFeedback';
 import { validEnsemble } from './arrangementEngines';
 import { recordingBasis, type RecordingBasis } from './recordingArrangement';
 import { currentVocalLayers } from './independentVocals';
+import { currentOpeningPulses } from './recordingParts';
 import { additionalSolo } from './vocalDelivery';
 import { beatsPerBar, newId, validateProject } from './music';
 import { audioLeadOwnership, heldLeadTrackId, leadNotesForPolicy, noEligibleLeadMessage, omitLeadInterval } from './leadOwnership';
@@ -268,16 +269,27 @@ function verifyDraft(source: ScoreProject, project: ScoreProject, current?: Scor
   if (o.vocalWriting === 'ensemble-2') {
     const evidence = currentVocalLayers(source,material).filter(p => p.kind === 'duet')
       .flatMap(p => p.notes.map(n => ({...n, held:p.branch === 'stereo'})));
+    const opening = currentOpeningPulses(source, Math.min(...material.notes.map(n => n.start)));
+    const unused = new Map(opening?.pulses.map(c => [c.start, c.duration]));
     const seen = new Set<string>();
     for (const part of project.parts.filter(p => p.role === 'lead')) {
       for (const n of part.notes.filter(additionalSolo)) {
         if (meta.locks?.some(l => n.start < l.last*bar && n.start+n.duration > (l.first-1)*bar)) continue;
-        const event = evidence.find(e => e.id === n.sourceRef);
         const i = Math.floor(n.start/bar);
         const measure = map[i];
-        if (!event || !measure || seen.has(event.id) || !sounding(n) || event.held !== (n.vocalTask === 'recorded-lead') ||
+        if (!measure) throw Error('领唱交接处缺少对应的原谱小节。');
+        const at = n.start + (measure-1-i)*bar;
+        if (n.vocalTask === 'opening-call') {
+          if (n.origin !== 'arranged' || n.sourceRef !== undefined || n.vocalDelivery !== 'spoken' ||
+              !sounding(n) || unused.get(at) !== n.duration)
+            throw Error('前奏反拍与录音节奏不一致，请核对领唱交接。');
+          unused.delete(at);
+          continue;
+        }
+        const event = evidence.find(e => e.id === n.sourceRef);
+        if (!event || seen.has(event.id) || !sounding(n) || event.held !== (n.vocalTask === 'recorded-lead') ||
             n.midi !== event.midi + o.transpose || n.vocalDelivery === 'spoken' ||
-            Math.abs(n.start + (measure-1-i)*bar - event.start) > 1e-5 ||
+            Math.abs(at - event.start) > 1e-5 ||
             Math.abs(n.duration - event.duration) > 1e-5)
           throw Error('叠唱与录音候选不一致，请核对声线和位置。');
         seen.add(event.id);
@@ -313,7 +325,7 @@ function verifyDraft(source: ScoreProject, project: ScoreProject, current?: Scor
 }
 
 // Preserve the complete source line even when it is singing an answer.
-// Observed overlays have their own identity and timing checks above.
+// Recorded overlays and newly written calls have separate checks above.
 function leadLine(project: ScoreProject) {
   return project.parts.filter(p => p.role === 'lead').flatMap(p => p.notes)
     .filter(n => project.arrangement?.options.vocalWriting !== 'ensemble-2' || !additionalSolo(n));

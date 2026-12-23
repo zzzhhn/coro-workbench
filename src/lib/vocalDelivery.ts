@@ -3,7 +3,7 @@ import type { NoteEvent, ScorePart } from './types';
 // Origin and musical role can disagree. A held melody recovered after
 // separation is additional to the source, but can lead over a shorter answer.
 export function additionalSolo(n: NoteEvent) {
-  return n.vocalTask === 'countervoice' || n.vocalTask === 'recorded-lead';
+  return n.vocalTask === 'countervoice' || n.vocalTask === 'recorded-lead' || n.vocalTask === 'opening-call';
 }
 
 export function supportingSolo(n: NoteEvent) {

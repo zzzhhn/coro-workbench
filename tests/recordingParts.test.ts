@@ -151,6 +151,37 @@ describe('Scoring the voice and the band from a recording', () => {
     expect(answer()).toEqual([]);
   });
 
+  it('lets the free singer answer a spoken count-in without claiming new melody notes', () => {
+    const source = withPickup();
+    const [lead, backing, , , opening] = source.parts;
+    for (const n of lead.notes.slice(0, 2)) n.vocalDelivery = 'spoken';
+    const pulses = [8.5, 9.5, 10.5, 11.5, 12.5, 14.5, 15.5].map((start, i) => ({
+      start, sourceStartMs: Math.round(start * 60000 / source.tempo), distance: 3, accent: i % 2 === 0,
+    }));
+    source.source.analysis!.openingRhythm = { version: 'opening-rhythm-1', until: 16,
+      backingPartId: backing.id, bpm: source.tempo, offsetSeconds: 0,
+      opening: structuredClone(opening.notes), backing: structuredClone(backing.notes), pulses };
+    const initial = structuredClone(source);
+    const draft = arrange(source, -2);
+    const part = draft.parts.find(p => p.notes.some(n => n.vocalTask === 'opening-call'))!;
+    expect(part?.role).toBe('lead');
+    const calls = part.notes.filter(n => n.vocalTask === 'opening-call');
+    expect(calls.map(n => n.start)).toEqual(pulses.map(n => n.start));
+    expect(calls.every(n => !n.sourceRef && n.vocalDelivery === 'spoken' && n.origin === 'arranged')).toBe(true);
+    expect(part.notes.some(n => n.start === 16)).toBe(false);
+    expect(choir(draft).some(n => n.vocalDelivery === 'spoken' && n.start < 16)).toBe(false);
+    expect(source).toEqual(initial);
+    expect(validateProject(draft)).toEqual([]);
+    const again = generateArrangementVersion(source, draft.arrangement!.options, draft).project;
+    expect(musicalContent(again)).toBe(musicalContent(draft));
+    calls[0].lyric = 'ha';
+    draft.arrangement!.locks = [{ first: 3, last: 3 }];
+    const locked = generateArrangementVersion(source, draft.arrangement!.options, draft).project;
+    expect(locked.parts.find(v => v.id === part.id)!.notes).toContainEqual(calls[0]);
+    pulses[1].sourceStartMs += 200;
+    expect(arrange(source).parts.flatMap(v => v.notes).some(n => n.vocalTask === 'opening-call')).toBe(false);
+  });
+
   it.each(['old', 'edit', 'link', 'range', 'no bass'] as const)('leaves the complete figure on the source when it cannot be seated (%s)', mode => {
     const source = withPickup();
     const intro = source.parts.at(-1)!.notes;

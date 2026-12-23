@@ -87,7 +87,8 @@ export interface NoteEvent {
    * Kept through edits; inserted notes have none. Not written to MusicXML/MIDI export. */
   sourceRef?: string;
   /** An additional line never stands in for a missing note of the tune. */
-  vocalTask?: 'countervoice' | 'recorded-lead' | 'lead-response' | 'recorded-harmony' | 'upper-answer' | 'inner-pulse';
+  vocalTask?: 'countervoice' | 'recorded-lead' | 'lead-response' | 'recorded-harmony' | 'upper-answer' | 'inner-pulse'
+    | 'opening-call';
 }
 
 /** A symbol placed on a specific staff, in quarter-note beats. */
