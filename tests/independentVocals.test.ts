@@ -25,7 +25,7 @@ const line = (p: ScoreProject) =>
 const tune = (p: ScoreProject) => line(p).filter((n) => n.vocalTask !== 'countervoice');
 const extra = (p: ScoreProject) => line(p).filter((n) => n.vocalTask === 'countervoice');
 const shape = (line: NoteEvent[]) => line.map((n) => [n.start, n.duration, n.midi, n.lyric, n.vocalDelivery]);
-const end = (n: NoteEvent) => n.start + n.duration;
+const end = (n: Pick<NoteEvent, 'start' | 'duration'>) => n.start + n.duration;
 const clone = <T>(value: T) => JSON.parse(JSON.stringify(value)) as T;
 
 function write(p: ScoreProject, members = roster) {
