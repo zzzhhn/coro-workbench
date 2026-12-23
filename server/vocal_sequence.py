@@ -198,8 +198,18 @@ def _steps(f, line):
             continue
         if n.end-i > 3 and f.raw[MIX, i] and abs(f.raw[MIX, i]-a) >= .6:
             continue
-        if b-a == 1 and contrast < 10 and (min(first, second) < 8 or rise < 6 or abs(x-y) < .65):
-            continue
+        if b-a == 1 and contrast < 10:
+            if min(first, second) < 8 or abs(x-y) < .65:
+                continue
+            if rise < 6:
+                # Two narrow, sustained pitch centres can survive a very
+                # soft reattack. An ordinary scoop crosses both centres
+                # but does not stay on each of them on both clocks.
+                at_pitch = abs(f.voiced[:2, i:i+2]-np.array([a, b])[:, None]) < .35
+                if (not witness or np.min(at_pitch.mean(axis=2)) < .75
+                        or min(f.activity[:2, i+1]) < 4 or min(f.novel[:2, i+1]) < 5
+                        or abs(f.peak[MIX, i+1]-f.peak[LEAD, i+1]) > .035):
+                    continue
         if not witness and ((rise < 4.5 and contrast < 8) or (abs(x-a) > .45 and contrast < 10)):
             continue
         if abs(x-a) > .45 and np.max(abs(f.core[:, i]-x)) < .5:
@@ -427,6 +437,7 @@ def propose(field, notes, clock, check, *, recovered=frozenset(), foreground_onl
     _delivery(field, line)
     vocal_articulation.percussive_words(field, line)
     vocal_articulation.spoken_returns(field, line, clock)
+    vocal_articulation.spoken_pickups(field, line, clock)
     vocal_articulation.reopen_attacks(field, line, clock, recovered)
     _steps(field, line)
     _crossings(field, line)
@@ -437,5 +448,6 @@ def propose(field, notes, clock, check, *, recovered=frozenset(), foreground_onl
     _same_note(field, line)
     _answer(field, line, peers, costs)
     vocal_articulation.refine(field, line)
+    vocal_articulation.close_phrases(field, line, clock)
     _confirm_returns(field, line, peers, costs, recovered)
     return line

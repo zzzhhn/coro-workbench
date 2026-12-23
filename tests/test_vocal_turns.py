@@ -195,3 +195,133 @@ def test_reopened_attacks_have_disjoint_sources_and_their_actual_releases(case):
     assert [r['sourceIds'] for r in rows] == [['tone-0'], ['tone-1'], ['tone-2'], ['response']]
     assert [r['sourceEndSeconds'] for r in rows[:3]] == [e['end'] for _, e in events]
     assert rows[-1]['sourceStartSeconds'] == clock[-1]['sourceStartSeconds']
+
+
+@pytest.mark.parametrize('issue', ['', 'breath', 'backing', 'voiced', 'overlap', 'music', 'single attack'])
+def test_a_percussive_pickup_needs_its_own_onset_and_an_established_spoken_phrase(issue):
+    f = grid(.13)
+    notes = [dict(id='prior', midi=50, start=.25, duration=.5)]
+    notes += [dict(id=str(j), midi=58+j, start=(9+j)/4, duration=.25, vocalDelivery='spoken') for j in range(4)]
+    rows = [dict(noteId=n['id'], sourceIds=[n['id']], sourceStartSeconds=f.t[round(n['start']*4)],
+                 sourceEndSeconds=f.t[round((n['start']+n['duration'])*4)]) for n in notes]
+    f.novel[:2, 8:10] = 10
+    f.activity[:2, 8:10] = 17
+    f.curve[:2, 8, 1] = 12
+    f.curve[BACKING, 8, 5] = -30
+    f.voiced[:2, 9] = 58
+    if issue == 'breath':
+        f.curve[LEAD, 8, 1] = 1
+    if issue == 'backing':
+        f.activity[BACKING, 8] = 20
+    if issue == 'voiced':
+        f.voiced[MIX, 8] = 58
+    if issue == 'overlap':
+        rows[0]['sourceEndSeconds'] = f.t[8]+.01
+    if issue == 'music':
+        del notes[3]['vocalDelivery']
+    if issue == 'single attack':
+        f.novel[LEAD, 9] = 1
+    f.core = f.voiced[:, :, 0].copy()
+    line = Line(notes)
+    articulation.spoken_pickups(f, line, rows)
+    if issue:
+        assert 8 not in line.slots
+        return
+    revised, clock, changes = vocal_syllables._emit(f, line, {n['id']: n for n in notes}, {r['noteId']: r for r in rows})
+    assert len(revised) == 6 and revised[1]['vocalDelivery'] == 'spoken'
+    assert clock[1]['sourceIds'] == [] and clock[1]['sourceStartSeconds'] == f.peak[MIX, 8]
+    assert clock[1]['sourceEndSeconds'] <= clock[2]['sourceStartSeconds']
+    assert changes[0]['reason'] == 'spoken-pickup'
+
+
+@pytest.mark.parametrize('case', ['held', 'scoop', 'weak', 'different', 'slur', 'delayed'])
+def test_soft_step_needs_two_settled_centres_and_two_synchronous_tracks(case):
+    from server.vocal_sequence import _steps
+
+    f = grid(.13)
+    notes = [dict(id=str(j), start=j/4, duration=.5 if j == 6 else .25, midi=67) for j in range(3, 12) if j != 7]
+    f.voiced[:2, 6] = 66
+    f.voiced[:2, 7] = 67
+    f.core = f.voiced[:, :, 0].copy()
+    f.activity[:2, 7] = 5
+    f.novel[:2, 7] = 6
+    f.raw[:2, 6] = 66.5
+    if case == 'scoop':
+        f.voiced[:2, 6] = np.linspace(65.4, 66.6, 12)
+    if case == 'different':
+        f.voiced[LEAD, 7] = 69
+    if case == 'weak':
+        f.activity[MIX, 7] = 1
+    if case == 'slur':
+        notes[1]['slurTo'] = '8'
+    if case == 'delayed':
+        f.peak[LEAD, 7] += .07
+    line = Line(notes)
+    _steps(f, line)
+    if case == 'held':
+        assert [(line.slots[j].midi, line.slots[j].end) for j in (6, 7)] == [(66, 7), (67, 8)]
+    else:
+        assert 7 not in line.slots and line.slots[6].end == 8
+
+
+@pytest.mark.parametrize('case', ['step', 'tied', 'late', 'no lead', 'no gate', 'other note', 'different tail'])
+def test_a_gap_in_a_shortened_mixed_vowel_still_requires_an_isolated_note(case):
+    f = grid(.125)
+    notes = [dict(id='first', start=1., midi=56, duration=1.), dict(id='last', start=2., midi=60, duration=1.)]
+    rows = [dict(noteId=n['id'], sourceIds=[n['id']], sourceStartSeconds=n['start']*.5,
+                 sourceEndSeconds=n['start']*.5+.5) for n in notes]
+    f.voiced[:2, 5] = 56
+    f.voiced[:2, 6] = 57
+    f.raw[LEAD, 6] = 57
+    f.core = f.voiced[:, :, 0].copy()
+    f.novel[:2, 6] = 9
+    witness = dict(start=f.t[6]+.01, end=f.t[8]-.01, midiFloat=57)
+    f.witnesses = lambda slot, *_: [('lead-9', witness)] if slot == 6 and case != 'no gate' else []
+    if case == 'tied':
+        notes[0]['tieTo'] = 'last'
+    if case == 'late':
+        witness['start'] += .08
+    if case == 'no lead':
+        f.voiced[LEAD, 6] = 0
+    if case == 'other note':
+        f.raw[MIX, 7] = 59
+    if case == 'different tail':
+        rows[0]['sourceEndSeconds'] = f.t[6]
+    line = Line(notes)
+    if case != 'tied':
+        line.put(4, 56, 6, 'vowel-release')
+    articulation.close_phrases(f, line, rows)
+    if case != 'step':
+        assert 6 not in line.slots
+        return
+    revised, timing, _ = vocal_syllables._emit(f, line, {n['id']: n for n in notes}, {r['noteId']: r for r in rows})
+    assert [n['midi'] for n in revised] == [56, 57, 60]
+    assert timing[1]['sourceIds'] == ['lead-9'] and timing[1]['sourceEndSeconds'] == witness['end']
+    assert timing[0]['sourceEndSeconds'] == timing[1]['sourceStartSeconds'] == witness['start']
+
+
+@pytest.mark.parametrize('shorten', [True, False])
+@pytest.mark.parametrize('case', ['match', 'slur', 'new gate', 'no evidence', 'stale'])
+def test_short_vowel_releases_need_both_voicing_and_an_independent_clock(shorten, case):
+    f = grid(.14)
+    length = 2 if shorten else 1
+    notes = [dict(id='head', start=1, midi=60, duration=length/4),
+             dict(id='next', start=(5+length)/4, midi=62, duration=.25)]
+    t = f.t[4]
+    rows = [dict(noteId='head', sourceIds=['word'], sourceStartSeconds=t,
+                 sourceEndSeconds=t+(.15 if shorten else .28))]
+    f.voiced[:2, 4] = 60
+    f.voiced[:2, 5, :2] = 0 if shorten else 60
+    witness = dict(start=t, end=t+.28, midiFloat=60.1)
+    f.witnesses = lambda *_: [('lead-2', witness)]
+    if case == 'slur':
+        notes[0]['slurTo'] = 'next'
+    if case == 'new gate':
+        f.raw[LEAD, 5] = 60
+    if case == 'no evidence':
+        f.voiced[LEAD, 4] = 0
+    if case == 'stale':
+        rows[0]['sourceStartSeconds'] -= .2
+    line = Line(notes)
+    articulation.close_phrases(f, line, rows)
+    assert line.slots[4].end == 4 + (3-length if case == 'match' else length)

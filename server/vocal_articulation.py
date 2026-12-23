@@ -66,6 +66,44 @@ def spoken_returns(f, line, clock):
                      key=word.key if word else None, spoken=True)
 
 
+def spoken_pickups(f, line, clock):
+    """An unpitched attack can precede a rapid run of measured speech.
+
+    A breath alone is not a word. Look for a separate strong dip and
+    consonant on both tracks, then a fresh attack at the spoken downbeat.
+    No decoded pitch, lexical content or extra harmony is attributed to it.
+    """
+    if f.step > .18:
+        return
+    notes = line.ordered()
+    time = {r['noteId']: r for r in clock}
+    for j, prior in enumerate(notes[:-4]):
+        group = notes[j+1:j+5]
+        first = group[0]
+        if (prior.spoken or first.start-prior.end < 3 or any(n.reason for n in group[:3])
+                or any(not n.spoken or n.start % 1 or n.key not in time
+                       or n.key in line.linked or not time[n.key]['sourceIds'] for n in group)
+                or any(n.end != m.start or not 1 <= n.end-n.start <= 2 for n, m in zip(group, group[1:]))):
+            continue
+        i = int(first.start)-1
+        if (i < 1 or i in line.reserved or i+1 >= len(f.t) or np.any(f.raw[:, i]) or np.any(f.voiced[:, i])
+                or max(f.activity[BACKING, i:i+2]) > 4 or f.curve[BACKING, i, 5] > -18):
+            continue
+        peak = f.peak[MIX, i]
+        if (peak < 0 or any(r['sourceEndSeconds'] > peak-f.step for r in clock
+                           if r['sourceStartSeconds'] < time[first.key]['sourceStartSeconds']) or
+                not .8*f.step <= time[first.key]['sourceStartSeconds']-peak <= 1.6*f.step
+                or abs(peak-f.peak[LEAD, i]) > .025 or abs(peak-f.t[i]) > .4*f.step
+                or min(f.activity[:2, i]) < 14 or min(f.curve[:2, i, 1]) < 8
+                or min(f.curve[:2, i, 5]) < -12 or min(f.novel[:2, i]) < 7
+                or min(f.activity[:2, i+1]) < 8 or min(f.novel[:2, i+1]) < 8
+                or min((f.voiced[:2, i+1] > 0).sum(axis=1)) < 5):
+            continue
+        # The editable x note requires a staff position; use the adjacent
+        # word's position. The measured attack has no pitch or decoder ID.
+        line.put(i, first.midi, i+1, 'spoken-pickup', spoken=True)
+
+
 def percussive_words(f, line):
     """A burst of consonants with fleeting, moving vowels between them.
 
@@ -355,6 +393,59 @@ def _releases(f, line, *, foreground_only=False):
             n.end = i + release
             if not n.reason:
                 n.reason = 'vowel-release'
+
+
+def close_phrases(f, line, clock):
+    """Resolve holes left by a shortened gate against the two source clocks.
+
+    The isolated singer can carry a vowel across an unrelated backing
+    consonant or have a second, moving note under one mixed event. Require
+    the isolated event itself and local voicing; a rest alone is no cue.
+    """
+    rows = {r['noteId']: r for r in clock}
+    notes = line.ordered()
+    for n, after in zip(notes, notes[1:]):
+        if (n.spoken or after.spoken or n.reason not in ('', 'inflection', 'vowel-release')
+                or n.start % 1 or n.end % 1 or after.start % 1 or after.key in line.linked
+                or n.key not in rows or n.key in line.fragments or n.key in line.joined):
+            continue
+        i, j, k = map(int, (n.start, n.end, after.start))
+        row = rows[n.key]
+        if (k >= len(f.t) or not line.reserved.isdisjoint(range(i, k)) or not row['sourceIds']
+                or abs(row['sourceStartSeconds']-f.t[i]) > .6*f.step):
+            continue
+        # A final consonant can last as long as the pitched syllable. Keep
+        # the source clock intact and give the singer the actual release.
+        if (j-i == 2 and k-j >= 1 and row['sourceEndSeconds'] <= f.t[i]+1.3*f.step
+                and not np.any(f.voiced[:2, i+1]) and not np.any(f.raw[:2, i+1])
+                and min(np.sum(f.voiced[:2, i] > 0, axis=1)) >= 5):
+            n.end = i+1
+            n.reason = 'vowel-release'
+            continue
+        if k-j == 1 and j-i == 1 and not n.reason and not f.raw[LEAD, j]:
+            lead = next((e for name, e in f.witnesses(i, n.midi, False) if name.startswith('lead-')), None)
+            if (lead and abs(lead['start']-row['sourceStartSeconds']) <= .04
+                    and lead['end'] >= f.t[k]-.25*f.step and abs(lead['midiFloat']-n.midi) < .5
+                    and min(np.sum(abs(f.voiced[:2, i]-n.midi) < .75, axis=1)) >= 4
+                    and max(abs(f.voiced[LEAD, j, :2]-n.midi)) < .55 and f.activity[LEAD, j] < 6
+                    and not (f.raw[MIX, j] and abs(f.raw[MIX, j]-n.midi) >= .7)):
+                n.end = k
+                n.reason = 'vowel-release'
+            continue
+        if (k-j != 2 or j-i < 2 or n.reason != 'vowel-release' or f.raw[MIX, j]
+                or row['sourceEndSeconds'] < f.t[k]-.4*f.step):
+            continue
+        pitch = round(f.core[LEAD, j])
+        if (not min(n.midi, after.midi) < pitch < max(n.midi, after.midi)
+                or abs(n.midi-after.midi) > 5 or abs(f.raw[LEAD, j]-pitch) > .6
+                or min(np.sum(abs(f.voiced[:2, j]-pitch) < .6, axis=1)) < 6
+                or min(np.sum(abs(f.voiced[:2, j-1]-n.midi) < .6, axis=1)) < 6):
+            continue
+        hit = next(((key, e) for key, e in f.witnesses(j, pitch, False) if key.startswith('lead-')), None)
+        if (hit and abs(hit[1]['start']-f.t[j]) <= .4*f.step and abs(hit[1]['end']-f.t[k]) <= .4*f.step
+                and not np.any(f.raw[:2, j+1]) and min(f.novel[:2, j]) >= 5):
+            line.put(j, pitch, k, 'inner-step')
+            line.fragments[line.slots[j].key] = hit
 
 
 def foreground(field, line):
