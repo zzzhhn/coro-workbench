@@ -17,7 +17,9 @@ type BundleManifest = {
 };
 
 export async function assetDigest(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', Uint8Array.from(bytes));
+  const data = bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+    ? bytes.buffer : Uint8Array.from(bytes);
+  const digest = await crypto.subtle.digest('SHA-256', data);
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
@@ -182,7 +184,7 @@ export async function createProjectBundle(
 
 export async function importProjectBundle(
   input: File | Uint8Array,
-  options?: { document: WorkspaceState['active']; assetNamespace: string },
+  options?: { document: WorkspaceState['active']; assetNamespace: string; expectedRecording?: string },
 ): Promise<WorkspaceState> {
   const fromBytes = input instanceof Uint8Array;
   if ((fromBytes ? input.byteLength : input.size) > MAX_ARCHIVE) throw new Error('便携工程文件不能超过 300 MB。');
@@ -226,6 +228,15 @@ export async function importProjectBundle(
     staged.push({ key, blob: new Blob([Uint8Array.from(entries[asset.path])], { type: asset.type }) });
     references.set(`bundle:${asset.path}`, `local:${key}`);
     if (asset.sha256) fingerprints.set(`bundle:${asset.path}`,asset.sha256);
+  }
+  if (options?.expectedRecording) {
+    // Compare the original upload, not a WAV decoded for playback. Check this
+    // before persisting any assets, even for an otherwise valid signed-off score.
+    const matches = (a: ScoreProject['originalAudio']) =>
+      a && fingerprints.get(a.fileUrl ?? a.url) === options.expectedRecording;
+    if (!workspace.arrangement?.arrangement || !matches(workspace.source.originalAudio) ||
+        (workspace.arrangement.originalAudio && !matches(workspace.arrangement.originalAudio)))
+      throw new Error('确认版与这份原录音不匹配，未打开工程。');
   }
   const checked = (project: ScoreProject): ScoreProject => {
     checkBundledBranchAudio(project, ref => fingerprints.get(ref));
@@ -285,6 +296,8 @@ export async function importProjectBundle(
     return validated;
   };
   const result: WorkspaceState = {
+    ...(workspace.backgroundTimbre === 'original' || workspace.backgroundTimbre === 'piano'
+      ? { backgroundTimbre: workspace.backgroundTimbre } : {}),
     source: checked(workspace.source),
     arrangement: workspace.arrangement ? checked(workspace.arrangement) : undefined,
     comparison: workspace.comparison ? checked(workspace.comparison) : undefined,

@@ -6,8 +6,13 @@ import { backendMismatch, corePorts, runtimeIdentity, supportedNode } from './ru
 import { frontendIdentity, frontendMismatch, frontendRuntimePath } from './frontend-runtime.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const children = [];
-const ports = corePorts();
+const children = new Set();
+const ports = corePorts({});
+const requested = corePorts();
+if (requested.frontend !== ports.frontend || requested.backend !== ports.backend) {
+  console.error('Coro 只启动一个工作台（5173 / 8765）。请取消自定义端口，或直接打开 Start-Coro.command。');
+  process.exit(1);
+}
 if (!supportedNode(process.version)) {
   console.error('Unsupported Node.js version. Use the version in .nvmrc, then run npm run doctor.');
   process.exit(1);
@@ -22,14 +27,18 @@ async function probe(url) {
   }
 }
 
-function run(command, args) {
-  const child = spawn(command, args, { cwd: root, stdio: 'inherit' });
-  children.push(child);
+function run(command, args, engine = false) {
+  const child = spawn(command, args, {
+    cwd: root, stdio: engine ? ['inherit', 'inherit', 'inherit', 'pipe'] : 'inherit',
+  });
+  children.add(child);
   child.on('error', (error) => {
     console.error(error.message);
     close(1);
   });
   child.on('exit', (code) => {
+    children.delete(child);
+    if (!closing && engine && code === 75) return startEngine();
     if (!closing) close(code ?? 1);
   });
   return child;
@@ -39,7 +48,7 @@ function close(code = 0) {
   if (closing) return;
   closing = true;
   for (const child of children) if (child.exitCode === null) child.kill('SIGTERM');
-  setTimeout(() => process.exit(code), 600).unref();
+  process.exitCode = code;
 }
 
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => close());
@@ -71,14 +80,22 @@ const backend = await probe(`http://127.0.0.1:${ports.backend}/api/health`);
 if (backend) {
   const health = await backend.json().catch(() => null);
   const mismatch = backendMismatch(health, runtimeIdentity(root));
-  if (mismatch) {
-    console.error(`${mismatch}。等待当前任务结束后手动重启；没有停止任何现有进程。`);
+  if (mismatch || !backend.ok) {
+    console.error((mismatch ?? '后端暂时未能响应') + '。请等当前任务结束后再试；如是旧启动器，请先关闭旧终端。');
     process.exit(1);
   }
   console.log(`Using existing Coro audio engine with matching source on ${ports.backend}.`);
-} else run(python, ['-m', 'uvicorn', 'server.app:app', '--host', '127.0.0.1', '--port', String(ports.backend)]);
+}
 
-if (!frontend)
+let serving = !!frontend;
+function startEngine() {
+  const child = run(python, ['-m', 'server.local', String(ports.backend), '--notify-parent'], true);
+  child.stdio[3].once('data', startFrontend);
+}
+
+function startFrontend() {
+  if (serving || closing) return;
+  serving = true;
   run(process.execPath, [
     'node_modules/vite/bin/vite.js',
     '--host',
@@ -87,10 +104,15 @@ if (!frontend)
     String(ports.frontend),
     '--strictPort',
   ]);
+}
 
-if (!closing) {
+if (!backend) startEngine();
+else startFrontend();
+
+if (!closing && children.size) {
   console.log(
     `\nCoro workbench: http://127.0.0.1:${ports.frontend}/\nLocal-only. Keep this terminal open. Ctrl+C stops only processes started here.\n`,
   );
-  setInterval(() => {}, 60000);
+} else if (!closing) {
+  console.log('已在运行：http://127.0.0.1:5173/');
 }

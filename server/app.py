@@ -174,8 +174,32 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
 
     app = FastAPI(title="Coro Local Audio", version="0.1.0", lifespan=lifespan)
     app.state.manager = manager
-    app.include_router(create_omr_router(directory))
-    app.include_router(create_video_router(directory))
+    omr = create_omr_router(directory)
+    video = create_video_router(directory)
+    app.include_router(omr)
+    app.include_router(video)
+    app.state.media_managers = (omr.omr_manager, video.video_manager)
+    app.state.runtime = runtime
+    refreshing = False
+    submissions = 0
+
+    def active_jobs():
+        count = manager.active_count()
+        for queue in app.state.media_managers:
+            with queue.lock:
+                count += queue.uploads + sum(not task.done() for task in queue.futures.values())
+        return count
+
+    def begin_refresh():
+        # Called on the same event loop as guard_local_writes. Cover the gap
+        # between receiving a multipart request and reserving a worker slot.
+        nonlocal refreshing
+        if submissions or active_jobs():
+            return False
+        refreshing = True
+        return True
+
+    app.state.begin_refresh = begin_refresh
     app.add_middleware(UploadLimitMiddleware)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "[::1]", "testserver"])
     ports = {5173, 4173, 3000, 8765} | {int(os.environ[name]) for name in ("CORO_FRONTEND_PORT", "CORO_BACKEND_PORT") if os.environ.get(name, "").isdigit()}
@@ -185,10 +209,20 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
 
     @app.middleware("http")
     async def guard_local_writes(request: Request, call_next):
+        nonlocal submissions
         origin = request.headers.get("origin")
         if request.method not in {"GET", "HEAD", "OPTIONS"} and origin and origin not in allowed:
             return JSONResponse({"detail": "只允许本机 Coro 页面提交分析。"}, status_code=403)
-        response = await call_next(request)
+        if request.method == 'POST':
+            submissions += 1
+            try:
+                if refreshing or await asyncio.to_thread(runtime_identity, config.ROOT) != runtime:
+                    return JSONResponse({"detail": "本地引擎已更新。已有任务结束后，请稍候再试。"}, status_code=503)
+                response = await call_next(request)
+            finally:
+                submissions -= 1
+        else:
+            response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Cache-Control"] = "no-store"
         return response
@@ -233,7 +267,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             'ready': all(engines.get(name, {}).get('ready') for name in ('ffmpeg', 'demucs', 'game', 'quality')),
             'kara2Installed': (config.MODELS_DIR/'lead-separation/kara2.onnx').is_file(),
         }
-        return {"status": "ok" if ready else "setup_required", "runtime": runtime, "engines": engines, "localOnly": True, "activeJobs": manager.active_count(), "limits": {"maxUploadMB": 100, "maxDurationSeconds": config.MAX_DURATION_SECONDS, "maxAnalysisSeconds": config.MAX_ANALYSIS_SECONDS, "maxMultiAnalysisSeconds": config.MAX_MULTI_ANALYSIS_SECONDS, "maxPendingJobs": config.MAX_PENDING_JOBS}, "privacy": "文件只保存在本机，分析不调用云端 API。"}
+        return {"status": "ok" if ready else "setup_required", "runtime": runtime, "engines": engines, "localOnly": True, "activeJobs": active_jobs(), "limits": {"maxUploadMB": 100, "maxDurationSeconds": config.MAX_DURATION_SECONDS, "maxAnalysisSeconds": config.MAX_ANALYSIS_SECONDS, "maxMultiAnalysisSeconds": config.MAX_MULTI_ANALYSIS_SECONDS, "maxPendingJobs": config.MAX_PENDING_JOBS}, "privacy": "文件只保存在本机，分析不调用云端 API。"}
 
     @app.post("/api/analyze", status_code=202)
     async def analyze(file: UploadFile = File(...), mode: str = Form("quick"), tempo: float | None = Form(None), max_seconds: float = Form(90), quality: str = Form("auto"), decoder: str | None = Form(None), verification: str = Form("full"), lyrics_lrc: str = Form(""), vocal_crosscheck: bool = Form(False), branch_scores: bool = Form(False)):

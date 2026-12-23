@@ -71,6 +71,8 @@ test('rejects wrong workspace, stale source and legacy unidentified servers', ()
     assert.equal(backendMismatch(health, identity), undefined);
     assert.match(backendMismatch({ ...health, runtime: undefined }, identity), /无法确认/);
     assert.match(backendMismatch(health, { ...identity, workspaceId: 'elsewhere' }), /另一份/);
+    assert.match(backendMismatch({ ...health, runtime: { ...identity, revision: 'older' } },
+      { ...identity, revision: 'current' }), /提交/);
     writeFileSync(path.join(root, 'server/app.py'), 'after');
     assert.match(backendMismatch(health, runtimeIdentity(root)), /旧版本/);
   } finally {
@@ -84,10 +86,16 @@ test('matches installed Vite and Vitest Node requirements', () => {
     assert.equal(supportedNode(version), false);
 });
 
-test('defaults to the formal ports and accepts per-worktree overrides', () => {
+test('diagnostics can target other ports but the workbench never launches a second pair', () => {
   assert.deepEqual(corePorts({}), { backend: 8765, frontend: 5173 });
   assert.deepEqual(corePorts({ CORO_BACKEND_PORT: '8775', CORO_FRONTEND_PORT: '5183' }), { backend: 8775, frontend: 5183 });
   assert.throws(() => corePorts({ CORO_BACKEND_PORT: '80' }), /Invalid Coro port/);
+  const attempt = spawnSync(process.execPath, ['scripts/start.mjs'], {
+    env: { ...process.env, CORO_FRONTEND_PORT: '5183', CORO_BACKEND_PORT: '8775' },
+    encoding: 'utf8', timeout: 3000,
+  });
+  assert.equal(attempt.status, 1);
+  assert.match(attempt.stderr, /5173.*8765/);
 });
 
 test('audition publishing audits timing before staging and preserves older versions', async (t) => {
@@ -138,6 +146,7 @@ test('audition publishing audits timing before staging and preserves older versi
   await publishScore(loader((score) => score), published, project, project, {});
   assert.equal(exportCount, 1);
   assert.equal(await readFile(path.join(published, 'score.musicxml'), 'utf8'), xml);
+  await assert.rejects(access(path.join(published, 'ensemble-entrances.json')), { code: 'ENOENT' });
 
   const invalid = path.join(root, 'uncreated', 'bad');
   const wrongBeat = loader((score) => {
@@ -155,6 +164,23 @@ test('audition publishing audits timing before staging and preserves older versi
   await assert.rejects(publishScore(wrongBeat, legacy, project, project, {}), /试听目录已存在/);
   assert.equal(exportCount, 2);
   assert.equal(await readFile(legacyXml, 'utf8'), xml);
+
+  const withBeat = structuredClone(project);
+  withBeat.measures = 3;
+  const [lead, beat] = withBeat.parts;
+  lead.notes = [{ id: 'pad', start: 2, midi: 60, duration: 4, velocity: .7 }];
+  withBeat.parts.push({ ...lead, id: 'second', role: 'harmony',
+    notes: [{ id: 'entry', start: 4, midi: 64, duration: 1, velocity: .7 }] });
+  beat.notes = [4, 8].flatMap(start => [0, .5, 1, 2, 3].map(t => ({
+    id: 'tap-' + (start + t), start: start + t, midi: t ? 42 : 36, duration: .5, velocity: .7,
+  })));
+  const take = path.join(root, 'entrance');
+  const original = structuredClone(withBeat);
+  await publishScore(vite, take, withBeat, withBeat, {});
+  assert.deepEqual(withBeat, original);
+  const cues = JSON.parse(await readFile(path.join(take, 'ensemble-entrances.json'), 'utf8'));
+  assert.deepEqual(cues, [{ bar: 2, vpAttacks: [0, 5, 5], attacks: ['second'],
+    carried: [lead.id], pickups: [], samePitches: [60], leaps: [] }]);
 });
 
 test('notation audit checks spoken rhythms alongside sung notes and kit pitches', async (t) => {

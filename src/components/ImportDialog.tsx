@@ -29,6 +29,7 @@ import {
 import { importScoreFile, omrHasWrittenTempo, projectFromOmr } from '../lib/import';
 import type { AnalysisJob, OmrJob, ScoreProject } from '../lib/types';
 import { importProjectBundle } from '../lib/projectBundle';
+import { findConfirmedArrangement, openConfirmedArrangement, type ConfirmedArrangement } from '../lib/confirmedArrangement';
 import type { WorkspaceState } from '../lib/storage';
 import './workflows.css';
 
@@ -68,8 +69,10 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
   const input = useRef<HTMLInputElement>(null);
   const parsedFile = useRef<{ workspace: WorkspaceState } | { project: ScoreProject } | undefined>(undefined);
   const [file, setFile] = useState<File>();
+  const [lookup, setLookup] = useState<{ file: File; match?: ConfirmedArrangement; error?: string }>();
+  const [transcribeAgain, setTranscribeAgain] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const [mode, setMode] = useState<AudioAnalysisMode>('multi');
+  const [selectedMode, setMode] = useState<AudioAnalysisMode>();
   const [quality, setQuality] = useState<'auto' | 'raw'>('auto');
   const [chosenDecoder, setChosenDecoder] = useState<VocalDecoder>();
   const [verification, setVerification] = useState<'full' | 'sampled'>('full');
@@ -113,6 +116,27 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
   };
   const scoreFile = Boolean(file && /\.(musicxml|xml|mxl|mid|midi|json|coro)$/i.test(file.name));
   const imageScore = Boolean(file && /\.(pdf|png|jpe?g|tiff?|webp|bmp)$/i.test(file.name));
+  const recording = !scoreFile && !imageScore ? file : undefined;
+  const checking = !!recording && lookup?.file !== recording;
+  const match = recording && lookup?.file === recording ? lookup.match : undefined;
+  const confirmed = transcribeAgain ? undefined : match;
+  const directImport = scoreFile || !!confirmed;
+  useEffect(() => {
+    if (!recording) return;
+    const ctrl = new AbortController();
+    const timeout = window.setTimeout(() => {
+      ctrl.abort();
+      setLookup({ file: recording, error: '核对确认版超时。可以重新选择文件或直接转谱。' });
+    }, 7500);
+    void findConfirmedArrangement(recording, ctrl.signal).then(
+      match => { if (!ctrl.signal.aborted) setLookup({ file: recording, match }); },
+      () => { if (!ctrl.signal.aborted) setLookup({ file: recording, error: '未能核对本机确认版。可以重新选择文件或直接转谱。' }); },
+    ).finally(() => window.clearTimeout(timeout));
+    return () => {
+      window.clearTimeout(timeout);
+      ctrl.abort();
+    };
+  }, [recording]);
   const ready = (key: string) => {
     const engine = health?.engines[key];
     return typeof engine === 'boolean' ? engine : (engine?.ready ?? engine?.available ?? false);
@@ -132,6 +156,10 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
   const phonemeReady = ready('phonemeNotes') && ready('quality');
   const rosvotReady = ready('vocalNotes') && ready('quality');
   const gameReady = ready('game') && ready('demucs') && ready('quality');
+  // Only a legacy server without the draft route starts in the general score mode.
+  // Missing model files must not silently change a requested analysis.
+  const legacyServer = !!health && !('arrangementDraft' in health.engines);
+  const mode = selectedMode ?? (legacyServer ? 'multi' : 'arrangement');
   const isArrangementDraft = mode === 'arrangement';
   const decoder = mode === 'multi' || isArrangementDraft ? 'game' : (chosenDecoder ?? 'game');
   const requestQuality = isArrangementDraft ? 'auto' : quality;
@@ -197,6 +225,10 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
   const choose = (selected?: File) => {
     if (!selected) return;
     setError('');
+    setFile(undefined);
+    if (file !== selected) setLookup(undefined);
+    setTranscribeAgain(false);
+    parsedFile.current = undefined;
     const fileLimit = /\.coro$/i.test(selected.name)
       ? 300
       : /\.(pdf|png|jpe?g|tiff?|webp|bmp)$/i.test(selected.name)
@@ -214,7 +246,6 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
       setError('不支持此文件类型。支持音频、PDF/图片谱、MIDI、MusicXML 与 Coro 工程。');
       return;
     }
-    parsedFile.current = undefined;
     setFile(selected);
     setFirstPage(1);
     setLastPage('');
@@ -304,18 +335,21 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
     await openResult(completedJob, useDefault ? undefined : value);
   };
   const begin = async () => {
-    if (!file || busy || completedJob) return;
+    if (!file || busy || completedJob || checking) return;
     setError('');
     setJob(undefined);
     setCanDismiss(false);
     setBusy(true);
     try {
-      if (scoreFile) {
+      if (directImport) {
         const parsed =
           parsedFile.current ??
-          (/\.coro$/i.test(file.name)
+          (confirmed
+            ? { workspace: await openConfirmedArrangement(confirmed, AbortSignal.timeout(30_000)) }
+            : /\.coro$/i.test(file.name)
             ? { workspace: await importProjectBundle(file) }
             : { project: await importScoreFile(file) });
+        if (!mounted.current) return;
         parsedFile.current = parsed;
         const imported =
           'workspace' in parsed ? await onWorkspace(parsed.workspace) : await onImport(parsed.project);
@@ -417,8 +451,8 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
   const phase = !job ? '正在提交文件…' : recovering ? '正在核实上次任务…' : jobState === 'done' ? '结果已就绪'
     : jobState === 'failed' ? '未取得可用结果' : jobState === 'cancelled' ? '已取消' : (omr ? omrStages[job.stage] : undefined) ?? stageLabels[job.stage] ?? job.stage;
   const showFile = !processing && !completedJob;
-  const showAudioOptions = showFile && file && !scoreFile && !imageScore;
-  const audioSummary = { arrangement: '编配底稿', multi: '多声部总谱', separate: '分轨转谱', quick: '直接转谱' }[mode];
+  const showAudioOptions = showFile && recording && !checking && !confirmed;
+  const audioSummary = { arrangement: '阿卡贝拉编配底稿', multi: '多声部总谱', separate: '分轨转谱', quick: '直接转谱' }[mode];
   const lengthSummary =
     maxSeconds === 600
       ? '完整歌曲（最长 10 分钟）'
@@ -477,13 +511,21 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
           {!file && <small>音频至多 100 MB · PDF / 图片至多 50 MB · 工程包至多 300 MB</small>}
         </button>
       )}
+      {showFile && checking && <p className="workflow-status" role="status">正在核对本机编配…</p>}
+      {showFile && confirmed && (
+        <div className="workflow-summary" role="status">
+          <strong>{confirmed.label}</strong>
+          <span>打开已确认的编配副本，或从原录音重新分析。</span>
+        </div>
+      )}
+      {showAudioOptions && lookup?.error && <p className="workflow-status" role="status">{lookup.error}</p>}
       {showAudioOptions && (
         <div className="workflow-summary">
           <strong>{audioSummary}</strong>
           <span>
             {lengthSummary} · {tempo ? `速度提示 ${tempo} BPM` : '自动估计速度'} · 本机转谱
           </span>
-          {(isArrangementDraft || (mode === 'multi' && ready('arrangementDraft') && gameReady)) && (
+          {(isArrangementDraft || (mode === 'multi' && !legacyServer)) && (
             <button
               type="button"
               className="text-button"
@@ -493,6 +535,12 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
               {isArrangementDraft ? '改为多声部总谱' : '用于阿卡贝拉'}
             </button>
           )}
+          {(isArrangementDraft || mode === 'multi') && <span className="import-purpose">
+            {isArrangementDraft
+              ? '先听校主旋律、叠唱、和弦、低音和鼓点，再按人数生成阿卡贝拉谱。'
+              : legacyServer ? '当前引擎不支持编配底稿。请重启新版 Coro 后再做阿卡贝拉编配。'
+                : '逐轨转写人声和乐器。要分配双主唱和伴唱，请选「用于阿卡贝拉」。'}
+          </span>}
         </div>
       )}
       {showAudioOptions && (
@@ -527,7 +575,7 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
                 </strong>
                 <p>
                   {requestDecoder === 'game'
-                    ? 'GAME Medium 转写分离后的人声，YourMT3+ 识别伴奏、复音与鼓。'
+                    ? '转写人声、钢琴、弦乐和鼓等乐器，保留原音频供听校。'
                     : 'YourMT3+ 联合识别多声部，保留旧引擎原始结果；不使用 GAME。'}
                 </p>
               </div>
@@ -601,7 +649,7 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
             >
               <option value="auto">
                 {mode === 'multi'
-                  ? 'GAME Medium 人声跟唱谱 + 多声部节拍对齐'
+                  ? 'GAME Medium 主旋律与伴奏分轨核对'
                   : '生成节拍 / 主旋律 / 钢琴整理提案（保留原始结果）'}
               </option>
               <option value="raw">旧引擎原始转写（不使用 GAME）</option>
@@ -822,7 +870,7 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
       )}
       {showFile &&
         file &&
-        !scoreFile &&
+        !directImport && !checking &&
         (healthError || Boolean(health && (imageScore ? !ready('omr') : !sourceReady))) && (
           <button className="text-button workflow-health-retry" onClick={checkHealth}>
             重新检查本地引擎
@@ -841,9 +889,9 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
       {(busy || job) && (
         <div className="job-progress">
           <section role="status" aria-label="导入状态">
-            {!(scoreFile && !job) && <JobStateLine status={jobState} title={recognition} detail={phase} percent={percent} />}
-            <JobStateLine status={openFailed ? 'failed' : opening || (busy && scoreFile && !job) ? 'running' : 'pending'} title="打开工程"
-              detail={openFailed ? '打开失败，可重试' : opening || (busy && scoreFile && !job) ? '正在保存并打开…' : needsTempo ? '等待确认速度' : jobState === 'failed' || jobState === 'cancelled' ? '未打开' : '等待识别结果'} />
+            {!(directImport && !job) && <JobStateLine status={jobState} title={recognition} detail={phase} percent={percent} />}
+            <JobStateLine status={openFailed ? 'failed' : opening || (busy && directImport && !job) ? 'running' : 'pending'} title="打开工程"
+              detail={openFailed ? '打开失败，可重试' : opening || (busy && directImport && !job) ? '正在保存并打开…' : needsTempo ? '等待确认速度' : jobState === 'failed' || jobState === 'cancelled' ? '未打开' : '等待识别结果'} />
           </section>
           {file && <p className="workflow-filename">{file.name}</p>}
           {percent !== undefined && <progress value={percent} max={100} aria-label="识别进度" />}
@@ -917,16 +965,18 @@ export default function ImportDialog({ onClose, onImport, onAudioResult, onDemo,
           </button>
         ) : (
           <>
-            <button className="text-button" onClick={onDemo}>
-              先体验原创示例
-            </button>
-            {file && (
+            {match ? (
+              <button className="text-button" onClick={() => { parsedFile.current = undefined; setTranscribeAgain(!transcribeAgain); setError(''); }}>
+                {confirmed ? '从录音重新分析' : '返回确认版'}
+              </button>
+            ) : <button className="text-button" onClick={onDemo}>先体验原创示例</button>}
+            {file && !checking && (
               <button
                 className="primary-button"
                 onClick={() => void begin()}
-                disabled={imageScore ? !ready('omr') : !scoreFile && !sourceReady}
+                disabled={imageScore ? !ready('omr') : !directImport && !sourceReady}
               >
-                {scoreFile ? '导入乐谱' : imageScore ? '识别并生成乐谱' : isArrangementDraft ? '生成编配底稿' : '开始转谱'} <ArrowRight size={18} />
+                {confirmed ? '打开确认版' : scoreFile ? '导入乐谱' : imageScore ? '识别并生成乐谱' : isArrangementDraft ? '生成编配底稿' : '开始转谱'} <ArrowRight size={18} />
               </button>
             )}
           </>

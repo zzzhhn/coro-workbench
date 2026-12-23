@@ -18,6 +18,8 @@ export async function publishScore(vite, dir, source, project, evidence) {
     throw new Error(`试听谱语义检查失败：${project.title}${part}（${first.check}，共 ${failures.length} 项）`);
   }
   const { createProjectBundle } = await vite.ssrLoadModule('/src/lib/projectBundle.ts');
+  const { ensembleEntrances } = await vite.ssrLoadModule('/src/lib/ensembleEntrances.ts');
+  const entrances = ensembleEntrances(project);
   const parent = dirname(dir);
   await mkdir(parent, { recursive: true });
   const staging = await mkdtemp(join(parent, '.score-'));
@@ -25,6 +27,10 @@ export async function publishScore(vite, dir, source, project, evidence) {
     for (const [file, data] of Object.entries(evidence)) {
       await writeFile(join(staging, file), JSON.stringify(data, null, 2));
     }
+    // Keep listening cues next to the immutable local audition, outside the
+    // musicians' bundle and separate from the notation pass/fail gate.
+    if (entrances.length)
+      await writeFile(join(staging, 'ensemble-entrances.json'), JSON.stringify(entrances, null, 2), { flag: 'wx' });
     await writeFile(join(staging, 'score.musicxml'), xml);
     const bundle = await createProjectBundle(
       { source, arrangement: project, active: 'arrangement', savedAt: project.updatedAt },

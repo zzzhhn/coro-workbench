@@ -43,7 +43,11 @@ export function parseAuditionLink(search: string): AuditionRequest | undefined {
   return { filename, sha256, document, voiceRange:[first,last] };
 }
 
-export async function loadAudition(request: AuditionRequest, signal: AbortSignal): Promise<LoadedAudition> {
+export async function readAuditionBytes(
+  request: Pick<AuditionRequest, 'filename' | 'sha256'>,
+  signal: AbortSignal,
+): Promise<Uint8Array> {
+  if (!auditionFilename(AUDITION_PATH + request.filename)) throw new Error('无效的本机工程文件名。');
   const path = AUDITION_PATH + encodeURIComponent(request.filename);
   let response: Response;
   try {
@@ -65,6 +69,11 @@ export async function loadAudition(request: AuditionRequest, signal: AbortSignal
   if ((await assetDigest(bytes)) !== request.sha256)
     throw new Error('文件的 SHA‑256 与试听链接不一致，已停止打开。');
   signal.throwIfAborted();
+  return bytes;
+}
+
+export async function loadAudition(request: AuditionRequest, signal: AbortSignal): Promise<LoadedAudition> {
+  const bytes = await readAuditionBytes(request, signal);
   // These are already the checked archive bytes. WebKit can fail a second, redundant File read on large packs.
   const workspace = await importProjectBundle(bytes, {
     document: request.document,

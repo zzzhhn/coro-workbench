@@ -97,6 +97,10 @@ button.library-review-tag:hover { text-decoration: underline; }
   font-size: 13px;
 }
 
+.workflow-summary > .import-purpose {
+  flex-basis: 100%;
+}
+
 .workflow-summary > .text-button {
   color: var(--accent);
   font-weight: 600;

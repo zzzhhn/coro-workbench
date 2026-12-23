@@ -37,7 +37,8 @@ async function importDraft(page: Page, project = recording()) {
   await page
     .getByLabel('选择音乐文件')
     .setInputFiles({ name: 'voices.wav', mimeType: 'audio/wav', buffer: Buffer.from('RIFF-test') });
-  await click('用于阿卡贝拉');
+  // A new recording must reach the full vocal analysis without a hidden mode change.
+  await expect(page.getByRole('button', { name: '生成编配底稿', exact: true })).toBeEnabled();
   await click('改为多声部总谱');
   await expect(page.getByRole('button', { name: '开始转谱' })).toBeEnabled();
   await click('用于阿卡贝拉');
@@ -46,7 +47,11 @@ async function importDraft(page: Page, project = recording()) {
   await page.getByText('转谱设置', { exact: true }).click();
   const post = page.waitForRequest((request) => request.url().endsWith('/api/analyze'));
   await click('生成编配底稿');
-  expect((await post).postData()).toMatch(/name="mode"\r?\n\r?\narrangement/);
+  const submitted = (await post).postData();
+  expect(submitted).toMatch(/name="mode"\r?\n\r?\narrangement/);
+  expect(submitted).toMatch(/name="decoder"\r?\n\r?\ngame/);
+  expect(submitted).toMatch(/name="max_seconds"\r?\n\r?\n600/);
+  expect(submitted).toMatch(/name="verification"\r?\n\r?\nfull/);
   await expect(page.locator('.paper-heading')).toContainText(project.title);
   await click('生成阿卡贝拉');
   return { project, click };
