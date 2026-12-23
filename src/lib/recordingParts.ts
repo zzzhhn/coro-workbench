@@ -19,10 +19,12 @@ const rub = (a: number, b: number) => [1, 11].includes(Math.abs(a - b) % 12);
 
 // Only new, unconnected filler written by the groove engine can yield to a
 // call. Keep complete written answers, incoming links and locked tails.
-function pads(part: ScorePart, protectedSpans: Span[]) {
+function pads(part: ScorePart, protectedSpans: Span[], includeReturns = false) {
   const fixed = new Set(part.notes.flatMap(n => [n.tieTo, n.slurTo]));
   return new Set(part.notes.filter(n => n.origin === 'arranged' && pitched(n) && plain(n) &&
-    !n.sourceRef && !n.vocalTask && !fixed.has(n.id) && /^(groove-[sat]-(?:ensemble-)?(?:breath-)?[0-9]|voice-[sat]2-)/.test(n.id) &&
+    !n.sourceRef && !n.retainedLeadEvent && !n.vocalTask && !fixed.has(n.id) &&
+    (/^(groove-[sat]-(?:ensemble-)?(?:breath-)?[0-9]|voice-[sat]2-)/.test(n.id) ||
+      (includeReturns && /^groove-s-answer-(?:at-[0-9.]+-)?[0-9]+-return$/.test(n.id))) &&
     !protectedSpans.some(r => intersects(n, r))));
 }
 
@@ -276,10 +278,10 @@ function articulate(n: Pitch, id: string, bars: Bar[], busy: Set<number>, edges:
 // Work outwards from the fixed lines. A chord tone has to be available
 // throughout the note, not just at the attack. Two passes let a low answer
 // free space for the neighbouring pad without ever retuning the answer.
-function settleVoices(p: ScoreProject, flexible: Set<NoteEvent>) {
+function settleVoices(p: ScoreProject, flexible: Map<NoteEvent, number>) {
   const voices = p.parts.filter(v => v.role !== 'percussion');
   const { seconds } = scoreClock(p);
-  const original = new Map([...flexible].map(n => [n, n.midi!]));
+  const original = new Map([...flexible.keys()].map(n => [n, n.midi!]));
   const active = voices.flatMap((part,i) => part.notes.filter(pitched).map(note =>
     ({ note, index: part.role === 'lead' ? -1 : i })));
   const events = voices.flatMap((part,i) => part.role !== 'harmony' ? [] : part.notes.flatMap((n,j) => {
@@ -325,6 +327,32 @@ function settleVoices(p: ScoreProject, flexible: Set<NoteEvent>) {
   }
   const moved = [...original].filter(([n, m]) => n.midi !== m).length;
   if (moved) p.arrangement!.report.changes.push('为给叠唱和答句留出音区，' + moved + ' 个伴唱音改用同和弦里的邻近音。');
+
+  // An answer can sit beyond every available chord tone in a singer's
+  // range. Let the vowel enter on its release. Retain each pulse and the
+  // original chord boundary, including the rest left by a short gate.
+  let delayed = 0;
+  for (const { n, i, part, choices, peers, next } of events) {
+    if (n.vocalTask || !choices.includes(n.midi)) continue;
+    const collides = ({ note, index }: typeof active[number]) =>
+      (index !== -1 && (index - i) * (note.midi - n.midi) > 0) || Math.abs(note.midi - n.midi) === 1;
+    const hits = peers.filter(r => !flexible.has(r.note) && collides(r) &&
+      seconds(Math.min(end(n), end(r.note))) - seconds(Math.max(n.start, r.note.start)) >= .1);
+    if (!hits.length) continue;
+    const at = Math.max(...hits.map(r => end(r.note)));
+    const available = Math.min(flexible.get(n)!, next?.start ?? Infinity);
+    const stop = Math.min(available, Math.max(end(n), at + .5));
+    if (at - n.start > 1.5 || at > end(n) + eps ||
+        (at < end(n) - eps && at - n.start > n.duration / 2) ||
+        !Number.isInteger(at * 4) || stop - at < .5 - eps || seconds(stop) - seconds(at) < .18 ||
+        !p.chords.some(c => c.start <= at && end(c) >= stop && c.pitches.some(m => (m - n.midi) % 12 === 0)) ||
+        active.some(r => r.index !== i && collides(r) && r.note.start < stop - eps && end(r.note) > at + eps)) continue;
+    const trial = { ...n, start: at, duration: stop - at };
+    if (!singable(p, part, part.notes.map(m => m === n ? trial : m), { start: n.start, end: stop })) continue;
+    Object.assign(n, trial);
+    delayed++;
+  }
+  if (delayed) p.arrangement!.report.changes.push('有 ' + delayed + ' 处伴唱在主唱或答句收音后进入，避免声部交叉或半音相撞。');
 }
 
 export function writeRecordingParts(source: ScoreProject, p: ScoreProject, protectedSpans: Span[] = []) {
@@ -348,16 +376,17 @@ export function writeRecordingParts(source: ScoreProject, p: ScoreProject, prote
   const occupied = new Set(p.parts.filter(v => v.role === 'harmony').flatMap(v =>
     v.notes.filter(n => n.vocalTask).map(n => n.start)));
   const before = occupied.size;
-  const flexible = new Set<NoteEvent>();
+  const flexible = new Map<NoteEvent, number>();
   const edges = [...p.chords.map(c => c.start), ...bars.map((_, i) => i * 4)].sort((a,b) => a-b);
   for (const id of ['voice-s', 'voice-t', 'voice-a', 'voice-a2', 'voice-s2']) {
     const part = p.parts.find(v => v.id === id);
     if (!part) continue;
-    const free = pads(part, protectedSpans);
+    const free = pads(part, protectedSpans, true);
     part.notes = part.notes.flatMap(n => {
       if (!free.has(n) || !pitched(n)) return [n];
-      const line = id.endsWith('2') || n.duration < 1 ? [n] : articulate(n, id, bars, occupied, edges);
-      line.forEach(v => flexible.add(v));
+      const line = id.endsWith('2') || n.duration < 1 || n.id.startsWith('groove-s-answer-')
+        ? [n] : articulate(n, id, bars, occupied, edges);
+      line.forEach(v => flexible.set(v, end(n)));
       return line;
     });
   }

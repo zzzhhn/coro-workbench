@@ -34,6 +34,32 @@ function write(p: ScoreProject, members = roster) {
 }
 
 describe('Independent voices in a real first draft', () => {
+  it('does not reserve a handoff for a rejected duet over a wide leap', () => {
+    const source = recording();
+    const [lead, guide] = source.parts;
+    source.source.analysis!.quality!.syllableVersion = 'vocal-syllables-1';
+    const [bad, good] = source.source.analysis!.independentVocals!.phrases;
+    // A candidate rubs against the fixed tune. The second answer is usable.
+    lead.notes[2].midi = 54;
+    for (const layer of [bad, good]) {
+      const n = layer.notes[0], backing = guide.notes.find(m => m.id === n.id)!;
+      n.duration = backing.duration = 2;
+      n.sourceEndMs = n.sourceStartMs + 1200;
+      if (layer === bad) n.midi = backing.midi = 65;
+      layer.anchors = lead.notes.filter(m => m.start < end(n) && end(m) > n.start).map(m => ({ ...m }));
+      layer.backingAnchors = [{...backing}];
+    }
+    expect(currentVocalLayers(source, lead)).toHaveLength(2);
+    const p = write(recording());
+    p.parts = [clone(lead)];
+    p.source = clone(source.source);
+    assignDuets(source, p);
+    expect(extra(p).map(n => n.sourceRef)).toEqual([good.notes[0].id]);
+    expect(shape(tune(p))).toEqual(shape(lead.notes));
+    const owner = (id: string) => p.parts.find(v => v.notes.some(n => n.id === id));
+    expect(owner(lead.notes[1].id)).not.toBe(owner(lead.notes[2].id));
+  });
+
   it.each(['held', 'singing', 'same attacks', 'single', 'unpaired', 'same source', 'outside range', 'rub'])(
     'checks the articulation of a measured reply over a sustained inner voice (%s)',
     (state) => {

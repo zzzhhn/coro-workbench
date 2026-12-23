@@ -389,6 +389,9 @@ function continueRegister(
 type ProtectedSpan = { start: number; end: number };
 const together = (a: NoteEvent, b: NoteEvent) => Math.min(end(a), end(b)) - Math.max(a.start, b.start);
 const rub = (a: number, b: number) => [1, 13].includes(Math.abs(a - b));
+const clashesWith = (line: NoteEvent[], m: NoteEvent) =>
+  sounding(m) && hasPitch(m) &&
+  line.some((n) => rub(n.midi!, m.midi) && together(n, m) > Math.min(0.25, n.duration * 0.4));
 const harmonySeats = new Map<string, 'S' | 'A' | 'T'>([
   ['voice-s', 'S'],
   ['voice-a', 'A'],
@@ -518,9 +521,15 @@ export function assignDuets(source: ScoreProject, p: ScoreProject, protectedSpan
   const original = p.parts.find((v) => v.role === 'lead');
   if (!original) return;
   const before = report.changes.length;
+  const candidates = duets.map((layer) => ({ layer, line: layerNotes(layer, options.transpose, 'countervoice') }));
+  // A conflict with the tune cannot be solved by moving a generated chord
+  // tone. Do not lock both singers together through an impossible answer.
+  const [lo, hi] = options.ensemble.ranges?.Solo ?? [48, 79];
   relayLead(
     p,
-    duets.map((l) => ({ start: l.notes[0].start, end: end(l.notes.at(-1)!) })),
+    candidates.flatMap(({ line }) =>
+      line.some((n) => n.midi! < lo || n.midi! > hi) || original.notes.some((m) => clashesWith(line, m))
+        ? [] : [{ start: line[0].start, end: end(line.at(-1)!) }]),
   );
   const leads = p.parts.filter((v) => v.role === 'lead');
   if (leads.length !== 2) return;
@@ -532,14 +541,8 @@ export function assignDuets(source: ScoreProject, p: ScoreProject, protectedSpan
     taken = 0,
     pads = 0,
     held = 0;
-  for (const layer of duets) {
-    const line = layerNotes(layer, options.transpose, 'countervoice');
-    const conflicts = [...choir, ...leads.flatMap((l) => l.notes)].filter(
-      (m) =>
-        sounding(m) &&
-        hasPitch(m) &&
-        line.some((n) => rub(n.midi!, m.midi) && together(n, m) > Math.min(0.25, n.duration * 0.4)),
-    );
+  for (const { layer, line } of candidates) {
+    const conflicts = [...choir, ...leads.flatMap((l) => l.notes)].filter((m) => clashesWith(line, m));
     const proposal =
       conflicts.length === 1 && layer.branch === 'stereo'
         ? harmonyAlternative(p, conflicts[0], line[0], seconds, protectedSpans)

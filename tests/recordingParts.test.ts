@@ -4,6 +4,7 @@ import { inspectArrangement } from '../src/lib/arrange';
 import { recommendDraft, smallChoir } from '../src/lib/arrangementAdvisor';
 import { generateArrangementVersion, musicalContent } from '../src/lib/arrangementVersions';
 import { validateProject } from '../src/lib/music';
+import { writeRecordingParts } from '../src/lib/recordingParts';
 import type { NoteEvent, ScoreProject } from '../src/lib/types';
 
 const profile = { ...smallChoir, S: 2, A: 2, Solo: 2, VP: 1 } as const;
@@ -31,6 +32,46 @@ function withPickup() {
 }
 
 describe('Scoring the voice and the band from a recording', () => {
+  it.each(['free', 'linked', 'manual', 'source', 'locked', 'no room'])('gives a recorded answer space before a tenor pickup (%s)', state => {
+    const source = recording();
+    source.source.analysis!.quality!.syllableVersion = 'vocal-syllables-1';
+    const p = arrange(source);
+    p.parts.forEach(part => { part.notes = []; });
+    const tenor = p.parts.find(part => part.id === 'voice-t')!;
+    const alto = p.parts.find(part => part.id === 'voice-a2')!;
+    const tone: NoteEvent = { id: 'groove-t-2', start: 24, duration: state === 'no room' ? 1 : 4,
+      midi: 55, velocity: .6, origin: state === 'manual' ? 'manual' : 'arranged' };
+    tenor.notes = [tone];
+    if (state === 'linked') tenor.notes.unshift({...tone, id:'entry', start:23, duration:1, tieTo:tone.id});
+    if (state === 'source') tone.sourceRef = 'written';
+    alto.notes = [{ ...tone, id: 'answer', midi: 56, sourceRef: 'voice', duration: 1,
+      vocalTask: 'recorded-harmony', origin: 'arranged' }];
+    const frozen = structuredClone(alto.notes);
+    writeRecordingParts(source, p, state === 'locked' ? [{start: 24, end: 26}] : []);
+    expect(alto.notes).toEqual(frozen);
+    const result = tenor.notes.find(n => n.id === tone.id)!;
+    if (state === 'free') {
+      expect(result).toMatchObject({ start:25, midi:55, duration:.5 });
+      expect(tenor.notes[1]).toMatchObject({ start:25.5, vocalTask:'inner-pulse' });
+    } else expect(result).toMatchObject({ start:24, midi:55, duration:tone.duration });
+  });
+
+  it('revoices a generated return above a high reply without altering the measured line', () => {
+    const source = recording();
+    source.source.analysis!.quality!.syllableVersion = 'vocal-syllables-1';
+    const p = arrange(source);
+    p.parts.forEach(part => { part.notes = []; });
+    const [first, second] = p.parts.filter(part => part.id.startsWith('voice-s'));
+    const tone: NoteEvent = { id:'groove-s-answer-at-8-1-return', midi:64, start:19, duration:3,
+      velocity:.5, lyric:'oo', origin:'arranged' };
+    first.notes = [tone];
+    second.notes = [{...tone, id:'second', start:20, midi:69, duration:1, sourceRef:'sung', vocalTask:'recorded-harmony'}];
+    const reply = structuredClone(second.notes);
+    writeRecordingParts(source, p);
+    expect(first.notes).toHaveLength(1);
+    expect(first.notes[0]).toMatchObject({ start:19, duration:3, midi:72 });
+    expect(second.notes).toEqual(reply);
+  });
   it('keeps each high entrance in one part, uses measured pickups, and never invents a chord before the bass', () => {
     const source = withPickup();
     const before = structuredClone(source);
