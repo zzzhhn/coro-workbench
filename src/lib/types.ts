@@ -326,6 +326,15 @@ export interface SourceInfo {
   warnings: string[];
   detectedInstruments?: Array<{ name: string; confidence: number; method: string }>;
   analysis?: {
+    /** Ordered accompaniment peaks in eight half-beat windows, before octave folding. */
+    ensembleColours?: {
+      version: 'ensemble-colours-1';
+      partId: string;
+      bpm: number;
+      offsetSeconds: number;
+      bars: Array<{ start: number; pitches: number[][]; chords: ChordEvent[];
+        bass: Array<VocalAnchor & { velocity: number }> }>;
+    };
     /** Chord stabs on the selected recording's bass clock, not sung notes. */
     comping?: {
       version: 'detached-chords-1';
