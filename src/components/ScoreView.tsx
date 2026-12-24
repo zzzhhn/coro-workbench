@@ -202,7 +202,10 @@ export default function ScoreView({
   const [engravedWidth, setEngravedWidth] = useState(0);
   const [mobile, setMobile] = useState(() => typeof window !== 'undefined' && window.matchMedia(mobileScoreQuery).matches);
   const singlePart = visiblePartIds?.length === 1;
-  const staffWidth = mobile ? (singlePart ? 300 : 425) : Math.max(650, Math.min(1120, width - 48));
+  const listening = listeningMarks !== undefined;
+  const [fitWidth, setFitWidth] = useState<number>();
+  const staffWidth = mobile ? (singlePart ? 300 : 425) : listening && project.parts.length >= 7
+    ? 1390 : Math.max(650, Math.min(1120, width - 48));
   const notationProject = useMemo(
     () => ({
       ...project,
@@ -520,6 +523,20 @@ export default function ScoreView({
     if (!listeningMarks?.length || !abcResult || !playback) return;
     return drawListeningPins(listeningMarks, playback.systems, project, tune.current, abcResult);
   }, [listeningMarks, renderVersion, project, abcResult]);
+
+  // In the review room, 100% fits a complete system, including the last
+  // singer. Use a single scale across the score so the lines don't jump.
+  useLayoutEffect(() => {
+    const scroll = container.current?.closest<HTMLElement>('.score-scroll');
+    const systems = playbackNotation.current?.systems;
+    if (!listening || !scroll || !systems?.length) return;
+    const ratio = Math.max(...systems.map(({svg}) => svg.viewBox.baseVal.height / svg.viewBox.baseVal.width));
+    const fit = () => setFitWidth(Math.max(mobile ? 310 : 540, Math.floor((scroll.clientHeight - 44) / ratio)));
+    const observer = new ResizeObserver(fit);
+    observer.observe(scroll);
+    fit();
+    return () => observer.disconnect();
+  }, [listening, renderVersion, mobile]);
 
   useLayoutEffect(() => {
     const notation = container.current;
@@ -924,8 +941,8 @@ export default function ScoreView({
       className={`score-paper ${showConfidence ? 'show-confidence' : ''} ${readingMode ? 'reading-score' : ''}`}
       style={{
         width: `${zoom}%`,
-        minWidth: `${minimumWidth * zoom / 100}px`,
-        maxWidth: `calc(var(--paper-limit) * ${zoom / 100})`,
+        minWidth: `${(listening ? (mobile ? 320 : 530) : minimumWidth) * zoom / 100}px`,
+        maxWidth: listening && fitWidth ? `${fitWidth * zoom / 100}px` : `calc(var(--paper-limit) * ${zoom / 100})`,
       }}
     >
       <div className="paper-heading">
