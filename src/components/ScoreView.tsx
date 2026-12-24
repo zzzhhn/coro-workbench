@@ -16,6 +16,8 @@ import type { MeasureRange } from '../lib/scoreWindow';
 import { overlapsUncertainSource } from './workspaceView';
 import { showEntryPreview, type EntryPreview } from './scoreEntryPreview';
 import { chordHeadSelector, markSelectedChordTone, tagChordHeads } from './scoreChordHeads';
+import { drawListeningPins } from './listeningPins';
+import type { ListeningMark } from '../lib/listeningMarks';
 
 /** An explicit navigation gesture, independent of the continuously moving transport. */
 export interface ScoreFocus {
@@ -39,6 +41,7 @@ interface Props {
   zoom: number;
   showConfidence: boolean;
   readingMode?: boolean;
+  listeningMarks?: ListeningMark[];
   measureRange?: MeasureRange;
   onSelect: (selection: Selection, beat?: number, extend?: boolean, span?: boolean) => void;
   /** Click on an engraved chord symbol: its beat and its box on the surface, for an inline editor. */
@@ -165,6 +168,7 @@ export default function ScoreView({
   zoom,
   showConfidence,
   readingMode = false,
+  listeningMarks,
   measureRange,
   onSelect,
   rangeKeys,
@@ -336,7 +340,9 @@ export default function ScoreView({
           if (mapped) onSelectRef.current(noteId && segment?.noteIds.includes(noteId) ? { ...mapped, noteId } : mapped,
             segment?.measured?.start ?? segment?.start ?? abcResult.writtenRests?.[element.startChar]?.writtenRest.start, extend, span);
         },
-        ariaLabel: `${project.title}，可交互五线谱。点击音符编辑，键盘上下键改变音高。`,
+        ariaLabel: listeningMarks
+          ? `${project.title}，听评五线谱。点击音符定位并选择一位歌手。`
+          : `${project.title}，可交互五线谱。点击音符编辑，键盘上下键改变音高。`,
       });
       tune.current = rendered[0] ?? null;
       const systems = [...notation.querySelectorAll<SVGSVGElement>('svg')];
@@ -508,6 +514,12 @@ export default function ScoreView({
       tune.current = null;
     };
   }, [abcResult, staffWidth, mobile, firstMeasure, hideEmptyParts]);
+
+  useLayoutEffect(() => {
+    const playback = playbackNotation.current;
+    if (!listeningMarks?.length || !abcResult || !playback) return;
+    return drawListeningPins(listeningMarks, playback.systems, project, tune.current, abcResult);
+  }, [listeningMarks, renderVersion, project, abcResult]);
 
   useLayoutEffect(() => {
     const notation = container.current;

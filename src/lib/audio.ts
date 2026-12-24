@@ -426,6 +426,24 @@ export class PlaybackEngine {
       this.listener = undefined;
     };
   }
+  /** Read the beat at a UI gesture, independently of React or the 25 ms meter.
+   * getOutputTimestamp accounts for the audio already queued to the device. */
+  positionAt(timestamp = performance.now()) {
+    const { context, options, project } = this;
+    if (!this.playing || !context || !options || !project) return this.beat;
+    if (options.mode === 'source' && this.source)
+      return Math.max(0, (this.source.currentTime - (project.originalAudio?.offsetSeconds ?? 0)) *
+        (project.originalAudio?.tempo ?? project.tempo) / 60);
+    const stamp = context.getOutputTimestamp?.();
+    const now = performance.now();
+    const gesture = timestamp > 0 && timestamp <= now && now - timestamp < 1000 ? timestamp : now;
+    const time = stamp?.performanceTime && stamp.contextTime && Math.abs(now - stamp.performanceTime) < 1000
+      ? Math.min(context.currentTime, stamp.contextTime + (gesture - stamp.performanceTime) / 1000)
+      : context.currentTime - (now - gesture) / 1000;
+    const elapsed = Math.max(0, time - this.anchorTime);
+    const beat = this.clock.beat(this.clock.seconds(this.anchorBeat) + elapsed);
+    return Math.min(beat, options.loop ? options.loopEnd : options.stopAt ?? project.measures * quarterBeats(project));
+  }
   private emit() {
     let peak = 0;
     if (this.playing && this.analyser) {

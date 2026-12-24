@@ -108,6 +108,7 @@ import {
 } from './lib/storage';
 import { getHealth } from './lib/api';
 import ScoreView, { type ScoreFocus } from './components/ScoreView';
+import ListeningReview from './components/ListeningReview';
 import SourceRegionPanel from './components/SourceRegionPanel';
 import ChordInlineEditor from './components/ChordInlineEditor';
 import { measureOfBeat } from './lib/sourceMap';
@@ -303,9 +304,10 @@ export default function App({
   const toastId = useRef(0);
   const [saved, setSaved] = useState<'saved' | 'saving' | 'error'>('saved');
   const [audioBusy, setAudioBusy] = useState(false);
+  const [listening, setListening] = useState(!!audition?.request.review);
   const [playingState, setPlayingState] = useState<PlaybackState>({
     playing: false,
-    beat: 0,
+    beat: audition?.request.review?.at ?? 0,
     mode: 'score',
     peak: 0,
   });
@@ -493,6 +495,7 @@ export default function App({
     const player = new PlaybackEngine();
     engine.current = player;
     player.subscribe(setPlayingState);
+    if (audition?.request.review) player.seek(audition.request.review.at);
     player.onOutputProblem = (message) => notify(message, true);
     // Do not keep the browser's audio device busy from a hidden tab, and close
     // it on unload: a lingering Web Audio output is what Safari has to hand
@@ -1501,8 +1504,8 @@ export default function App({
         mode,
         startBeat,
         ...rehearsal,
-        metronome,
-        countIn,
+        metronome: !listening && metronome,
+        countIn: !listening && countIn,
         sourceUrl: mode === 'source' ? (sourceUrl ?? undefined) : undefined,
       });
       // The score's gain nodes are rebuilt after sample decoding.
@@ -1855,6 +1858,7 @@ export default function App({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (listening) return;
       const target = event.target as HTMLElement;
       if (
         switchingWorkspace.current ||
@@ -2181,6 +2185,42 @@ export default function App({
     return () => window.removeEventListener('keydown', onKey);
   });
 
+  if (listening) return (
+    <ListeningReview
+      key={project.id}
+      project={project}
+      parts={playbackProject.parts}
+      source={source}
+      pack={audition && project === audition.workspace.arrangement ? audition.request : undefined}
+      state={playingState}
+      busy={audioBusy}
+      error={toast?.error ? toast.text : undefined}
+      position={timestamp => engine.current?.positionAt(timestamp) ?? playingState.beat}
+      onPlay={(beat, clip) => {
+        const score = { ...playbackProject, parts: playbackMixer.current };
+        void beginPlayback(beat, 'score', null, score, {
+          loop: !!clip?.loop, loopStart: clip?.from ?? 0, loopEnd: clip?.to ?? totalBeats,
+          stopAt: clip && !clip.loop ? clip.to : undefined,
+        });
+      }}
+      onStop={stopPlayback}
+      onMix={parts => {
+        playbackMixer.current = parts;
+        engine.current?.updateMixer(parts);
+      }}
+      onExit={() => {
+        stopPlayback();
+        playbackMixer.current = playbackProject.parts;
+        engine.current?.updateMixer(playbackProject.parts);
+        revealBar(currentBar);
+        setListening(false);
+        const url = new URL(location.href);
+        for (const param of ['review','at','origin']) url.searchParams.delete(param);
+        window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+      }}
+    />
+  );
+
   return (
     <div
       data-workspace-mode={tab}
@@ -2215,6 +2255,15 @@ export default function App({
           )}
         </div>
         <div className="header-right">
+          {active === 'arrangement' && tab === 'workbench' && (
+            <button className="header-import listening-open" aria-label="看谱听评" title="看谱听评 · 按声部标记" onClick={() => {
+              if (playbackMode !== 'score' || loop || pendingPlayback.current || metronome || countIn) stopPlayback();
+              setPlaybackMode('score');
+              setStem(undefined);
+              setOpenPanel(undefined);
+              setListening(true);
+            }}><Headphones size={17} /><span>听评</span></button>
+          )}
           {audition ? (
             <button className="header-import" aria-label="回到工程" title="回到工程" onClick={exitAudition}>
               <ArrowLeft size={17} /><span>回到工程</span>
