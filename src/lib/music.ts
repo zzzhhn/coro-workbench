@@ -139,8 +139,11 @@ export function transposeKey(key: string, semitones: number): string {
   if (pc < 0) pc = FLAT_NAMES.indexOf(root);
   if (root === 'Cb') pc = 11;
   const names = semitones < 0 || (FIFTHS[normalized] ?? 0) < 0 ? FLAT_NAMES : SHARP_NAMES;
-  const result = names[(((pc + semitones) % 12) + 12) % 12] + (minor ? 'm' : '');
-  return result in FIFTHS ? result : SHARP_NAMES[(((pc + semitones) % 12) + 12) % 12] + (minor ? 'm' : '');
+  const target = (((pc + semitones) % 12) + 12) % 12;
+  const suffix = minor ? 'm' : '';
+  const result = names[target] + suffix;
+  const alternate = names === SHARP_NAMES ? FLAT_NAMES : SHARP_NAMES;
+  return result in FIFTHS ? result : alternate[target] + suffix;
 }
 
 function projectShell(kind: ScoreProject['source']['kind'], title: string): ScoreProject {

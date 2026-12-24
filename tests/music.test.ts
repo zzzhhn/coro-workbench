@@ -75,6 +75,12 @@ describe('symbolic score contract', () => {
     expect(transposeKey('Am', 2)).toBe('Bm');
   });
 
+  it.each([['C', 3, 'Eb'], ['G', 1, 'Ab'], ['C', 10, 'Bb'], ['Ebm', -2, 'C#m']] as const)(
+    'spells %s shifted by %i as a supported key signature', (key, shift, expected) => {
+      expect(transposeKey(key, shift)).toBe(expected);
+    },
+  );
+
   it('preserves written chord spelling at concert pitch and transposes roots independently of allowed key signatures', () => {
     for (const chord of ['G#m', 'G#/B#', 'D#7/A#', 'G♯/B♯', 'C6/9', 'N.C.'])
       expect(transposeChordSymbol(chord, 0)).toBe(chord);
