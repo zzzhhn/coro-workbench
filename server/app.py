@@ -26,6 +26,7 @@ from .storage import JOB_ID, JobStatus, atomic_json, read_json, utc_now
 from .omr import create_omr_router, omr_health
 from .video import create_video_router
 from .runtime import runtime_identity
+from .listening import listening_router
 
 
 class JobManager:
@@ -134,6 +135,8 @@ class UploadLimitMiddleware:
         headers = dict(scope.get("headers", []))
         is_rebuild = scope.get("path", "").endswith("/vocal-rebuild")
         limit = 30 * 1024 * 1024 if is_rebuild else (300 * 1024 * 1024 if scope.get("path") == "/api/video" else config.MAX_UPLOAD_BYTES) + 1024 * 1024
+        if scope.get('path', '').startswith('/api/listening/'):
+            limit = 64 * 1024
         content_length = headers.get(b"content-length")
         if content_length:
             try:
@@ -178,6 +181,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
     video = create_video_router(directory)
     app.include_router(omr)
     app.include_router(video)
+    app.include_router(listening_router(directory))
     app.state.media_managers = (omr.omr_manager, video.video_manager)
     app.state.runtime = runtime
     refreshing = False

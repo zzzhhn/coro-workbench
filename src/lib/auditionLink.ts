@@ -9,6 +9,7 @@ export interface AuditionRequest {
   sha256: string;
   document: WorkspaceState['active'];
   voiceRange?: [number,number];
+  review?: { at: number; origin?: number; through?: number };
 }
 
 export interface LoadedAudition {
@@ -35,6 +36,20 @@ export function parseAuditionLink(search: string): AuditionRequest | undefined {
     throw new Error('试听链接需要本地便携工程、完整的 SHA‑256 和有效的乐谱版本。');
   }
   const focus=query.getAll('voices');
+  if (query.has('review')) {
+    const at = query.get('at') ?? '0';
+    const origin = query.get('origin');
+    const through = query.get('through');
+    const measure = /^[1-9][0-9]{0,3}$/;
+    if (document !== 'arrangement' || focus.length || query.get('review') !== '1' ||
+        ['review','at','origin','through'].some(name => query.getAll(name).length > 1) ||
+        !/^[0-9]{1,6}(?:[.][0-9]{1,9})?$/.test(at) || (origin !== null && !measure.test(origin)) ||
+        (through !== null && (!origin || !measure.test(through) || Number(through) < Number(origin))))
+      throw new Error('请使用有效的听评谱和起始拍。');
+    return { filename, sha256, document, review: {
+      at: Number(at), origin: origin ? Number(origin) : undefined, through: through ? Number(through) : undefined,
+    } };
+  }
   if (!focus.length) return { filename, sha256, document };
   const match=/^([1-9]\d{0,3})-([1-9]\d{0,3})$/.exec(focus[0]);
   const first=Number(match?.[1]), last=Number(match?.[2]);
@@ -82,6 +97,12 @@ export async function loadAudition(request: AuditionRequest, signal: AbortSignal
   if (request.voiceRange && ((!checkedBranchScores(workspace.source) && !checkedDuetReview(workspace.source)) || request.voiceRange[1]>workspace.source.measures))
     throw new Error('这份试听工程没有链接指定的分轨谱或小节。未打开其他段落。');
   const urls = new Map<string, string>();
+  if (request.review) {
+    const p = workspace.arrangement;
+    if (!p || request.review.at >= p.measures * p.timeSignature[0] * 4 / p.timeSignature[1] ||
+        (request.review.through ?? request.review.origin ?? 0) > workspace.source.measures)
+      throw new Error('听评位置超出了这份编配。');
+  }
   const release = () => {
     for (const url of urls.values()) URL.revokeObjectURL(url);
     urls.clear();

@@ -115,6 +115,7 @@ it('sends direction and independent on-beat attacks to the live Web Audio schedu
     state = 'running';
     destination = audioNode();
     get currentTime() { return (Date.now() - origin) / 1000; }
+    getOutputTimestamp() { return { contextTime: this.currentTime - .16, performanceTime: performance.now() }; }
     async close() {}
     async decodeAudioData(bytes: ArrayBuffer) { return { midi: new Uint8Array(bytes)[0], duration: 1 }; }
     createGain() {
@@ -139,6 +140,17 @@ it('sends direction and independent on-beat attacks to the live Web Audio schedu
     });
     await vi.advanceTimersByTimeAsync(200);
     expect(starts.sort(([a], [b]) => a - b)).toEqual([[48, 253], [55, 190], [71, 65], [74, 65], [76, 128], [84, 65]]);
+    // At a loop boundary the scheduler can already be on the next pass
+    // while the headphones are still playing the previous syllable.
+    await player.play({ ...project, tempo: 120 }, {
+      mode: 'score', startBeat: 1, loop: true, loopStart: 1, loopEnd: 3, metronome: false, countIn: false,
+    });
+    await vi.advanceTimersByTimeAsync(1150);
+    const pressed = performance.now();
+    expect(player.positionAt(pressed)).toBeCloseTo(2.85);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(player.positionAt(pressed)).toBeCloseTo(2.85);
+    expect(player.positionAt()).toBeCloseTo(1.15);
   } finally {
     player.dispose();
     vi.unstubAllGlobals();

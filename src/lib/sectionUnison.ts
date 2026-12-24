@@ -14,7 +14,7 @@ type Timing = { seconds: (beat: number) => number; length: number; limit: number
 
 // Never infer membership from a storage ID. A lead taken from an old S2
 // track can still be called "voice-s2" internally.
-function sectionOf(part: ScorePart) {
+export function sectionOf(part: ScorePart) {
   if (part.role !== 'harmony' && part.role !== 'bass') return;
   if (/solo|lead|主唱|领唱|独唱|主音|^vp\b/i.test(part.name + ' ' + part.shortName)) return;
   let primary: { group: string; rank: number } | undefined;
