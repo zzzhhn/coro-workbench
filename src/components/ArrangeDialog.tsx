@@ -10,6 +10,7 @@ import type { ArrangementOptions, EnsembleProfile, MeasureLock, ScorePart, Score
 import { analyzeSong, choirFor, explainDraft, recommendDraft, upperMelody } from '../lib/arrangementAdvisor';
 import { sourceMeasureNumbers, proposeInterludeCuts } from '../lib/arrangementForm';
 import { ChoirSetup, ChoirRanges } from './ChoirSetup';
+import { currentVocalLayers } from '../lib/independentVocals';
 import {
   arrangementLeadChoices, changeArrangementLead, changeArrangementMethod, initialArrangementOptions,
   isSourceChant, preferredArrangementLead,
@@ -198,6 +199,7 @@ export default function ArrangeDialog({
       (options.preset !== currentOptions.preset ||
         options.transpose !== currentOptions.transpose ||
         options.leadPartId !== currentOptions.leadPartId ||
+        (profile.Solo !== (currentOptions.ensemble?.Solo ?? 1)) ||
         String(options.divisi ?? []) !== String(currentOptions.divisi ?? []) ||
         Boolean(options.vpSourceId) !== Boolean(currentOptions.vpSourceId))
     ) {
@@ -213,6 +215,16 @@ export default function ArrangeDialog({
   const assignedLead = useMemo(() => lead && ownership ? { ...lead, notes:ownership.eligibleNotes } : lead, [lead,ownership]);
   const analysis = useMemo(() => lead && analyzeSong(project,lead), [project,lead]);
   const recommendation = useMemo(() => lead && recommendDraft(project,lead,profile,analysis), [project,lead,profile,analysis]);
+  const duets = useMemo(() => assignedLead && options.vocalWriting === 'ensemble-2' && !options.vocalSplit
+    ? currentVocalLayers(project,assignedLead).filter(phrase => phrase.kind === 'duet').length : 0,
+    [project, assignedLead, options.vocalWriting, options.vocalSplit]);
+  const expanded = duets > 0 && !locked && followRecommendation && profile.Solo === 1 &&
+    profile.S === 1 && profile.A === 1
+    ? { ...profile, Solo:2 as const, S:2, A:2, VP:drums.length ? 1 as const : profile.VP } : undefined;
+  const quality = project.source.analysis?.quality;
+  const missedVocalCheck = project.source.kind === 'audio' && quality?.arrangementDraftVersion &&
+    !project.source.analysis?.independentVocals && !options.vocalSplit &&
+    (quality.foregroundStatus === 'unavailable' || quality.independentVocalStatus === 'unavailable');
   const confirmMaterial = !keeping && !!analysis?.uncertain && (!previous || previous.leadPartId !== lead?.id);
   const sourceMap = current && sourceMeasureNumbers(current);
   const lockedTail = locks.some(l => (sourceMap?.[l.last-1] ?? l.last) > (analysis?.tailEnd ?? project.measures));
@@ -241,6 +253,7 @@ export default function ArrangeDialog({
       const divisi = options.divisi?.filter(v=>value[v]>1);
       const vpSourceId = value.VP ? options.vpSourceId ?? drums[0]?.id : undefined;
       setOptions({ ...options, ensemble:value, divisi, vpSourceId, percussion:!!vpSourceId,
+        assignGroupResponse:value.Solo === 2 ? undefined : options.assignGroupResponse,
         vocalSplit:divisi?.includes('S') ? options.vocalSplit : undefined,
         sopranoRelay:divisi?.includes('S') ? options.sopranoRelay : undefined });
     }
@@ -423,10 +436,23 @@ export default function ArrangeDialog({
           <div><strong>{followRecommendation ? '推荐' : previous ? '当前设置' : '自选'} · {arrangementMethods[engine]}</strong>
             {!followRecommendation && <button className="text-button" onClick={()=>useSuggested(recommendation)}>采用推荐方式</button>}</div>
           <p>{explainDraft(options,analysis)}</p>
-          {!!profile.VP && !drums.length && <p>没有可用鼓轨，本次不另写 VP。</p>}
+          {!!missedVocalCheck && <p role="status">这份底稿未完成叠唱核对。请先试听主旋律，或重新导入录音。</p>}
+          {expanded && <div><span>录音中有 {duets} 处可能的叠唱。</span>
+            <button type="button" className="text-button" onClick={()=>changeProfile(expanded)}>
+              试用双主唱和分部（{expanded.Solo+expanded.S+expanded.A+expanded.T+expanded.B+expanded.VP} 人）
+            </button></div>}
+          {profile.Solo === 2 && <p>{duets
+            ? '两位主唱按句接唱，能听出独立声线且音域合适时叠唱。'
+            : 'Solo A、B 在换气处接唱同一条主旋律。没有合适的交接处时保留独唱。'}</p>}
+          {!!profile.VP && !drums.length && <p>{options.percussion && options.vocalWriting
+            ? '没有鼓轨，按人声重音和低音写一条 VP 建议。' : '没有可用鼓轨，本次不另写 VP。'}</p>}
           {analysis.layered && !options.vocalSplit && <p>{options.upperMelody ? '主唱取高声线，原谱保留其他叠唱。' : '主旋律含叠唱，请先试听。'}</p>}
           {(['S','A','T','B'] as const).some(v=>profile[v]>1) &&
-            <p>{options.divisi?.length ? `${options.divisi.join('、')} 适合时分成两线，其余团员齐唱。` : '同声部团员齐唱。'}</p>}
+            <p>{options.divisi?.length
+              ? options.sectionUnison === false
+                ? `${options.divisi.join('、')} 分部演唱，保留各自的休止。`
+                : `${options.divisi.join('、')} 适合时分成两线，其余团员齐唱。`
+              : '同声部团员齐唱。'}</p>}
           {cuts.length > 0 && <div role="radiogroup" aria-label="编配长度">
             <label className="choir-form"><input type="radio" name="length" checked={compact}
               onChange={()=>chooseLength(true)}/>{cuts.join('，')}</label>
@@ -465,6 +491,14 @@ export default function ArrangeDialog({
             原曲需要至少一个可选的有音高声部，才能生成合唱谱。
           </p>
         )}
+        {project.source.kind === 'audio' && lead?.id === 'game-vocals' && options.preset === 'solo-satb' &&
+          profile.Solo === 1 && project.source.analysis?.groupResponses?.length === 1 && !ownership?.intervals.length && (
+          <section className="choir-confirm"><label><input type="checkbox" disabled={locked}
+            checked={!!options.assignGroupResponse} onChange={e=>{ stopPreview.current?.();
+              setOptions({...options,assignGroupResponse:e.target.checked}); }}/>
+            群唱接句 · 实验</label>
+            <p>检测到一段独立群唱。按音域和换气分给和声歌手，调整相应段落的自动伴奏。无法完整接唱时保留 Solo。</p></section>
+        )}
         {ownership?.choiceError && <p role="alert">{ownership.choiceError}</p>}
         {ownership && (ownership.intervals.length>0 || ownership.branchPhrases.length>0) && <section className="choir-confirm" aria-label="主唱归属处理">
           <strong>哪些音交给主唱唱？</strong>
@@ -481,7 +515,9 @@ export default function ArrangeDialog({
         {confirmMaterial && <div className="choir-confirm">
           <button className="secondary-button" onClick={()=>void togglePreview(true)}>{previewing==='band'?'停止试听':'试听原谱合奏'}</button>
           <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>
-            我已核对主旋律、节拍和和声依据</label>
+            {options.vocalWriting === 'ensemble-2'
+              ? '按录音底稿试编，主旋律、节拍和和声仍待听校'
+              : '我已核对主旋律、节拍和和声依据'}</label>
         </div>}
         <details className="workflow-details">
           <summary>{sourceChant ? '伴奏与编配设置' : '编配设置'}</summary>
@@ -567,6 +603,7 @@ export default function ArrangeDialog({
                   伴唱节奏
                   <FieldSelect value={options.balladPhrasing ?? 'classic'}
                     onChange={event=>customizeMethod({balladPhrasing:event.target.value==='classic'?undefined:event.target.value as ArrangementOptions['balladPhrasing']})}>
+                    <option value="vocal-layers">错拍低音与分层和声</option>
                     <option value="phrase-groups">按乐句分组伴唱（试听）</option>
                     <option value="comping" disabled={!analysis?.compingPart}>弱拍和弦与接唱</option>
                     <option value="source-phrases">随伴奏分句</option>
@@ -805,6 +842,11 @@ export default function ArrangeDialog({
                   {voice}2
                 </label>
               ))}
+              {!!options.divisi?.length && <label title="只跟唱同声部的完整空小节，保留弱起、长音和独立分句。领唱和 VP 不参与。">
+                <SettingSwitch checked={options.sectionUnison !== false}
+                  onChange={checked => customizeMethod({ sectionUnison: checked })} />
+                整小节休止时同部齐唱
+              </label>}
               {options.engine === 'groove' && options.divisi?.includes('S') && (
                 <label>
                   <SettingSwitch checked={options.vocalSplit === 'upper'}

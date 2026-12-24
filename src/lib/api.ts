@@ -30,10 +30,12 @@ export async function getHealth(): Promise<EngineHealth> {
   return jsonResponse(await fetch('/api/health', { signal: AbortSignal.timeout(5000) }));
 }
 
+export type AudioAnalysisMode = 'quick' | 'separate' | 'multi' | 'arrangement';
+
 export async function analyzeAudio(
   file: File,
   options: {
-    mode: 'quick' | 'separate' | 'multi';
+    mode: AudioAnalysisMode;
     tempo?: number;
     maxSeconds: number;
     quality?: 'auto' | 'raw';

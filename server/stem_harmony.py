@@ -1,0 +1,230 @@
+"""Estimate harmony from the accompaniment, with a separate bass observation.
+
+Use equal-time windows before any notation decisions. Do not let a crowded
+written piano chord, the lead, or drum events vote twenty times for a root.
+"""
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+import numpy as np
+
+from .accompaniment_bass import VERSION as LOW_VOICE, exposed_bass
+from .backing_spectrum import BASE, FPS, RATE, _spectrum
+from .comping import detached_chords
+from .stem_signal import samples
+
+VERSION = 'accompaniment-segments-1'
+NAMES = ('C', 'Db', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B')
+SHAPES = {'': (0, 4, 7), 'm': (0, 3, 7), 'dim': (0, 3, 6), 'sus4': (0, 5, 7),
+          'maj7': (0, 4, 7, 11), '7': (0, 4, 7, 10), 'm7': (0, 3, 7, 10),
+          'm7b5': (0, 3, 6, 10), '6': (0, 4, 7, 9), 'm6': (0, 3, 7, 9),
+          'add9': (0, 4, 7, 14), 'm9': (0, 3, 7, 10, 14), 'maj9': (0, 4, 7, 11, 14)}
+STATES = [(root, label, tuple((root+n) % 12 for n in shape))
+          for root in range(12) for label, shape in SHAPES.items()]
+
+
+def _chroma(peaks):
+    # Remove a portion of the upper partials of a lower line, not the lower
+    # line itself. Collapse octaves per frame before accumulating durations.
+    signal = peaks.copy()
+    for harmonic, fraction in [(12, .55), (19, .4), (24, .26), (28, .2), (31, .18)]:
+        signal[:, harmonic:] -= fraction * peaks[:, :-harmonic]
+    result = np.zeros((len(signal), 12), dtype=np.float32)
+    for i in range(signal.shape[1]):
+        pc = (i+BASE) % 12
+        result[:, pc] = np.maximum(result[:, pc], signal[:, i])
+    return result
+
+
+def _fit(chroma, low):
+    """Separate root, chord colour and inversion. Extra tones have to pay for themselves."""
+    x = chroma / max(chroma.max(), 1e-6)
+    y = low / max(1., low.sum())
+    score = []
+    for root, name, pcs in STATES:
+        r, third, fifth, *extensions = pcs
+        # The bass may carry a missing root, never a missing inner third.
+        value = .94*max(x[r], y[r]) + x[third] + .8*x[fifth]
+        value += .6*y[r] + .22*sum(y[t] for t in pcs[1:]) - .32
+        if name == 'sus4' or fifth != (root+7) % 12:
+            value -= .13
+        if extensions:
+            value += sum(.91*(x[t]-.53) for t in extensions)
+            value -= .7*max(0., .4 - x[third])
+            if name in ('6', 'm6', 'add9'):
+                value -= .09
+        score.append(value)
+    return np.asarray(score)
+
+
+def _segments(frames, bass_notes, beats, bpm, offset, floor):
+    """Half-bar observations with a change cost. Silence breaks a run."""
+    cost = np.zeros(len(STATES))
+    history, windows = [], []
+    for start in range(0, int(beats), 2):
+        stop = min(start+2, beats)
+        low = np.zeros(12)
+        for n in bass_notes:
+            overlap = min(stop, n['start']+n['duration']) - max(start, n['start'])
+            if overlap > 0 and n['midi'] is not None:
+                low[n['midi'] % 12] += overlap
+        a, b = [max(0, round((offset+i*60/bpm)*FPS)) for i in (start, stop)]
+        window = frames[a:b]
+        # A lead-only bar stays unharmonised, even if a bass tail leaks in.
+        pitches = np.mean(window, axis=0) if len(window) else np.zeros(12)
+        active = (np.count_nonzero(pitches > max(floor, .13*pitches.max())) >= 2 and
+                  np.count_nonzero(window.max(axis=1) > floor) >= max(3, .18*len(window)))
+        # Short colour notes and passing basses should not force a change.
+        values = _fit(pitches, low) if active else np.zeros(len(STATES))
+        best = int(cost.argmax())
+        change = .37 if start % 4 else .20
+        shared = np.where(active & (cost >= cost[best]-change), np.arange(len(STATES)), best)
+        history.append(shared)
+        windows.append((start, stop, low, active))
+        cost = values + np.maximum(cost, cost[best]-change) if active else np.zeros(len(STATES))
+    state = int(cost.argmax())
+    chords = []
+    for (start, stop, low, active), previous in reversed(list(zip(windows, history))):
+        if active:
+            root, label, pcs = STATES[state]
+            symbol = NAMES[root]+label
+            bass = int(low.argmax())
+            if bass in pcs and bass != root and low[bass] >= .65*(stop-start):
+                symbol += '/'+NAMES[bass]
+            if chords and chords[-1]['symbol'] == symbol and chords[-1]['start'] == stop:
+                chords[-1]['start'] = start
+                chords[-1]['duration'] += stop-start
+            else:
+                chords.append(dict(start=start, duration=stop-start, symbol=symbol,
+                                   pitches=[48+root+i for i in SHAPES[label]]))
+        state = int(previous[state])
+    return chords[::-1]
+
+
+def _recurrent_sevenths(chords, frames, bass, beat, offset, floor):
+    """Recover a quiet major seventh without fitting one to every triad.
+
+    The mean chroma favours a loud root over a quieter sustained colour.
+    Require co-voicing in the same frames, a bass anchor and a second
+    occurrence. A single passing note in the same key isn't a witness.
+    """
+    candidates = {}
+    for chord in chords:
+        root = chord['pitches'][0]
+        shape = tuple(p - root for p in chord['pitches'])
+        if shape not in (SHAPES[''], SHAPES['add9']):
+            continue
+        start, duration = chord['start'], chord['duration']
+        stop = start + duration
+        low = sum(max(0, min(stop, n['start'] + n['duration']) - max(start, n['start']))
+                  for n in bass if n['midi'] is not None and (n['midi'] - root) % 12 == 0)
+        if low < duration / 2:
+            continue
+        a, b = (int(np.ceil((offset + t * beat) * FPS - 1e-6)) for t in (start, stop))
+        if a < 0 or b > len(frames) or b - a < 6:
+            continue
+        here = frames[a:b]
+        level = here.max(axis=1)
+        r, third, flat, seventh = here[:, [(root + j) % 12 for j in (0, 4, 10, 11)]].T
+        together = ((level >= floor) & (r > .13 * level) & (third > .13 * level) &
+                    (seventh > .16 * level) & (seventh > 1.5 * flat))
+        edges = np.diff(np.r_[0, together, 0])
+        runs = np.flatnonzero(edges == -1) - np.flatnonzero(edges == 1)
+        if together.mean() >= .5 and runs.max(initial=0) >= 6:
+            candidates.setdefault(root, []).append((chord, int(together.sum())))
+
+    changes = []
+    for root, group in candidates.items():
+        if len({c['start'] // 4 for c, _ in group}) < 2:
+            continue
+        for chord, count in group:
+            label = 'maj9' if len(chord['pitches']) == 4 else 'maj7'
+            changes.append(dict(start=chord['start'], before=chord['symbol'], frames=count))
+            chord.update(symbol=NAMES[root % 12] + label, pitches=[root + i for i in SHAPES[label]])
+    return changes
+
+
+def analyze_accompaniment(directory: Path, parts, beats, bpm, offset, check=lambda: None, spectra=None):
+    if spectra is None:
+        spectra = read_spectra(directory, check)
+    audit = dict(version=VERSION, status='insufficient', stems=list(spectra),
+                 windowBeats=2, claimsMusicalCorrectness=False)
+    if not spectra or max(map(len, spectra.values()))-min(map(len, spectra.values())) > 1:
+        return [], audit
+    length = min(map(len, spectra.values()))
+    frames = sum(_chroma(peaks[:length]) for peaks in spectra.values())
+    ref = float(np.percentile(frames.max(axis=1), 95))
+    if ref < .2:
+        return [], audit
+    bass = [n for p in parts if p['role'] == 'bass' for n in p['notes']]
+    floor = max(.06, ref*.018)
+    chords = _segments(frames, bass, beats, bpm, offset, floor)
+    colours = _recurrent_sevenths(chords, frames, bass, 60/bpm, offset, floor)
+    if colours:
+        audit['recurrentSevenths'] = colours
+    audit.update(status='measured' if chords else 'insufficient', segments=len(chords),
+                 coverage=round(sum(c['duration'] for c in chords)/max(1, beats), 4))
+    return chords, audit
+
+
+def read_spectra(directory, check):
+    return {key: _spectrum(samples(path, RATE, check), check) for key in ('piano', 'guitar', 'other')
+            if (path := directory/f'stem-{key}.wav').is_file()}
+
+
+def _dynamics(events, spectra):
+    """Use the same level reference for the three stems, retaining the original attacks."""
+    ceiling = max(np.percentile(s.max(axis=1), 95) for s in spectra.values())
+    if ceiling < .2:
+        return events
+    result = []
+    for e in events:
+        p, column = e['program'], e['midi'] - BASE
+        if e['isDrum'] or 32 <= p <= 39 or p in (100, 101):
+            result.append(e)
+            continue
+        key = e.get('sourceId') or ('guitar' if 24 <= p <= 31 else 'piano' if p < 8 else 'other')
+        s = spectra.get(key)
+        a, b = round(e['start']*FPS), round(min(e['start']+.28, e['end']+.04)*FPS)
+        if s is None or column < 0 or column >= s.shape[1] or not 0 <= a < b <= len(s):
+            result.append(e)
+            continue
+        # A separated instrument can lose a note to another stem. Use some of
+        # the shared energy as corroboration and never gate a note on loudness.
+        level = max(float(part[a:b, column].max())*(1 if name == key else .30)
+                    for name, part in spectra.items())
+        level = min(1., level / ceiling)
+        strength = .35 + .73 * level**.37
+        result.append(dict(e, velocity=round(min(1., e.get('velocity', .75)*strength), 3)))
+    return result
+
+
+def resolve_accompaniment(directory, events, grid, duration, check=lambda: None):
+    """One pass for colour and attack strength, always on the input clock."""
+    try:
+        spectra = read_spectra(directory, check)
+        bpm, offset = grid['bpm'], grid['offsetSeconds']
+        beats = 4 * int(np.ceil((duration-offset)*bpm/240))
+        if not spectra or any(not len(s) or abs(len(s)/FPS-duration) > .1 or not np.isfinite(s).all()
+                              for s in spectra.values()):
+            return events, [], dict(version=VERSION, status='missing_or_unaligned')
+        line = [e for e in events if not e['isDrum'] and 32 <= e['program'] <= 39]
+        extra = exposed_bass(spectra, line, 60/bpm, check)
+        bass = [dict(midi=e['midi'], start=(e['start']-offset)*bpm/60,
+                     duration=(e['end']-e['start'])*bpm/60) for e in line+extra]
+        chords, report = analyze_accompaniment(directory, [dict(role='bass', notes=bass)],
+                                               beats, bpm, offset, spectra=spectra)
+        # Short leaks into a largely silent accompaniment do not warrant a
+        # wholesale replacement of the symbolic proposal.
+        if not chords or report.get('coverage', 0) < .4:
+            return events, [], {**report, 'used': False}
+        if extra:
+            report['lowVoice'] = dict(version=LOW_VOICE, measured=len(extra),
+                                      stems=sorted({e['sourceId'] for e in extra}), claimsInstrumentTruth=False)
+        report['detached'] = detached_chords(spectra, line, 60/bpm, check)
+        return _dynamics(events, spectra)+extra, chords, {**report, 'used': True}
+    except (OSError, RuntimeError, ValueError):
+        logging.exception('Accompaniment spectra unavailable')
+        return events, [], dict(version=VERSION, status='unavailable')

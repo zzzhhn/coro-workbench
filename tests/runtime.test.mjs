@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { execFileSync, spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { access, readFile } from 'node:fs/promises';
@@ -6,7 +7,59 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createServer } from 'vite';
 import { publishScore } from '../scripts/audition-score.mjs';
+import { loadAuditionNotationAudit } from '../scripts/audit-audition-notation.mjs';
 import { backendMismatch, corePorts, runtimeIdentity, supportedNode } from '../scripts/runtime.mjs';
+
+test('independent checkouts can compare a public draft without a project library or a listening reference', () => {
+  const run = () => JSON.parse(execFileSync(process.execPath, ['scripts/arrangement-check.mjs'], { encoding:'utf8' }));
+  const first = run();
+  assert.deepEqual(first, run());
+  assert.equal(first.input, 'Blue Hour');
+  assert.equal(first.lines.filter(p => p.role === 'lead' && p.events).length, 2);
+  assert.equal(first.lines.filter(p => p.role === 'percussion' && p.events).length, 1);
+  assert.equal(first.live, undefined);
+  assert.ok(!JSON.stringify(first).includes(process.cwd()));
+  for (const k of ['frontend', 'backend', 'voice', 'score']) assert.match(first[k], /^[a-f0-9]{64}$/);
+});
+
+test('check the same recorded material across jobs, and reject a changed exported line', async (t) => {
+  const folder = mkdtempSync(path.join(tmpdir(), 'coro-check-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const input = path.join(folder, 'source.json');
+  const output = path.join(folder, 'arrangement.json');
+  const vite = await createServer({
+    configFile: false, server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true, include: [] },
+  });
+  t.after(() => vite.close());
+  const { recording } = await vite.ssrLoadModule('/tests/fixtures/vocalRecording.ts');
+  const { recommendDraft } = await vite.ssrLoadModule('/src/lib/arrangementAdvisor.ts');
+  const { generateRecommendedVersion } = await vite.ssrLoadModule('/src/lib/arrangementVersions.ts');
+  const source = recording();
+  const seats = { Solo: 2, S: 2, A: 2, T: 1, B: 1, VP: 1 };
+  const { project } = generateRecommendedVersion(source, recommendDraft(source, source.parts[0], seats));
+  function check(expectedStatus) {
+    writeFileSync(input, JSON.stringify(source));
+    writeFileSync(output, JSON.stringify(project));
+    const run = spawnSync(process.execPath, [
+      'scripts/arrangement-check.mjs', '--source', input, '--verify-export', output,
+    ], { encoding: 'utf8' });
+    assert.equal(run.status, expectedStatus, run.stderr);
+    return JSON.parse(run.stdout);
+  }
+  const first = check(0);
+  assert.equal(first.exportMatches, true);
+  assert.match(first.vocals.observations, /^[a-f0-9]{64}$/);
+  source.id = 'second-local-job';
+  source.source.filename = 'other-name.wav';
+  project.parts.flatMap(p => p.notes).find(n => n.vocalTask === 'countervoice').duration /= 2;
+  const second = check(1);
+  assert.equal(second.exportMatches, false);
+  assert.notEqual(first.input, second.input);
+  assert.equal(first.sourceScore, second.sourceScore);
+  assert.equal(first.vocals.observations, second.vocals.observations);
+  assert.equal(first.score, second.score);
+});
 
 test('rejects wrong workspace, stale source and legacy unidentified servers', () => {
   const root = mkdtempSync(path.join(tmpdir(), 'coro-runtime-'));
@@ -18,6 +71,8 @@ test('rejects wrong workspace, stale source and legacy unidentified servers', ()
     assert.equal(backendMismatch(health, identity), undefined);
     assert.match(backendMismatch({ ...health, runtime: undefined }, identity), /无法确认/);
     assert.match(backendMismatch(health, { ...identity, workspaceId: 'elsewhere' }), /另一份/);
+    assert.match(backendMismatch({ ...health, runtime: { ...identity, revision: 'older' } },
+      { ...identity, revision: 'current' }), /提交/);
     writeFileSync(path.join(root, 'server/app.py'), 'after');
     assert.match(backendMismatch(health, runtimeIdentity(root)), /旧版本/);
   } finally {
@@ -31,10 +86,16 @@ test('matches installed Vite and Vitest Node requirements', () => {
     assert.equal(supportedNode(version), false);
 });
 
-test('defaults to the formal ports and accepts per-worktree overrides', () => {
+test('diagnostics can target other ports but the workbench never launches a second pair', () => {
   assert.deepEqual(corePorts({}), { backend: 8765, frontend: 5173 });
   assert.deepEqual(corePorts({ CORO_BACKEND_PORT: '8775', CORO_FRONTEND_PORT: '5183' }), { backend: 8775, frontend: 5183 });
   assert.throws(() => corePorts({ CORO_BACKEND_PORT: '80' }), /Invalid Coro port/);
+  const attempt = spawnSync(process.execPath, ['scripts/start.mjs'], {
+    env: { ...process.env, CORO_FRONTEND_PORT: '5183', CORO_BACKEND_PORT: '8775' },
+    encoding: 'utf8', timeout: 3000,
+  });
+  assert.equal(attempt.status, 1);
+  assert.match(attempt.stderr, /5173.*8765/);
 });
 
 test('audition publishing audits timing before staging and preserves older versions', async (t) => {
@@ -85,6 +146,7 @@ test('audition publishing audits timing before staging and preserves older versi
   await publishScore(loader((score) => score), published, project, project, {});
   assert.equal(exportCount, 1);
   assert.equal(await readFile(path.join(published, 'score.musicxml'), 'utf8'), xml);
+  await assert.rejects(access(path.join(published, 'ensemble-entrances.json')), { code: 'ENOENT' });
 
   const invalid = path.join(root, 'uncreated', 'bad');
   const wrongBeat = loader((score) => {
@@ -102,6 +164,65 @@ test('audition publishing audits timing before staging and preserves older versi
   await assert.rejects(publishScore(wrongBeat, legacy, project, project, {}), /试听目录已存在/);
   assert.equal(exportCount, 2);
   assert.equal(await readFile(legacyXml, 'utf8'), xml);
+
+  const withBeat = structuredClone(project);
+  withBeat.measures = 3;
+  const [lead, beat] = withBeat.parts;
+  lead.notes = [{ id: 'pad', start: 2, midi: 60, duration: 4, velocity: .7 }];
+  withBeat.parts.push({ ...lead, id: 'second', role: 'harmony',
+    notes: [{ id: 'entry', start: 4, midi: 64, duration: 1, velocity: .7 }] });
+  beat.notes = [4, 8].flatMap(start => [0, .5, 1, 2, 3].map(t => ({
+    id: 'tap-' + (start + t), start: start + t, midi: t ? 42 : 36, duration: .5, velocity: .7,
+  })));
+  const take = path.join(root, 'entrance');
+  const original = structuredClone(withBeat);
+  await publishScore(vite, take, withBeat, withBeat, {});
+  assert.deepEqual(withBeat, original);
+  const cues = JSON.parse(await readFile(path.join(take, 'ensemble-entrances.json'), 'utf8'));
+  assert.deepEqual(cues, [{ bar: 2, vpAttacks: [0, 5, 5], attacks: ['second'],
+    carried: [lead.id], pickups: [], samePitches: [60], leaps: [] }]);
+});
+
+test('notation audit checks spoken rhythms alongside sung notes and kit pitches', async (t) => {
+  const vite = await createServer({
+    configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, watch: null, ws: false },
+  });
+  t.after(() => vite.close());
+  const { createBlankProject } = await vite.ssrLoadModule('/src/lib/demo.ts');
+  const music = await vite.ssrLoadModule('/src/lib/music.ts');
+  const p = createBlankProject();
+  p.measures = 1;
+  p.key = 'F';
+  const solo = p.parts[0];
+  Object.assign(solo, { name: 'Solo', program: 52, role: 'lead', notes: [
+    { id: 'say', start: 0, duration: .5, midi: 38, velocity: .7, vocalDelivery: 'spoken' },
+    { id: 'sing', start: .5, duration: .5, midi: 69, velocity: .7 },
+    { id: 'count', start: 1, duration: 2.5, midi: 83, velocity: .7, vocalDelivery: 'spoken' },
+    { id: 'chord', start: 3.5, duration: .5, midi: 65, velocity: .7 },
+    { id: 'call', start: 3.5, duration: .5, midi: 57, velocity: .7, vocalDelivery: 'spoken' },
+  ] });
+  p.parts.push({ ...solo, id: 'vp', name: 'VP', role: 'percussion', clef: 'percussion', program: 0,
+    notes: [{ id: 'hat', start: 0, duration: .5, midi: 42, velocity: .7 }] });
+  const audit = async (change = {}) => (await loadAuditionNotationAudit({
+    ssrLoadModule: id => id === '/src/lib/music.ts' ? { ...music, ...change } : vite.ssrLoadModule(id),
+  }))(p);
+  const { failures, report } = await audit();
+  assert.deepEqual(failures, []);
+  assert.equal(report.semantic[0].rawAbcVsProjectionTicks.actual, 5);
+  for (const [id, edit] of [
+    ['say', { vocalDelivery: undefined }], ['say', { duration: .25 }],
+    ['sing', { midi: 67 }], ['chord', { midi: 62 }], ['hat', { midi: 46 }],
+  ]) {
+    const changed = structuredClone(p);
+    Object.assign(changed.parts.flatMap(v => v.notes).find(n => n.id === id), edit);
+    const altered = await audit({ toMusicXml: () => music.toMusicXml(changed) });
+    assert.ok(altered.failures.some(row => row.check === 'xmlVsProjectionTicks'), id);
+  }
+  const missingHead = await audit({ toAbc: score => {
+    const result = music.toAbc(score);
+    return { ...result, abc: result.abc.replace('!style=x!', '!tenuto! ') };
+  } });
+  assert.ok(missingHead.failures.some(row => row.check === 'rawAbcVsProjectionTicks'));
 });
 
 test('frontend reuse requires the same worktree, source and backend target', async () => {

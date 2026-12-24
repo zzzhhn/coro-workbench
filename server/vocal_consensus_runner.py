@@ -16,6 +16,20 @@ SAMPLE_RATE = 16000
 HOP = 320
 
 
+def _pitch_and_periodicity(waveform):
+    """Bound convolution memory without shortening Viterbi's 128-frame path."""
+    import torch
+    import torchcrepe
+
+    results = []
+    for frames in torchcrepe.preprocess(waveform, SAMPLE_RATE, HOP, 128, 'cpu', True):
+        outputs = [torchcrepe.infer(block, 'full', 'cpu', embed=False) for block in frames.split(16)]
+        logits = torch.cat(outputs).reshape(1, -1, torchcrepe.PITCH_BINS).transpose(1, 2)
+        results.append(torchcrepe.postprocess(
+            logits, 55, 1100, torchcrepe.decode.viterbi, False, True))
+    return tuple(torch.cat(chunks, dim=1) for chunks in zip(*results))
+
+
 def _events(path: Path) -> list[dict]:
     data = json.loads(path.read_text())
     rows = data.get('events') if isinstance(data, dict) else data
@@ -41,6 +55,8 @@ def main() -> None:
         parser.add_argument(f'--{field}', type=Path, required=True)
     args = parser.parse_args()
     torch.set_num_threads(4)
+    # CREPE dithers the cents recovered from discrete pitch bins.
+    np.random.seed(0)
     started = time.monotonic()
     args.output.mkdir(parents=True, exist_ok=True)
     output, report = (args.output / name for name in ('contours.npz', 'report.json'))
@@ -62,10 +78,7 @@ def main() -> None:
             mono = librosa.resample(mono, orig_sr=source_rate, target_sr=SAMPLE_RATE)
         mono /= max(1., float(np.max(np.abs(mono))))
         with torch.inference_mode():
-            pitch, period = torchcrepe.predict(
-                torch.from_numpy(mono)[None], SAMPLE_RATE, HOP, 55, 1100, 'full',
-                batch_size=128, device='cpu', return_periodicity=True, pad=True,
-            )
+            pitch, period = _pitch_and_periodicity(torch.from_numpy(mono)[None])
         raw_time = begin / source_rate + np.arange(pitch.shape[-1]) * HOP / SAMPLE_RATE
         keep = (raw_time >= left - .0001) & (raw_time < right)
         recordings.append((raw_time[keep], pitch.numpy().reshape(-1)[keep], period.numpy().reshape(-1)[keep],
@@ -82,7 +95,7 @@ def main() -> None:
         'status': 'success' if windows else 'no_disputes', 'waveformDurationSeconds': duration,
         'windowsSeconds': windows, 'processedSeconds': sum(right - left for left, right in windows),
         'wallSeconds': time.monotonic() - started, 'maximumAudioSeconds': 60,
-        'method': 'CREPE full Viterbi, 20ms, 55–1100Hz, CPU/4 threads/batch128',
+        'method': 'CREPE full Viterbi, 20ms, 55–1100Hz, CPU/4 threads/forward16/decode128',
         'versions': {name: importlib.metadata.version(name) for name in ('torchcrepe', 'torch', 'librosa', 'numpy', 'soundfile')},
         'inputSha256': {name: _sha256(path) for name, path in [('audio', args.audio), ('fcpe', args.fcpe),
                         ('native', args.native), ('learned', args.learned), ('crepeWeights', weights)]},

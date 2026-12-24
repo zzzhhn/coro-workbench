@@ -65,9 +65,9 @@ function inspect(source:ScoreProject,first:number,last:number,side:VocalReviewSi
   const oldIds=new Set(original.map(n=>n.id));
   if (lead.notes.some(n=>!oldIds.has(n.id) && ((n.tieTo && oldIds.has(n.tieTo)) || (n.slurTo && oldIds.has(n.slurTo)))))
     throw Error('这句承接了选区外的连线，请保留原谱或扩大范围。');
-  const events=notes.map(n=>[n.id,n.midi,n.start,n.duration,n.sourceStartMs,n.sourceEndMs]);
+  const events=notes.map(n=>[n.id,n.midi,n.start,n.duration,n.sourceStartMs,n.sourceEndMs,...(n.vocalDelivery?[n.vocalDelivery]:[])]);
   const pick:ConfirmedBranchPhrase={firstBar:first,lastBar:last,branch:side,uploadSha256:data.uploadSha256,
-    sourceSnapshot:JSON.stringify(original.map(n=>[n.id,n.midi,n.start,n.duration,n.origin,n.velocity])),
+    sourceSnapshot:JSON.stringify(original.map(n=>[n.id,n.midi,n.start,n.duration,n.origin,n.velocity,...(n.vocalDelivery?[n.vocalDelivery]:[])])),
     // Legacy KARA2 records have no stem IDs. Never reinterpret such a receipt as a new bound choice.
     branchSnapshot:JSON.stringify(duet && isDuetSide(side)?[duet.modelSha256,duet.receiptSha256,duet.sourceVocalSha256,duet[side].sha256,duet.notation,side,events]:
       kara?.stemSha256 && !isDuetSide(side)?['kara2-stem-1',kara.stemSha256.vocals,side,kara.stemSha256[side],events]:events)};
@@ -101,7 +101,8 @@ export function resolvedBranchPhrases(source:ScoreProject,part:ScorePart,eligibl
     if (!saved || saved.firstBar<=previous) throw Error(stale);
     const {pick,oldIds,notes:line}=inspect(source,saved.firstBar,saved.lastBar,saved.branch);
     if (saved.uploadSha256!==pick.uploadSha256 || saved.sourceSnapshot!==pick.sourceSnapshot || saved.branchSnapshot!==pick.branchSnapshot) throw Error(stale);
-    const added:NoteEvent[]=line.map(n=>({id:`chosen:${saved.branch}:${n.id}`,start:n.start,duration:n.duration,midi:n.midi,velocity:.7,origin:'transcribed'}));
+    const added:NoteEvent[]=line.map(n=>({id:`chosen:${saved.branch}:${n.id}`,start:n.start,duration:n.duration,midi:n.midi,
+      ...(n.vocalDelivery ? {vocalDelivery:n.vocalDelivery} : {}),velocity:.7,origin:'transcribed'}));
     if (added.some(n=>reserved.has(n.id))) throw Error(stale);
     added.forEach(n=>reserved.add(n.id));
     notes=[...notes.filter(n=>!oldIds.has(n.id)),...added].sort((a,b)=>a.start-b.start);

@@ -10,7 +10,9 @@ from bisect import bisect_left
 import math
 import statistics
 
-VERSION = 'multiscore-rhythm-8'
+from .percussion_timing import hit_beat, repeated_hit_grids
+
+VERSION = 'multiscore-rhythm-10'
 # Bowed strings (solo and ensemble classes): one staff, at most two voices.
 BOWED_PROGRAMS = (40, 41, 42, 43, 44, 45, 48, 49)
 TICKS = 960
@@ -237,15 +239,23 @@ def bowed_section_voices(notes: list[dict], changes: list[dict]) -> int:
     for note in notes:
         by_attack[round(note['start'] * TICKS)].append(note)
     attacks = sorted(by_attack)
+    # A long member of a chord must not carry a shorter tone through its
+    # own reattack, even if the same pitch belongs to a different voice next.
+    next_pitch, limits = {}, {}
+    for tick in reversed(attacks):
+        for n in by_attack[tick]:
+            limits[tick, n['midi']] = next_pitch.get(n['midi'], math.inf)
+            next_pitch[n['midi']] = tick
     held_until = -1
     for position, tick in enumerate(attacks):
         group = by_attack[tick]
         following = attacks[position + 1] if position + 1 < len(attacks) else None
         end_of = lambda n: round((n['start'] + n['duration']) * TICKS)
         long_notes = [n for n in group if following is not None and n['duration'] >= 1 - 1e-9
-                      and end_of(n) > following] if held_until <= tick else []
+                      and min(end_of(n), limits[tick, n['midi']]) > following] if held_until <= tick else []
         if long_notes:
-            length = max(n['duration'] for n in long_notes)
+            length = min(max(n['duration'] for n in long_notes),
+                         (min(limits[tick, n['midi']] for n in long_notes) - tick) / TICKS)
             for n in long_notes:
                 n.update(duration=length, voice='2', staff=1)
             held_until = tick + round(length * TICKS)
@@ -620,7 +630,7 @@ def _finger_gates_under_pedal(notes, changes, spb, offset, pedals):
 
 
 def infer_part_rhythm(events: list, grid: dict, duration: float, part_id: str,
-                      *, percussion: bool = False, program: int = 0,
+                      *, percussion: bool = False, program: int = 0, single_line: bool = False,
                       pedals: list[dict] | None = None) -> tuple[list[dict], dict]:
     bpm, offset = float(grid['bpm']), float(grid['offsetSeconds'])
     if not all(math.isfinite(v) for v in (bpm, offset, duration)) or not 20 <= bpm <= 300 or duration <= 0:
@@ -637,8 +647,12 @@ def infer_part_rhythm(events: list, grid: dict, duration: float, part_id: str,
             continue
         rows.append((start, min(end, duration), int(pitch), max(.01, min(1., velocity))))
     rows.sort(key=lambda r: (r[0], r[2], r[1]))
+    single_line = single_line and all(a[1] <= b[0]+1e-6 for a,b in zip(rows, rows[1:]))
     onsets = _clusters([(r[0] - offset) / spb for r in rows], .022 / spb)
-    triplets = {} if percussion else _triplet_blocks(onsets, spb)
+    drum_grids = repeated_hit_grids(onsets, spb) if percussion else {}
+    triplets = ({2 * beat + half: 1 / 3 for beat, grid_size in drum_grids.items()
+                 if grid_size == 3 for half in (0, 1)}
+                if percussion else _triplet_blocks(onsets, spb))
     hand_triplets, hand_points = {}, {}
     if program in (0,2) and not percussion:
         # An attack in the other hand must not invalidate this hand's complete
@@ -665,6 +679,13 @@ def infer_part_rhythm(events: list, grid: dict, duration: float, part_id: str,
     bar_at = lambda at: max(0, math.floor((at + .035 / spb) / 2))
     for onset in onsets:
         bars[bar_at(onset)].append(onset)
+    plucked = set()
+    if single_line and not percussion and 32 <= program <= 39:
+        for (a, b, m, _), (c, d, n, _) in zip(rows, rows[1:]):
+            if m == n and max(b-a, d-c) <= .12 and c-b >= .05 and c-a <= .75*spb:
+                first = bar_at((a-offset)/spb)
+                if first == bar_at((c-offset)/spb):
+                    plucked.add(first)
     steps = {}
     pattern_bars = []
     for bar, values in bars.items():
@@ -678,6 +699,12 @@ def infer_part_rhythm(events: list, grid: dict, duration: float, part_id: str,
             pattern = (len(intervals) >= 3 and statistics.median(intervals) <= .025
                        and max(intervals) <= .09 and statistics.mean(errors) <= .075
                        and errors[min(len(errors) - 1, math.floor(len(errors) * .9))] <= .09)
+            # In a plucked bass fill the first good period can lag an
+            # attack while the next one leads. Adjacent errors then add
+            # instead of cancelling. Require the whole run to fit, with
+            # distinct attacks, before preferring readable sixteenths.
+            if bar in plucked and step == .25 and len(straight) == len(values) >= 4:
+                pattern |= max(errors) <= min(.05, .10*spb) and statistics.mean(errors) <= .03
             exact = not errors or (statistics.mean(errors) <= .035
                                    and errors[min(len(errors) - 1, math.floor(len(errors) * .9))] <= .035)
             if not errors or (shortest >= step * .65 and (exact or pattern)):
@@ -688,6 +715,9 @@ def infer_part_rhythm(events: list, grid: dict, duration: float, part_id: str,
         steps[bar] = chosen
 
     def quantum(at):
+        if percussion:
+            drum_grid = drum_grids.get(hit_beat(at, spb))
+            return 1 / drum_grid if drum_grid else steps.get(bar_at(at), .25)
         # Account for slightly early attacks at triplet block boundaries.
         half = math.floor((at + min(.06 / spb, .06)) * 2)
         own = [step for points in hand_points.values() for tick,step in points.items()
@@ -695,6 +725,8 @@ def infer_part_rhythm(events: list, grid: dict, duration: float, part_id: str,
         return own[0] if own else triplets.get(half, steps.get(bar_at(at), .25))
 
     def duration_quantum(at,pitch):
+        if percussion:
+            return quantum(at)
         if hand_points:
             own = [step for tick,step in hand_points[pitch>=60].items() if abs(at-tick/TICKS)<=.022/spb]
             if own:
@@ -718,7 +750,7 @@ def infer_part_rhythm(events: list, grid: dict, duration: float, part_id: str,
         raw_length = (row[1] - row[0]) / spb
         # The held-note layer has its own pulse. A fast ornamental run must
         # not drag its accompaniment onto 32nd/64th-note anticipation ticks.
-        if raw_length >= .75 and quantum(raw_beat) <= .125:
+        if not single_line and raw_length >= .75 and quantum(raw_beat) <= .125:
             pulse = round(raw_beat * 2) / 2
             if abs(pulse - raw_beat) <= .18:
                 starts[index] = max(0., pulse)
@@ -778,6 +810,8 @@ def infer_part_rhythm(events: list, grid: dict, duration: float, part_id: str,
         elif percussion:
             b = a + .5
             reason = 'hit_rhythm'
+        if math.floor(a) in drum_grids:
+            b = min(next_tick / TICKS if next_tick is not None else math.inf, math.floor(a) + 1)
         if detached_pattern and (next_tick is None or next_tick / TICKS - a > 2):
             # The last hit of a detached phrase has no nearby successor.
             # Continue its established rhythm instead of reverting to the
@@ -790,6 +824,11 @@ def infer_part_rhythm(events: list, grid: dict, duration: float, part_id: str,
                     b = a + prior_gap / (2 if prior_gap >= .5 and ratio < .3 else 1)
                     articulation = 'staccato'
                     reason = 'detached_phrase_end'
+        # A rounded dotted or whole note must not grow a second bass voice
+        # when the player re-attacks just before the next pulse.
+        if single_line and next_tick is not None and b > next_tick / TICKS + 1e-7:
+            b = next_tick / TICKS
+            reason = 'single_line_reattack'
         n = {'id': f'{part_id}-q{index}', 'midi': pitch, 'start': round(a, 9),
              'duration': round(b - a, 9), 'velocity': velocity, 'origin': 'transcribed'}
         if articulation:

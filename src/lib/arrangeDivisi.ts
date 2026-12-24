@@ -5,6 +5,8 @@ import type { NoteEvent, ScorePart, ScoreProject } from './types';
 import { MIN_BREATH_SECONDS, planVocalBreaths } from './vocalBreathing';
 import { splitWrittenVocals } from './writtenVocalSplit';
 import { sopranoRelays } from './sopranoRelay';
+import { hasPitch } from './vocalDelivery';
+import { ensembleCues } from './ensembleCues';
 
 export type DivisiVoice = 'S' | 'A' | 'T' | 'B';
 
@@ -26,7 +28,7 @@ type Window = Span & { emphasis: number; slots: Slot[] };
 type Candidate = Sound & { quality: number };
 
 function sounds(part?: ScorePart): Sound[] {
-  return (part?.notes ?? [])
+  return (part?.notes ?? []).filter(hasPitch)
     .flatMap(({ midi, velocity, start, duration }) =>
       midi === null || velocity <= 0 ? [] : [{ pitch: midi, start, end: start + duration }],
     )
@@ -96,7 +98,7 @@ function writePart(
   const place = ORDER.indexOf(id);
   const { name, range, center } = VOICES[voice];
   const splits = ORDER.map((partId) => sounds(parts.get(partId)));
-  const lead = sounds(project.parts.find((part) => part.id === 'solo' && part.role === 'lead'));
+  const lead = project.parts.filter(part => part.role === 'lead').flatMap(sounds).sort((a,b) => a.start-b.start);
   const parent = sounds(primary);
   const minimum = Math.max(Math.min(0.75, bar / 2), project.tempo * 0.38 / 60);
   const step = Math.min(0.25, bar / 4);
@@ -186,15 +188,18 @@ function writePart(
     volume: volume * 0.8, notes, muted: false, solo: false } };
 }
 
-/** Divisi is additive unless the caller explicitly requests written vocal redistribution. */
-export function arrangeDivisi(project: ScoreProject, divisions: readonly DivisiVoice[], source?: ScoreProject): ScoreProject {
+/** Ordinary splits are additive. Only a new recording arrangement may
+ * revoice its own generated vowels to keep a measured response in register. */
+export function arrangeDivisi(project: ScoreProject, divisions: readonly DivisiVoice[], source?: ScoreProject, protectedSpans: Span[] = []): ScoreProject {
   if (!divisions.length || !PRIMARY.every((id) => project.parts.some((part) => part.id === id))) return project;
   const options = project.arrangement?.options;
   const separate = options?.engine === 'groove' && options.vocalSplit === 'upper' && divisions.includes('S')
     && project.parts.some(p => p.id === 'solo') && !project.parts.some(p => p.id === 'voice-s2');
   const priorWarnings = separate ? new Set(inspectArrangement(project).warnings) : undefined;
-  if (separate) project = { ...project, parts: structuredClone(project.parts) };
+  if (separate || (source && options?.vocalWriting === 'ensemble-2'))
+    project = { ...project, parts: structuredClone(project.parts), arrangement: structuredClone(project.arrangement) };
   const written = separate ? splitWrittenVocals(project, VOICES.S.range) : undefined;
+  const cues = source && options?.vocalWriting ? ensembleCues(source, project, VOICES, protectedSpans) : undefined;
   const bar = beatsPerBar(project);
   const windows = phraseWindows(project, bar);
   const parts = new Map(project.parts.map((part) => [part.id, part]));
@@ -203,7 +208,7 @@ export function arrangeDivisi(project: ScoreProject, divisions: readonly DivisiV
   const relays: ReturnType<typeof sopranoRelays> = [];
   for (const voice of ['S', 'A', 'T', 'B'] as const) {
     if (!divisions.includes(voice) || parts.has(`voice-${voice.toLowerCase()}2`)) continue;
-    const split = writePart(project, voice, parts, windows, bar, voice === 'S' ? written?.second : undefined, backing);
+    const split = writePart(project, voice, parts, windows, bar, (voice === 'S' ? written?.second : undefined) ?? cues?.[voice], backing);
     if (!split) continue;
     relays.push(...split.relays);
     parts.set(split.part.id, split.part);
@@ -216,6 +221,10 @@ export function arrangeDivisi(project: ScoreProject, divisions: readonly DivisiV
       if (part.id === 'voice-b' && added.has('voice-b2'))
         return [added.get('voice-b2')!, part];
       const split = added.get(`${part.id}2`);
+      if (split && options?.vocalWriting && part.role === 'harmony') {
+        const section = split.shortName[0];
+        return [{ ...part, name: split.name.replace(/ II$/, ' I'), shortName: section+'1' }, split];
+      }
       return split ? [part, split] : [part];
     }),
   };

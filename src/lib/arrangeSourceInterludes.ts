@@ -131,6 +131,8 @@ export function compactSourceInterludes(source: ScoreProject, draft: ScoreProjec
   });
   if (!lines.length) return draft;
   const protectedSpans = [...(context?.protectedSpans ?? []),
+    ...draft.parts.filter(part => part.role === 'lead' && part !== solo)
+      .flatMap(part => part.notes.filter(sounded).map(note => ({ start: note.start, end: endOf(note) }))),
     ...source.parts.filter(part => part !== sourceLead).flatMap(part => part.notes
       .filter(note => sounded(note) && (part.role === 'lead' || !!note.lyric?.trim()))
       .map(note => ({ start: note.start, end: endOf(note) })))];
@@ -183,7 +185,7 @@ export function compactSourceInterludes(source: ScoreProject, draft: ScoreProjec
   project.source.warnings = [...draft.source.warnings];
 
   const carrier = project.parts.find(part => part.id === soprano.id)!;
-  const backing = project.parts.filter(part => part.id !== solo.id);
+  const backing = project.parts.filter(part => part.role !== 'lead');
   const lower = backing.filter(part => part !== carrier && part.role !== 'percussion');
   const breath = Math.max(MIN_BREATH_SECONDS * project.tempo / 60, bar / 8);
   // Leave a notatable release before a pickup, including in compound meter.

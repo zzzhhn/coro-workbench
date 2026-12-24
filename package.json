@@ -13,6 +13,7 @@
     "test:e2e": "playwright test",
     "start": "node scripts/start.mjs",
     "doctor": "node scripts/doctor.mjs",
+    "check:arrangement": "node scripts/arrangement-check.mjs",
     "audit:notation": "node scripts/audit-audition-notation.mjs --check",
     "review:controls": "node scripts/enhance-listening-page.mjs",
     "test:scripts": "node --test tests/runtime.test.mjs"

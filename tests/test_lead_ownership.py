@@ -98,6 +98,22 @@ def test_a_phrase_carried_by_the_backing_branch_is_held_with_its_note_ids():
     assert diagnostics['modifiesScore'] is False and diagnostics['claimsMusicalCorrectness'] is False
 
 
+def test_a_spoken_count_in_has_no_pitch_owner_and_cannot_bridge_two_phrases():
+    project, evidence = song(count=7)
+    levels(evidence, range(7), QUIET, LOUD)
+    backing_sings(evidence, range(7))
+    notes = project['parts'][0]['notes']
+    for n in notes[2:5]:
+        n['vocalDelivery'] = 'spoken'
+    original = copy.deepcopy(notes)
+    result, diagnostic = detect_ownership(project, evidence)
+    assert not result and diagnostic['coverage']['coreNotes'] == 4
+    assert notes == original
+    del notes[2]['vocalDelivery']
+    result, _ = detect_ownership(project, evidence)
+    assert [group['noteIds'] for group in result['intervals']] == [['game-0', 'game-1', 'game-2']]
+
+
 def test_loudness_alone_never_holds_a_phrase():
     project, evidence = song()
     levels(evidence, range(8), QUIET, LOUD)

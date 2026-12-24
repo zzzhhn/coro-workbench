@@ -28,3 +28,30 @@ def test_node_and_python_use_identical_source_fingerprints(tmp_path):
     node = json.loads(result.stdout)
     python = runtime_identity(tmp_path)
     assert node == {key: python[key] for key in ('workspaceId', 'codeHash')}
+
+
+def test_reload_waits_for_all_local_jobs_and_blocks_new_submissions(tmp_path):
+    from concurrent.futures import Future
+    from fastapi.testclient import TestClient
+    from unittest.mock import patch
+    from server.app import create_app
+
+    app = create_app(tmp_path)
+    with TestClient(app) as client:
+        queues = app.state.media_managers
+        assert app.state.manager.reserve_upload()
+        assert queues[0].reserve()
+        rendering = Future()
+        queues[1].futures['test'] = rendering
+        assert client.get('/api/health').json()['activeJobs'] == 3
+        assert not app.state.begin_refresh()
+        app.state.manager.release_upload()
+        queues[0].release()
+        assert not app.state.begin_refresh()
+        rendering.set_result(None)
+        with patch('server.app.runtime_identity', return_value={'codeHash': 'new'}):
+            assert client.post('/api/analyze').status_code == 503
+        assert app.state.begin_refresh()
+        for route in ('/api/analyze', '/api/video', '/api/omr'):
+            assert client.post(route).status_code == 503
+        assert client.get('/api/health').status_code == 200

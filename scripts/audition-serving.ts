@@ -13,15 +13,17 @@ export function serveAuditions(root: string): Plugin {
       response.end();
     };
     if (request.method !== 'GET' && request.method !== 'HEAD') return stop(405);
+    const receipt = /^confirmed-[a-f0-9]{64}\.json$/.test(path.slice(AUDITION_PATH.length));
     void (async () => {
-      const filename = auditionFilename(decodeURIComponent(path));
+      // Exact recording lookups only. Do not expose a list of private works.
+      const filename = receipt ? path.slice(AUDITION_PATH.length) : auditionFilename(decodeURIComponent(path));
       if (!filename) return stop(404);
       const directory = join(await realpath(root), 'output', 'auditions');
       if ((await realpath(directory)) !== directory) return stop(404);
       const file = join(directory, filename);
       const stats = await lstat(file);
-      if (!stats.isFile() || stats.size > AUDITION_MAX_BYTES) return stop(404);
-      response.setHeader('Content-Type', 'application/octet-stream');
+      if (!stats.isFile() || stats.size > (receipt ? 2048 : AUDITION_MAX_BYTES)) return stop(404);
+      response.setHeader('Content-Type', receipt ? 'application/json' : 'application/octet-stream');
       response.setHeader('Content-Length', stats.size);
       response.setHeader('Cache-Control', 'no-store');
       response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -30,7 +32,13 @@ export function serveAuditions(root: string): Plugin {
       response.on('close', () => stream.destroy());
       stream.on('error', () => response.destroy());
       stream.pipe(response);
-    })().catch(() => stop(404));
+    })().catch((error) => {
+      if (receipt && error.code === 'ENOENT') {
+        response.setHeader('Cache-Control', 'no-store');
+        return stop(204);
+      }
+      stop(404);
+    });
   };
   return {
     name: 'coro-local-auditions',

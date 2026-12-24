@@ -295,6 +295,7 @@ export function applyPartLyrics(
     const note = representatives[index];
     if (note.lyric === tokens[index]) continue;
     note.lyric = tokens[index];
+    delete note.lyricReading;
     markLeadAwareEdit(next, part.id, note, note, true);
     changedNotes++;
   }

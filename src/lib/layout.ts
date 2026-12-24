@@ -21,6 +21,7 @@ export function layoutOf(project: Pick<ScoreProject, 'layout'>): ScoreLayout {
   return {
     systemBreaks: layout.systemBreaks ?? [],
     pageBreaks: layout.pageBreaks ?? [],
+    ...(layout.lyricGuides !== undefined ? { lyricGuides: layout.lyricGuides } : {}),
     repeat: { ...DEFAULT_LAYOUT.repeat, ...(layout.repeat ?? {}) },
   };
 }
@@ -33,6 +34,7 @@ export function validateLayout(layout: unknown, measures: number): string | unde
     list.length <= 4096 &&
     list.every((bar) => Number.isInteger(bar) && bar >= 2 && bar <= Math.max(2, measures));
   if (!value || typeof value !== 'object') return '排版设置无效。';
+  if (value.lyricGuides !== undefined && typeof value.lyricGuides !== 'boolean') return '歌词注音设置无效。';
   if (!bars(value.systemBreaks) || !bars(value.pageBreaks)) return '换行 / 换页小节无效。';
   const repeat = value.repeat as Record<string, unknown> | undefined;
   if (!repeat || ['clef', 'key', 'labels'].some((key) => !RULES.includes(repeat[key] as RepeatRule)))

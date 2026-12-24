@@ -265,23 +265,38 @@ function compare(expected, actual) {
   };
 }
 
-const tuple = (note) => [note.midi, rounded(note.start), rounded(note.duration)];
-const pitched = (part) => part?.notes.filter((note) => note.midi !== null).map(tuple) ?? [];
+// Speech has a reversible pitch guess in Coro, a display position in ABC and
+// an unpitched head in MusicXML. Keep each attack and its full tied duration.
+const tuple = (note) => [note.vocalDelivery === 'spoken' ? 'spoken' : note.midi, rounded(note.start), rounded(note.duration)];
+const attacks = (part) => part?.notes.filter((note) => note.midi !== null).map(tuple) ?? [];
 const glyph = (row) => [row.measure, rounded(row.start), rounded(row.duration), row.type, row.heads];
 const ticks = (events, usePitch = true) => events.map(([midi, start, duration]) => [
   ...(usePitch ? [midi] : []), Math.round(start * 960),
   Math.round((start + duration) * 960) - Math.round(start * 960),
 ]);
-function abcAudio(tune, abc) {
+function abcAudio(tune, abc, percussion) {
   const decoded = new Map();
   const tracks = tune.setUpAudio({ chordsOff: true }).tracks;
+  // abcjs links each parsed head to its own playback event in setUpAudio.
+  // Read the printed x from the parsed ABC, even in a mixed chord. An x on
+  // the kit still has a specific GM pitch that must be checked.
+  const spoken = new Set();
+  for (const line of tune.lines) for (const staff of line.staff ?? []) {
+    for (const voice of staff.voices) for (const note of voice) {
+      note.midiPitches?.forEach((event, i) => {
+        if (note.style === 'x' || note.pitches?.[i]?.style === 'x') spoken.add(event);
+      });
+    }
+  }
   const mapping = abc.staffMap.flatMap((staff) => staff.voiceIds.map(() => staff.partId));
   if (mapping.length !== tracks.length) throw new Error('ABC audio tracks do not match staff mapping.');
   for (const [index, track] of tracks.entries()) {
     const part = mapping[index];
     if (!decoded.has(part)) decoded.set(part, []);
     for (const event of track) {
-      if (event.cmd === 'note') decoded.get(part).push([event.pitch, rounded(event.start * 4), rounded(event.duration * 4)]);
+      if (event.cmd !== 'note') continue;
+      const pitch = !percussion.has(part) && spoken.has(event) ? 'spoken' : event.pitch;
+      decoded.get(part).push([pitch, rounded(event.start * 4), rounded(event.duration * 4)]);
     }
   }
   return decoded;
@@ -302,11 +317,12 @@ export async function loadAuditionNotationAudit(vite) {
     if (tunes.length !== 1) throw new Error(`Expected one ABC tune for ${project.title}, found ${tunes.length}.`);
     const [tune] = tunes;
     const abcRaw = abcRows(tune, abc, len);
-    const decodedRaw = abcAudio(tune, abc);
+    const percussion = new Set(project.parts.filter(p => p.role === 'percussion').map(p => p.id));
+    const decodedRaw = abcAudio(tune, abc, percussion);
     // Visual pruning removes empty auxiliary staves per system. Keep them for
     // linear synth track assignment while still applying pitch and tie preparation.
     const rendered = engraving.prepareEngravingTune(abcjs.parseOnly(abc.abc)[0], { ...abc, staffLayout: undefined });
-    const decodedRendered = abcAudio(rendered, abc);
+    const decodedRendered = abcAudio(rendered, abc, percussion);
     const xml = music.toMusicXml(project);
     const fromXml = music.fromMusicXml(xml);
     const xmlNotated = xmlRows(xml, project, len);
@@ -318,17 +334,17 @@ export async function loadAuditionNotationAudit(vite) {
       const written = notation.parts[index];
       // Compare sounding attacks, including explicit links that survive XML import.
       // Keep the written comparison separate so a spelling change is still visible.
-      const expected = pitched({ notes: connections.tiedPerformanceNotes(written.notes) });
+      const expected = attacks({ notes: connections.tiedPerformanceNotes(written.notes) });
       const raw = decodedRaw.get(part.id) ?? [];
       const prepared = decodedRendered.get(part.id) ?? [];
-      const xmlEvents = pitched({ notes: connections.tiedPerformanceNotes(fromXml.parts[index]?.notes ?? []) });
+      const xmlEvents = attacks({ notes: connections.tiedPerformanceNotes(fromXml.parts[index]?.notes ?? []) });
       // ABC percussion symbols outside the explicit GM map retain their
       // display pitch until prepared. Check their pitch in prepared ABC and XML.
       const rawAbcPitchCompared = part.role !== 'percussion' ||
         expected.every(([midi]) => midi >= 35 && midi <= 81);
       return {
         part: part.id, rawAbcPitchCompared,
-        writtenProjectionVsRaw: compare(pitched(part), pitched(written)),
+        writtenProjectionVsRaw: compare(attacks(part), attacks(written)),
         rawAbcVsProjection: compare(expected, raw),
         preparedAbcVsProjection: compare(expected, prepared),
         xmlVsProjection: compare(expected, xmlEvents),

@@ -3,6 +3,7 @@ import { audioLeadOwnership, heldLeadTrackId } from './leadOwnership';
 import { chantSourceOptions, defaultChantSelection } from './arrangeSourceChant';
 import type { ArrangementEngine } from './arrangementEngines';
 import { metronomeGrid } from './audio';
+import { recordingBasis } from './recordingArrangement';
 import type { ArrangementOptions, NoteEvent, ScorePart, ScoreProject } from './types';
 
 const pitched = (note: NoteEvent): note is NoteEvent & { midi: number } =>
@@ -41,7 +42,8 @@ export function preferredArrangementLead(project: ScoreProject) {
   return recommendLeadPart(project);
 }
 
-type MethodRecommendation = Pick<ArrangementOptions, 'engine' | 'accompanimentIds' | 'bassPartId' | 'sourceInterludes'>;
+type MethodRecommendation = Pick<ArrangementOptions, 'engine' | 'accompanimentIds' | 'bassPartId' |
+  'sourceInterludes' | 'groovePhrasing' | 'bassContinuity' | 'balladPhrasing'>;
 
 // A named part alone is insufficient: check for repeated chordal arrivals in
 // sung bars, with the same accompaniment selection that the engine will use.
@@ -78,9 +80,17 @@ function writtenHarmonySupportsLead(project: ScoreProject, lead: ScorePart, sour
 }
 
 export function recommendArrangementMethod(project: ScoreProject, lead?: ScorePart): MethodRecommendation {
-  if (!lead || project.source.kind === 'audio' ||
-    (!writtenLead(lead) && !vocalProgram(project, lead) && lyricCount(lead) < 2 &&
-      !/^(人声|主唱|声乐|主旋律|voice|vocals?|solo|lead vocal)$/i.test(lead.name.trim()))) return {};
+  if (!lead) return {};
+  if (project.source.kind === 'audio') {
+    const band = recordingBasis(project, lead);
+    if (!band) return {};
+    if (band.driven && band.bass)
+      return { engine: 'groove', bassPartId: band.bass.id, groovePhrasing: 'pulse', bassContinuity: 'source' };
+    if (band.comping && band.bass) return { engine: 'jazz-ballad', balladPhrasing: 'phrase-groups' };
+    return { engine: 'lyrical', balladPhrasing: 'source-phrases' };
+  }
+  if (!writtenLead(lead) && !vocalProgram(project, lead) && lyricCount(lead) < 2 &&
+      !/^(人声|主唱|声乐|主旋律|voice|vocals?|solo|lead vocal)$/i.test(lead.name.trim())) return {};
 
   const selection = defaultChantSelection(project, lead.id);
   const sourceHarmony = !!selection.bassPartId && writtenHarmonySupportsLead(
@@ -113,7 +123,7 @@ export function initialArrangementOptions(
     // semitone against the lead (see docs/PIPELINE.md, 2026-12-04). A saved
     // project keeps its own options — only a new arrangement gets them.
     return method.engine === 'groove'
-      ? { ...defaults, ...method, harmonyTexture: 'colored', sopranoEnsemble: 'choir', bassContinuity: 'chord' }
+      ? { ...defaults, harmonyTexture: 'colored', sopranoEnsemble: 'choir', bassContinuity: 'chord', ...method }
       : { ...defaults, ...method };
   }
 

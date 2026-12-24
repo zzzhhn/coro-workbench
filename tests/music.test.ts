@@ -165,7 +165,7 @@ describe('ABC engraving and selection map', () => {
       ([index, mapping]) => mapping.noteId === 'held' && result.abc[Number(index)] === 'C',
     );
     expect(heldSegments).toHaveLength(2);
-    expect(result.abc).toContain('w:ah | * |');
+    expect(result.abc).toContain('w:ah | ~ |');
     expect((abcjs.parseOnly(result.abc)[0] as unknown as { warnings?: string[] }).warnings ?? []).toEqual([]);
   });
 

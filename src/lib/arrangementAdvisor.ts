@@ -1,5 +1,9 @@
 import { describeScore } from './arrangementBrief';
 import { readComping } from './jazzComping';
+import { readPhraseGroove } from './phraseGroove';
+import { hasVocalReplies } from './vocalReplies';
+import { hasPitch } from './vocalDelivery';
+import { vocalSketch, writtenAnswers } from './vocalSketch';
 import { metronomeGrid } from './audio';
 import { mapArrangementBeat } from './arrangementForm';
 import { initialArrangementOptions, isSourceChant } from './arrangementDefaults';
@@ -28,16 +32,16 @@ export function choirFor(previous?: ArrangementOptions): EnsembleProfile {
   try {
     const saved = JSON.parse(localStorage.getItem(key) ?? 'null');
     if (validEnsemble(saved))
-      return { Solo: 1, S: saved.S, A: saved.A, T: saved.T, B: saved.B, VP: saved.VP };
+      return { Solo: saved.Solo, S: saved.S, A: saved.A, T: saved.T, B: saved.B, VP: saved.VP };
   } catch {
     /* Local preferences are optional. */
   }
   return { ...smallChoir };
 }
 export function rememberChoir(profile: EnsembleProfile) {
-  const { S, A, T, B, VP } = profile;
+  const { Solo, S, A, T, B, VP } = profile;
   try {
-    localStorage.setItem(key, JSON.stringify({ Solo: 1, S, A, T, B, VP }));
+    localStorage.setItem(key, JSON.stringify({ Solo, S, A, T, B, VP }));
   } catch {
     /* private browsing */
   }
@@ -50,14 +54,18 @@ const soundingBar = (n: NoteEvent, bar: number) => Math.ceil((end(n) - 1e-6) / b
 const count = (notes: NoteEvent[], from: number, until: number) =>
   notes.filter((n) => n.start >= from && n.start < until).length;
 
+// An unpitched word can occupy an empty slot, but can't win a pitch comparison.
+const priority = (n: NoteEvent) => n.vocalDelivery === 'spoken' ? -1 : n.midi!;
+const readingOrder = (a: NoteEvent, b: NoteEvent) => a.start - b.start || priority(b) - priority(a);
+
 // Use the same highest sounding line for preview, five-person drafts and verification.
 // A lower, later backing attack must not interrupt a sustained lead.
 export function upperMelody(part: ScorePart) {
   const line: NoteEvent[] = [];
-  for (const n of part.notes.filter(sounding).sort((a, b) => a.start - b.start || b.midi - a.midi)) {
+  for (const n of part.notes.filter(sounding).sort(readingOrder)) {
     const held = line.at(-1);
     if (held && end(held) > n.start + 1e-6) {
-      if (held.start === n.start || held.midi! > n.midi) continue;
+      if (held.start === n.start || priority(held) > priority(n)) continue;
       held.duration = n.start - held.start;
     }
     line.push({ ...n, staff: 1, voice: '1' });
@@ -75,7 +83,7 @@ function repeats(part: ScorePart, bar: number) {
   for (const n of part.notes.filter(sounding)) {
     const i = Math.floor(n.start / bar);
     const row = bars.get(i) ?? [];
-    row.push([Math.round((n.start % bar) * 24), n.midi, Math.round(n.duration * 24)].join('/'));
+    row.push([Math.round((n.start % bar) * 24), n.vocalDelivery ?? n.midi, Math.round(n.duration * 24)].join('/'));
     bars.set(i, row);
   }
   const seen = new Set<string>();
@@ -109,7 +117,7 @@ function repeatedIntro(project: ScoreProject, bar: number, starts: number) {
       project.parts.map((p) =>
         p.notes
           .filter((n) => sounding(n) && n.start >= from && n.start < from + half)
-          .map((n) => [n.start - from, n.midi, n.duration, n.lyric]),
+          .map((n) => [n.start - from, n.vocalDelivery ?? n.midi, n.duration, n.lyric]),
       ),
       project.chords
         .filter((c) => c.start >= from && c.start < from + half)
@@ -121,7 +129,7 @@ function repeatedIntro(project: ScoreProject, bar: number, starts: number) {
 export function analyzeSong(project: ScoreProject, lead: ScorePart) {
   const bar = beatsPerBar(project);
   const line = upperMelody(lead);
-  const all = lead.notes.filter(sounding).sort((a, b) => a.start - b.start || b.midi - a.midi);
+  const all = lead.notes.filter(sounding).sort(readingOrder);
   const layered = line.length < all.length || line.some((n, i) => n.duration !== all[i]?.duration);
   const brief = describeScore({ ...project, parts: [{ ...lead, notes: line }] }, lead.id);
   const others = project.parts.filter((p) => p.id !== lead.id);
@@ -192,6 +200,20 @@ export function analyzeSong(project: ScoreProject, lead: ScorePart) {
 }
 export type SongAnalysis = ReturnType<typeof analyzeSong>;
 
+// Require both an independent vocal line and an actual recurring chord
+// pattern with bass support. Extra singers alone don't imply an extra part.
+function layeredPulse(project: ScoreProject, lead: ScorePart) {
+  if (project.tempo > 120 || !hasVocalReplies(project, lead)) return false;
+  const groove = readPhraseGroove(project, lead.id, true);
+  if (!groove) return false;
+  const sung = lead.notes.filter(hasPitch);
+  for (const start of new Set([...groove.chords.keys()].map(t => Math.floor(t / 4) * 4))) {
+    if (groove.plan(start, start + 4, sung, false, 0, project.measures * 4).lowHits?.length)
+      return true;
+  }
+  return false;
+}
+
 export function recommendDraft(
   project: ScoreProject,
   lead: ScorePart,
@@ -243,13 +265,22 @@ export function recommendDraft(
       o.grooveHarmony = 'source-plan';
       o.harmonyColours = 'open';
     }
-    if (a.recurringBass) o.bassDevelopment = 'phrase';
-    if (a.tailEnd) o.grooveEndBar = a.tailEnd;
+    if (reliable && a.recurringBass) o.bassDevelopment = 'phrase';
+    if (reliable && a.tailEnd) o.grooveEndBar = a.tailEnd;
   }
+  const layers = o.engine === 'jazz-ballad' && (!!a.compingPart || o.balladPhrasing === 'phrase-groups') &&
+    (ensemble.S > 1 || ensemble.A > 1 || ensemble.T > 1) && layeredPulse(project, lead);
+  if (layers) o.balladPhrasing = 'vocal-layers';
+  const sketch = vocalSketch(project, lead.id);
+  const recording = !reliable && lead.role === 'lead' && !!project.source.analysis?.quality;
+  const voices = sketch || (writtenAnswers(project,lead.id).length > 0 && !layers) || recording;
+  if (voices) o.vocalWriting = recording && project.source.analysis?.quality?.arrangementDraftVersion
+    ? 'ensemble-2' : 'ensemble-1';
+  if (sketch) o.engine = 'v2';
   const split = sectionsSATB.filter(
     (v) =>
       ensemble[v] > 1 &&
-      ((v === 'S' && (a.layered || a.hooks.length > 0)) ||
+      ((voices && v !== 'B') || (v === 'S' && (a.layered || a.hooks.length > 0 || layers)) ||
         (a.colour && (v === 'A' || v === 'T')) ||
         (v === 'B' && a.inversions >= 3 && !a.rhythm)),
   );
@@ -262,12 +293,14 @@ export function recommendDraft(
   if (ensemble.VP && a.drums) {
     o.percussion = true;
     o.vpSourceId = a.drums.id;
-  }
-  if (a.intro) o.trimIntroBars = a.intro;
+  } else if (ensemble.VP && sketch) o.percussion = true;
+  if (reliable && a.intro) o.trimIntroBars = a.intro;
   return { ...o, ensemble, policy: 'local-1' as const };
 }
 
 export function explainDraft(o: ArrangementOptions, a: SongAnalysis) {
+  if (o.vocalWriting && o.engine === 'v2' && !a.chordChanges)
+    return '按主旋律与人声提示推断和弦和低音，优先保留有词的回答句。请试听和声走向。';
   if (o.engine === 'groove')
     return (
       [
@@ -279,6 +312,8 @@ export function explainDraft(o: ArrangementOptions, a: SongAnalysis) {
         .filter(Boolean)
         .join('，') + '。'
     );
+  if (o.engine === 'jazz-ballad' && o.balladPhrasing === 'vocal-layers')
+    return '低音接住伴奏切分，有分部时用原谱和声与主唱接句。';
   if (o.engine === 'jazz-ballad' && o.balladPhrasing === 'phrase-groups')
     return '按伴奏重音分组，留出主唱字头，空隙处接唱。';
   if (o.engine === 'jazz-ballad' && o.balladPhrasing === 'comping')

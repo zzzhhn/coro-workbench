@@ -45,6 +45,9 @@ export interface SourceTuplet {
 export interface NoteEvent {
   id: string;
   midi: number | null;
+  /** A spoken attack has rhythm and text but no pitch target. midi retains
+   * the reversible pitch proposal. null is reserved for a genuine rest. */
+  vocalDelivery?: 'spoken';
   writtenPitch?: WrittenPitch;
   /** Last pitch of a manually converted rest, restored when it becomes a note. */
   restMidi?: number;
@@ -53,6 +56,8 @@ export interface NoteEvent {
   duration: number;
   velocity: number;
   lyric?: string;
+  /** A singer's correction, distinct from the syllable used for playback and lyric search. */
+  lyricReading?: string;
   confidence?: number;
   origin?: NoteOrigin;
   /** A manually annotated GAME lead can still be the same recognized acoustic event. */
@@ -81,6 +86,9 @@ export interface NoteEvent {
   /** Stable reference to the recognized source note (OMR `<note id>`, e.g. "omr-0-12").
    * Kept through edits; inserted notes have none. Not written to MusicXML/MIDI export. */
   sourceRef?: string;
+  /** An additional line never stands in for a missing note of the tune. */
+  vocalTask?: 'countervoice' | 'recorded-lead' | 'lead-response' | 'recorded-harmony' | 'upper-answer' | 'inner-pulse'
+    | 'opening-call';
 }
 
 /** A symbol placed on a specific staff, in quarter-note beats. */
@@ -229,6 +237,7 @@ export type SeparatorConflictReview =
 
 export interface BranchWrittenNote {
   id: string; midi: number; start: number; duration: number; sourceStartMs: number; sourceEndMs: number;
+  vocalDelivery?: NoteEvent['vocalDelivery'];
 }
 export type VocalReviewSide = 'lead'|'backing'|'x'|'y';
 export interface AnonymousDuetReview {
@@ -269,6 +278,43 @@ export interface VocalNotationPair {
   raw: Array<{ id: string; midi: number; startMs: number; endMs: number }>;
 }
 
+/** Beat-domain observations only. The source score and its audible guide stay separate. */
+export interface BackingPhrase {
+  kind: 'parallel' | 'turn' | 'swell';
+  anchors: Pick<NoteEvent, 'id' | 'start' | 'duration' | 'midi'>[];
+  notes: { start: number; duration: number; midi: number; observed: boolean }[];
+}
+
+type VocalAnchor = Pick<NoteEvent, 'id' | 'start' | 'duration' | 'midi' | 'vocalDelivery'>;
+export interface VocalLayer {
+  kind: 'duet' | 'harmony' | 'response';
+  /** Paired: both decoders heard the attack; the partner pitch comes
+   * from two simultaneous fundamentals moving in opposite directions. */
+  branch: 'lead' | 'backing' | 'stereo' | 'paired';
+  /** A stereo-supported pad can be shorter than its full backing guide. */
+  register?: {
+    main: number;
+    distinctFrames: number;
+    guideId?: string;
+    /** A separate lead contour and a shared-stem observation are alternative witnesses. */
+    contourFrames?: number;
+    sharedFrames?: number;
+  };
+  anchors: VocalAnchor[];
+  backingAnchors: VocalAnchor[];
+  notes: Array<{
+    id: string; start: number; duration: number; midi: number;
+    sourceStartMs: number; sourceEndMs: number; supportFrames: number; pairedFrames: number;
+  }>;
+}
+
+/** A recurring arpeggio has pitch evidence. An instrumental swell only
+ * suggests an entry and pitch classes, leaving the actual line to the choir. */
+export type InstrumentalFigure = { start: number; anchors: BackingPhrase['anchors'] } & (
+  | { kind: 'roll'; pitches: number[] }
+  | { kind: 'answer'; colours: number[][]; approach?: number; sustained?: number[][] }
+);
+
 export interface SourceInfo {
   /** Library tag. Older audio and OMR drafts start pending until the musician clears it. */
   reviewPending?: boolean;
@@ -280,6 +326,47 @@ export interface SourceInfo {
   warnings: string[];
   detectedInstruments?: Array<{ name: string; confidence: number; method: string }>;
   analysis?: {
+    /** Chord stabs on the selected recording's bass clock, not sung notes. */
+    comping?: {
+      version: 'detached-chords-1';
+      partId: string;
+      bpm: number;
+      offsetSeconds: number;
+      bars: Array<{
+        start: number;
+        chords: ChordEvent[];
+        accents: Array<VocalAnchor & { velocity: number; sourceStartMs: number; sourceEndMs: number; pitches: number[] }>;
+      }>;
+    };
+    /** Repeated vocal attacks heard under the opening. Rhythm only. */
+    openingRhythm?: {
+      version: 'opening-rhythm-1';
+      backingPartId: string;
+      bpm: number;
+      offsetSeconds: number;
+      until: number;
+      opening: VocalAnchor[];
+      backing: VocalAnchor[];
+      pulses: { start: number; sourceStartMs: number; distance: number; accent: boolean }[];
+    };
+    independentVocals?: {
+      version: 'independent-vocals-1';
+      partId: string;
+      backingPartId: string;
+      bpm: number;
+      offsetSeconds: number;
+      phrases: VocalLayer[];
+      /** Partial upper contours for composing answers, never singer assignments. */
+      upperTurns?: Array<Pick<VocalLayer, 'anchors' | 'backingAnchors'> & {
+        notes: Array<Omit<VocalLayer['notes'][number], 'pairedFrames'> & { independentFrames: number }>;
+      }>;
+    };
+    backingPhrases?: {
+      version: 'sung-phrases-1';
+      partId: string;
+      phrases: BackingPhrase[];
+      figures?: InstrumentalFigure[];
+    };
     rhythm?: {
       bpm: number;
       offsetSeconds: number;
@@ -307,6 +394,8 @@ export interface SourceInfo {
     leadOnsetPreview?: LeadOnsetPreviewData;
     notationPairReview?: { version:'vocal-pair-review-1'; partId:'game-vocals'; uploadSha256:string;
       sourceVocalSha256:string; pairs:VocalNotationPair[] };
+    groupResponses?: Array<{ events: Array<{id:string; midi:number; start:number; duration:number}>;
+      width:number; contrast:number }>;
     leadOwnership?: LeadOwnership;
     separatorConflictReview?: SeparatorConflictReview;
     branchScoreReview?: BranchScoreReview;
@@ -361,7 +450,7 @@ export interface ArrangementPlan {
 
 export type ChoirVoice = 'S' | 'A' | 'T' | 'B';
 export interface EnsembleProfile {
-  Solo: 1;
+  Solo: 1 | 2;
   S: number;
   A: number;
   T: number;
@@ -379,13 +468,17 @@ export interface ArrangementOptions {
   /** Resolved inputs only. Reopening never reruns the recommendation policy. */
   ensemble?: EnsembleProfile;
   policy?: 'local-1';
+  /** Explicit opt-in on new drafts. Historical versions retain their writing. */
+  vocalWriting?: 'ensemble-1' | 'ensemble-2';
   upperMelody?: boolean;
   trimIntroBars?: number;
   /** Additional singers within each SATB section. */
   divisi?: Array<'S' | 'A' | 'T' | 'B'>;
+  /** When split voices reunite, sing the active line for whole resting bars. */
+  sectionUnison?: boolean;
   /** The unpitched source part to reduce for one vocal percussionist. */
   vpSourceId?: string;
-  balladPhrasing?: 'source-phrases' | 'comping' | 'phrase-groups';
+  balladPhrasing?: 'source-phrases' | 'comping' | 'phrase-groups' | 'vocal-layers';
   /** Source chants can retain the source form or turn long instrumental gaps into vocal transitions. */
   sourceInterludes?: 'preserve' | 'compact';
   /** Opt into phrase-responsive Soprano and Bass writing on the groove engine. */
@@ -426,6 +519,7 @@ export interface ArrangementOptions {
   transpose: number;
   leadPartId?: string;
   /** Permission to sing model-flagged notes. Listener-rejected notes still stay unassigned. */
+  assignGroupResponse?: boolean;
   leadOwnershipPolicy?: 'include-unverified';
   /** Solo + SATB only. Unset keeps the default arrangeV2 path. */
   engine?: ArrangementEngine;
@@ -461,6 +555,8 @@ export type RepeatRule = 'first' | 'page' | 'every';
 
 /** Printed layout: forced system / page starts and what each new system repeats. */
 export interface ScoreLayout {
+  /** False hides pronunciation guides from the current view and printout. */
+  lyricGuides?: boolean;
   /** 1-based bars that begin a new system (bar 1 always does). */
   systemBreaks: number[];
   /** 1-based bars that begin a new page (implies a new system). */
@@ -488,6 +584,8 @@ export interface ScoreProject {
     fileUrl?: string;
     duration: number;
     offsetSeconds: number;
+    /** Last source bar for which this recording still follows the score. */
+    alignedThroughBar?: number;
     tempo?: number;
   };
   arrangement?: {

@@ -1,5 +1,39 @@
 # Development map
 
+## 两台电脑怎样核对编配
+
+在两台电脑上各自配置 Node、Python 和模型。不要共用 `data/`。执行 `npm run doctor`，再用 `npm start` 启动。另开终端，在同目录执行 `npm run check:arrangement -- --live`。
+
+- 每台先验证浏览器实际访问的前端、代理后的后端、Git 提交和人声音色。若本机使用另一个目录的旧服务，请在任务结束后处理，检查脚本本身不会停服务。
+- 两边比较 `revision`、`frontend`、`backend`、`voice`、`live` 和 `score`。公开自检用 Blue Hour 和两位主唱、两位女高、两位女低、男高、低音、VP 各一位的阵容。人数给的是上限，谱行按音乐需要拆分。脚本不会读取个人歌单或修改工程。
+- 没有模型时运行 `npm run check:arrangement` 只核对代码、音色和出谱。在线检查报告引擎声明的型号、步数、就绪状态和可选能力。它没有执行推理或核验每个模型文件，不能据此认定音频转录相同。
+- 在本机已有独立原谱 JSON 时可加 `--source <文件>`。它走「重新写伴唱」的推荐路径，不接收已编配工程作为输入。乐谱指纹保留连线、歌词、念白、音符、速度、和弦、段落映射及声部混音，忽略每次复制时生成的音符编号。请勿上传私有输入、输出或指纹。
+
+### 从一份新录音重做
+
+1. 在空的本机工程中导入原唱，有本机确认版时点「从录音重新分析」。确认默认的「阿卡贝拉编配底稿」、完整歌曲和自动速度，保留空白歌词输入，点「生成编配底稿」。「改为多声部总谱」切到乐器转谱。不要载入已有编配、对应谱或个人修订。保存原始任务和编配前的原谱 JSON。
+2. 点击「生成阿卡贝拉」。有独立叠唱依据时可试用双主唱和分部。固定九人对照时，主唱、女高、女低各两位，男高、男低、VP 各一位。保留推荐方式和默认选段。底稿仍待听校，先导出第一稿，之后才打开参考版。
+3. 对原谱运行 `npm run check:arrangement -- --live --source <路径>`。新录音的 `writing` 应为 `ensemble-2`。检查 `vocals.evidence` 是否有独立人声分析版本。没有证据和有证据但没有可用叠唱是不同情况。计数不代表识别正确率。
+   - 两次独立导入同一录音，任务编号不同，原谱文件的字节摘要 `input` 也会不同。先核对录音和设置，再依次比原谱内容 `sourceScore`、有效人声线及录音拍位 `vocals.observations`、编配结果 `score`。这些值用于定位差异，不能证明录音中所有声音都已识别。
+   - 要复核工作台，在上述命令后加 `--verify-export <阿卡贝拉工程.json>`。检查程序先生成自己的结果，再读工作台导出的单份阿卡贝拉 JSON。编配方式、写法、声部角色或乐谱不一致时 `exportMatches` 为假，进程以非零状态退出。两边应使用同一编制和设置。
+4. `countervoice` 表示另一位领唱的垫音或应答。若单线转写跟了应答，`vocals.heldLeads` 记录复核后有依据的独立主旋律候选，成谱中由 `recorded-lead` 主唱，原句记为 `lead-response` 并轻唱。`recorded-harmony` 是分部采用的录音材料。音节可能是占位元音。`upper-answer` 与 `inner-pulse` 是新写的女高回应和女低切分。旧底稿不会从成品或别的工程回填证据。切换到旧写法后要重走「编配底稿」才能检验全流程。
+5. `vocals.registerPairs` 只计当前有效的八度垫音证据。两地结果不同时，在各自的本地任务内核对 `quality-evidence.json` 的 `foregroundPath.stereoRegisters`，先看候选数、声部和原声时段，再看哪些主唱音确实换过音区。人数、音域、相邻唱句或锁段都可能使一个候选不被采用。
+6. `vocals.sharedLeads` 是 `heldLeads` 的子集。即使分离器把两个人送进同一条伴唱轨，仍可在长音上交叉检查原声、总人声和该轨。需要独立的调音、泛音和空间位置证据，并检查单人亮元音与乐器串音。高声和低声都可能是主唱。分轨名、音高和成品中相隔八度的时长均不能单独定角色。听校时先听原声，再听两位领唱。齐唱、居中混音或信号模糊时可能漏判。
+
+7. 单人 VP 缺少低鼓时，先查打击乐源轨。在本机任务 `quality` 的 `drumProposalVersion` 核对是否使用 `drum-stem-attacks-2`。鼓皮与低频同时起音时，检查低频是否留在鼓皮声之后再衰减。只有原鼓轨中反复出现的这类起音才会参与选择。和其他鼓点竞争同一口气时，VP 仍然只记一次发音。
+
+8. 主唱分轨和总人声都能听到短促喊声，音符识别却留下空白时，核对 `foregroundPath.spokenCalls`。两路音高轨迹、连续移动的基频与泛音、独立的起止和谱面空位都要成立。原始任一路已报音、存在稳定落音或与前后音相连时，不补字头。候选暂按节奏念白播放，存下的 MIDI 只供听校时切回唱音。念白会占用歌手和呼吸间隔，可能改变分句。检查前后乐句时请同时对照原唱、领唱与混音。
+
+9. 如果原唱里已经听见主唱、分离的主唱轨却在稍后才有声音，检查 `foregroundPath.stereoRegisters.entrances`。同一长音在总人声和伴唱里同时起音，仅能用来提出候选。另需在原声和总人声中核对主声从字头起的连续性与双声独立性。主声和垫音各自按有依据的时间进入。比较 `beforeSourceSeconds` 与 `sourceSeconds`，并回听开头，留意伴唱本来先进入的情况。
+
+10. 两位领唱接唱时，总旋律可以一直没有空拍。分部以实际交接分句。先保留从录音找出的分部，再检查 S2 有没有空间在两条长元音下随和弦换音，A2 能否在低音和鼓的切分上接一句。分听主线与垫音，检查高声有没有被新写的内声部盖住。新的字头、换气、音域、已占用的声部和不连贯的和弦都可能让这一句留空。可用 `npx vitest run tests/sectionHandoffs.test.ts` 检查接唱、复合拍与留空条件。
+
+### 检查算法是否真的学到了经验
+
+1. 分开评两种输入。只给人声听校稿时，已有回答句是输入证据，缺失的和弦、低音和 VP 是编配假设。只给录音时，新建分析任务，不加载已采用工程或人工歌词。保留原始识别和待核对的归属，记录暂缓写入的音。
+2. 固定代码、音色、编制和推荐选项。两边独立生成并冻结结果后，才读人工参考。保留原拍位，按原小节映射对齐，缺失段落明确标出。试听用统一的整曲增益，保护乐句内的强弱。
+3. 对一个新问题先做与曲名无关的反例，再把规则接入工作台、重编与导出。验证不同拍号、不同音域、没有同类证据时的行为以及锁段保护。熟歌适合回归。陌生曲一次生成、真人盲听与试唱决定是否值得推广。
+
 ## 排练控件
 
 速度栏一直保留可直接键入的 BPM 数字（支持小数）：Enter 或离开输入框提交，Esc 取消。横拖「速度」是另一条入口；只在松手时改工程。拖动声部音量则即时改监听增益，松手才写工程。切分谱和隐藏休止声部只改阅览，不等于静音或选用了某个编配。
@@ -181,13 +215,17 @@ the base tested by that run.
 
 ## Parallel worktrees
 
-Several checkouts can each run a formal Coro without sharing a stale backend.
-Set ports per worktree and reuse the local runtimes; private assets stay in the
-main checkout and are linked, never copied or committed:
+Keep one workbench at 127.0.0.1:5173 with its engine on 8765. The launcher
+checks the checkout, Git revision, frontend target and source fingerprints.
+Launching twice reuses that pair. Vite updates frontend code; the launcher
+refreshes its own engine after backend edits or a commit once ongoing uploads,
+analyses, score recognition and video exports finish. A different checkout or
+unknown listener is never stopped. Use offline checks in other worktrees.
+Private assets stay in the main checkout and are linked, never committed:
 
 ```sh
 scripts/link-local-assets.sh "/path/to/main/checkout"
-CORO_BACKEND_PORT=8775 CORO_FRONTEND_PORT=5183 npm start
+npm run check:arrangement
 ```
 
 Each worktree keeps its own `data/`. A backend fails interrupted jobs in its data
@@ -208,6 +246,34 @@ experiments use the same lock:
 
 `CORO_ANALYSIS_LOCK=off` disables it (tests, CI); another path selects a
 different lock file.
+
+### Repeat an audio experiment without duplicating stored tracks
+
+Use the normal upload/worker path or `server.validate_real_songs`. Both finish
+via `JobStatus.finish`. Inference, score generation and evidence capture still
+run from scratch. On macOS, before publishing a completed job, Coro looks for
+an identical `analysis.wav` among the 32 most recently modified job directories.
+It uses a completed job only. That track and each matching Demucs stem (bass,
+drums, guitar, other, piano, vocals) can share APFS blocks. Each clone is compared
+byte for byte with the fresh result before replacement. Files remain individually
+writable and deletable. It never replaces the upload, `original.wav`, scores,
+evidence, linked files or earlier jobs. This reduces **retained** space, not the
+peak space or compute required during inference.
+
+The default search stays inside this checkout's data directory. For a new
+experiment you can also point at one trusted, same-volume data directory as a
+read-only source of completed tracks:
+
+```sh
+CORO_WAV_REFERENCE_DIR=/absolute/path/to/previous/data npm start
+```
+
+Keep the new checkout's own `CORO_DATA_DIR` separate. Set `CORO_WAV_DEDUP=off`
+to disable sharing for a baseline. Unsupported volumes or a failed match keep
+the fresh files. There is no cache server, history rewrite or cleanup timer.
+Ad hoc rendering outside the worker is not covered: use a temporary directory
+for intermediate PCM, keep the lossless master and verify it before discarding
+scratch data. Keep all referenced auditions, original recordings and evidence.
 
 ## Local tests and evidence
 
@@ -299,6 +365,31 @@ tests and model-free CI are different evidence and should be reported separately
 All downloaded recordings, labels and per-note outputs remain in ignored `data/`:
 no explicit upstream dataset license was found, so do not redistribute them.
 
+### Confirmed arrangements
+
+After a singer picks a take, keep its portable `.coro` bundle in the serving
+checkout's ignored `output/auditions/` directory. Include the original upload
+in the source score. From that checkout, run
+
+```sh
+node scripts/confirm-arrangement.mjs selected.coro 'Song title · Approved take' piano
+```
+
+Use `original` for the written instruments. An optional final argument records
+the revision for older bundles that lack one. The script checks the package,
+then atomically replaces only the pointer for those exact audio bytes.
+Keep the bundle and its `confirmed-<digest>.json` pointer private. To roll back,
+register the previous bundle again. Moving the pointer out of the directory
+disables recall for that recording while preserving both scores.
+
+In local Vite development or preview, select the source recording in Import.
+Renaming the file works. A different encode follows normal transcription.
+The importer verifies the archive digest and embedded recording, then opens
+a fresh editable copy. The registration label names this copy, so the library
+does not advertise a superseded source revision. The archived file and its
+arrangement stay intact. Choosing 从录音重新分析 runs normal analysis. Test both paths
+and verify parts, timing, locks and playback tone after reloading.
+
 ### Cross-song arrangement auditions
 
 Use one project-independent corpus file under ignored `work/`. Both `dev` and
@@ -326,6 +417,32 @@ command prints the source meter, tempo, phrase ranges, lyrics-onset counts,
 transposition-invariant repeated phrase candidates and internal Solo breaks
 with pitched accompaniment. An imported tempo represents the written timeline.
 These commands do not measure a recording's groove or infer emotion.
+
+#### Reviewing entrances in audition scores
+
+For a 4/4 arrangement with percussion, `publishScore` writes an optional
+`ensemble-entrances.json` next to the audition score. It lists the first bar of
+each sustained increase in VP activity, counting simultaneous drum sounds as
+one attack time. A cue includes the preceding, current and following VP counts,
+the pitched parts attacking on the barline, pickups, notes carried across the
+barline, nearby common pitches and unambiguous large leaps. A pitch can occur
+on both sides without being held. Spoken delivery is excluded even if a
+recoverable pitch is present. A plain SATB draft has no such cues.
+
+To cross-check a local take against the corresponding audio job, run
+`python scripts/review-audition-pickups.py PATH/arrangement.json --job data/JOB`
+in the backend environment. This takes the analysis lock and reads
+`project.json`, `original.wav` and `stem-vocals.wav`. It prints JSON to stdout.
+Use the arrangement bar for playback and the mapped source bar for the source
+score. Times are seconds from the start of the original recording.
+
+Only repeated, unlocked, eligible pitched figures with a steady, matching
+3/4 or 4/4 clock and no transposition are checked. An empty result can mean
+unsupported input or insufficient evidence. The separated vocal mix comes
+from the recording and cannot establish the singer or lyrics. Neither check
+edits the project, gates export or gives a musical quality score.
+
+#### Controlled planning comparison
 
 For the controlled planning comparison, a planner supplies a JSON object with
 `model` (actual planner identity), `sourceSha256` and `decisions`. For each

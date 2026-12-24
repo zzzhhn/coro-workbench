@@ -2,6 +2,7 @@ import { insertNote, modifyNote } from './editor';
 import type { NoteEvent, ScoreProject } from './types';
 import { jsonResponse } from './api';
 import { localAudioJobId } from './audioSource';
+import { hasPitch } from './vocalDelivery';
 
 export interface PitchFrame {
   seconds: number;
@@ -91,7 +92,7 @@ export function sourceWindowNotes(project: ScoreProject, partId: string, start: 
   return (project.parts.find((part) => part.id === partId)?.notes ?? [])
     .filter(
       (note) =>
-        note.midi !== null &&
+        hasPitch(note) &&
         sourceSecond(project, note.start) < end &&
         sourceSecond(project, note.start + note.duration) > start,
     )

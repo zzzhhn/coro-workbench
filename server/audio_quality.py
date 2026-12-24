@@ -212,7 +212,7 @@ def infer_accompaniment_chords(parts: list[dict], total_beats: float) -> list[di
 
 
 def _improve_multi_project(directory: Path, project: dict, model: dict, grid: dict,
-                           duration: float, evidence: dict, request: dict) -> dict:
+                           duration: float, evidence: dict, request: dict, status=None) -> dict:
     from .multi import parts_from_multi_events
     from .score_rhythm import infer_notation_grid, VERSION
     from .multi_sources import notation_key
@@ -222,8 +222,18 @@ def _improve_multi_project(directory: Path, project: dict, model: dict, grid: di
     project['tempo'] = project['originalAudio']['tempo'] = grid['bpm']
     project['originalAudio']['offsetSeconds'] = grid['offsetSeconds']
     pedals = (model.get('sourceRefinement') or {}).get('pianoPedals')
-    project['parts'], conversion = parts_from_multi_events(model['events'], grid, duration, readable=True, pedals=pedals)
     refinement = model.get('sourceRefinement')
+    events, section = model['events'], None
+    sounding, harmony = [], None
+    if refinement and request.get('verification', 'full') == 'full':
+        from .rhythm_section import resolve_section
+        from .stem_harmony import resolve_accompaniment
+        if status:
+            status.update(95, 'score', '正在逐击核对鼓分轨，跟踪低音的音高、停顿和再起。')
+        check = status.check_cancelled if status else lambda: None
+        events, section = resolve_section(events, directory, grid, duration, check)
+        events, sounding, harmony = resolve_accompaniment(directory, events, grid, duration, check)
+    project['parts'], conversion = parts_from_multi_events(events, grid, duration, readable=True, pedals=pedals)
     if refinement:
         for part in project['parts']:
             source = part.get('sourceId')
@@ -235,7 +245,8 @@ def _improve_multi_project(directory: Path, project: dict, model: dict, grid: di
         raise ValueError('No multi-instrument events within the analysis range')
     end = max(n['start'] + n['duration'] for p in project['parts'] for n in p['notes'])
     project['measures'] = max(1, math.ceil(max(end, (duration - grid['offsetSeconds']) * grid['bpm'] / 60) / 4))
-    project['chords'] = infer_accompaniment_chords(project['parts'], project['measures'] * 4)
+    symbolic = infer_accompaniment_chords(project['parts'], project['measures'] * 4)
+    project['chords'] = sounding or symbolic
     # Print pedal changes only at harmony changes the score already shows.
     from .score_rhythm import reprint_pedals_at_harmony
     reprint_pedals_at_harmony(project['parts'], pedals, grid, project['chords'])
@@ -255,6 +266,23 @@ def _improve_multi_project(directory: Path, project: dict, model: dict, grid: di
                     'verificationMode': request.get('verification', 'full'),
                     'groundTruthAvailable': False, 'verificationStatus': 'not_applicable'},
     }
+    if section:
+        from .rhythm_section import describe_section
+        describe_section(project, section)
+        if sounding:
+            project['source']['analysis']['quality'].update(
+                accompanimentHarmonyVersion=harmony['version'], harmonyCoverage=harmony['coverage'])
+            transforms.append('用伴奏分轨和低音的持续时间推断和声变化，按录音中各音的强弱调整伴奏力度。')
+            warnings = project['source']['warnings']
+            warnings[:] = [w for w in warnings if not w.startswith('和弦按每小节已转写音符')]
+            warnings.append('和弦来自伴奏分轨的分段估计，转位、色彩音和空白处仍需听校。')
+        elif harmony and harmony['status'] == 'unavailable':
+            project['source']['warnings'].append('伴奏分轨分析未完成，沿用记谱音符估算的和弦。')
+        # Cache the events in seconds, including the calibrated velocities.
+        # Rebuilding a score must not silently put the native kit back in.
+        atomic_json(directory / 'rhythm-section.json', {
+            'version': section['version'], 'events': events, 'chords': sounding,
+            'bpm': grid['bpm'], 'offsetSeconds': grid['offsetSeconds']})
     sections = conversion.get('instrumentSections') or {}
     string_mode = (sections.get('strings') or {}).get('mode')
     project['source']['analysis']['quality'].update(
@@ -327,7 +355,8 @@ def _improve_multi_project(directory: Path, project: dict, model: dict, grid: di
     project['source']['warnings'].append('多声部总谱保留模型解码出的乐器类别；未核实演奏者身份、拍号、变速或全部音符，需逐声部对照原录音。')
     atomic_json(directory / 'quality-evidence.json', {
         'schemaVersion': 1, 'grid': grid, 'engines': evidence, 'transforms': transforms, 'notationKey': key_evidence,
-        'multiInstrument': {'nativeModel': model, 'scoreConversion': conversion},
+        'multiInstrument': {'nativeModel': model, 'scoreConversion': conversion, 'rhythmSection': section,
+                            'accompaniment': harmony, 'symbolicHarmonyAlternative': symbolic},
         'parts': conversion['parts'], 'claimsMusicalCorrectness': False,
     })
     return project
@@ -350,7 +379,7 @@ def improve_project(directory: Path, raw_project: dict, request: dict, paths: di
     project["originalAudio"]["tempo"] = grid["bpm"]
     project["originalAudio"]["offsetSeconds"] = grid["offsetSeconds"]
     if request.get('mode') == 'multi':
-        return _improve_multi_project(directory, project, raw_events['multi'], grid, duration, evidence, request)
+        return _improve_multi_project(directory, project, raw_events['multi'], grid, duration, evidence, request, status)
     transforms = ["Beat This! 独立检测拍点/强拍，并稳健拟合恒定网格；首个强拍前的音频保留为弱起/前置小节。", "量化基于检测到的节拍相位，不再把音频0秒当作第一拍。原始推断音符另存。"]
     detailed = {"schemaVersion": 1, "disclaimer": "Model measurements and reversible editorial proposals, not ground-truth transcription or user acceptance.", "grid": grid, "engines": evidence, "parts": {}, "beforeMetrics": note_quality(raw_project["parts"])}
     identity = None

@@ -83,6 +83,7 @@ def parts_from_multi_events(events: list[dict], grid: dict, duration: float, *, 
         elif readable:
             from .score_rhythm import infer_part_rhythm
             notes, rhythm = infer_part_rhythm(rows, grid, duration, part_id, percussion=drum, program=program,
+                                              single_line=role == 'bass' and identity == 'bass',
                                               pedals=pedals if program in (0, 2) and not drum else None)
         else:
             notes, rhythm = quantize_polyphonic_events(rows, grid, duration, part_id, percussion=drum)

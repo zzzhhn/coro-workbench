@@ -36,6 +36,7 @@ from pathlib import Path
 import numpy as np
 
 from .lead_phrase_review import _arrays, _contour, _finite, _rms, load_evidence
+from .lead_recovery import VERSION as RECOVERY_VERSION
 from .storage import Cancelled, atomic_json, read_json
 
 VERSION = 'lead-ownership-1'
@@ -182,8 +183,11 @@ def _measure(project: dict, part: dict, evidence: dict) -> tuple[list[dict], dic
         rows.append({'id': note['id'], 'midi': int(round(note['midi'])), 'startBeat': float(note['start']),
                      'endBeat': float(note['start'] + note['duration']), 'timed': bool(timed),
                      'start': float(start) if timed else None, 'end': float(end) if timed else None,
-                     'state': 'none'})
-    timed = [row for row in rows if row['timed']]
+                     'state': 'spoken' if note.get('vocalDelivery') == 'spoken' else 'none'})
+    # Spoken MIDI is a reversible editor proposal, never a sung target.
+    # Keep the row (it breaks a phrase), but neither test its pitch against
+    # the backing track nor let it set the energy gate for the sung notes.
+    timed = [row for row in rows if row['timed'] and row['state'] != 'spoken']
     # The loudness gate of a harmonic line: relative to how loud this song's sung notes are.
     reference = 0.
     if hop > 0 and timed and (vocals is not None or (lead is not None and backing is not None)):
@@ -210,10 +214,37 @@ def _backing_readings(row: dict, context: dict, lines) -> tuple[dict, dict]:
                           'backingContour': _on_pitch(context['contour'], row['start'], row['end'], row['midi'])}
 
 
+def _recovered(project, part, evidence):
+    """A stale ID, edit or different clock must never relax a hold."""
+    audit = evidence.get('phraseRecovery') or {}
+    quality = (project.get('source', {}).get('analysis') or {}).get('quality') or {}
+    if (quality.get('leadRecoveryVersion') != RECOVERY_VERSION or audit.get('version') != RECOVERY_VERSION
+            or audit.get('referenceNotesUsed') is not False):
+        return set()
+    notes = {n['id']: n for n in part['notes']}
+    clocks = {r['noteId']: r for r in evidence['timing']}
+    verified = set()
+    for event in audit.get('events', []):
+        key = event['noteId']
+        note, clock = notes.get(key), clocks.get(key)
+        if (not note or not clock or note.get('origin') != 'transcribed' or note.get('vocalDelivery') == 'spoken'
+                or note['midi'] != event['midi'] or note['start'] != event['startBeat']
+                or note['start'] + note['duration'] != event['endBeat'] or clock.get('fallback') is not False
+                or clock['sourceStartSeconds'] != event['startSeconds'] or clock['sourceEndSeconds'] != event['endSeconds']
+                or not event['sourceIds'] or clock['sourceIds'] != event['sourceIds']):
+            return set()
+        verified.add(key)
+    return verified if len(verified) == quality.get('leadRecoveredNotes') else set()
+
+
 def _rows(project: dict, part: dict, evidence: dict, lines) -> list[dict]:
     """One row of owner measurements per written lead note that has saved GAME timing."""
     rows, context = _measure(project, part, evidence)
+    recovered = _recovered(project, part, evidence)
     for row in rows:
+        if row['id'] in recovered:
+            row['state'] = 'phrase-return'
+            continue
         if 'marginDb' not in row or row['marginDb'] < LIMITS['suspectMarginDb']:
             continue  # an audible lead branch: never listed, whatever the pitch evidence says
         lead_line = lines('lead', row['start'], row['end'], row['midi'], context['gate'])
@@ -319,6 +350,8 @@ def detect_ownership(project: dict, evidence: dict | None = None, lines=None) ->
                   'coreNotesNotHeld': sum(row['state'] == 'core' and row['id'] not in held for row in rows),
                   'heldBeats': round(sum(i['endBeat'] - i['startBeat'] for i in intervals), 4)},
         intervals=details)
+    if evidence.get('phraseRecovery'):
+        diagnostics['coverage']['recoveredNotes'] = sum(row['state'] == 'phrase-return' for row in rows)
     if not intervals:
         return None, diagnostics
     return {'version': VERSION, 'partId': PART_ID, 'intervals': intervals}, diagnostics
@@ -350,7 +383,7 @@ def _listener_intervals(project: dict) -> list | None:
             or not isinstance(existing.get('intervals'), list)):
         return None
     return [copy.deepcopy(interval) for interval in existing['intervals']
-            if isinstance(interval, dict) and interval.get('reason') == LISTENER_REASON]
+            if isinstance(interval, dict) and interval.get('reason') not in REASONS]
 
 
 def attach_lead_ownership(directory: Path, project: dict) -> dict:

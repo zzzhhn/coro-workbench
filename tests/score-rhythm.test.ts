@@ -33,6 +33,26 @@ it('engraves a real triplet as one group of three while preserving its clock', (
   expect(restored.parts[0].notes.filter(n => n.midi !== null).map(n => Math.round(n.duration * 960))).toEqual([320, 320, 320]);
 });
 
+it('keeps short-long drum pairs on thirds between straight beats without source tuplet hints', () => {
+  const p = createBlankProject();
+  p.measures = 1;
+  p.chords = [];
+  const starts = [0, 480, 960, 1280, 1920, 2400, 2880, 3200];
+  const notes = starts.map((tick, i) => ({
+    id: `vp-${i}`, midi: [42, 36, 38, 36][i % 4], velocity: .75,
+    start: tick / 960, duration: ((starts[i + 1] ?? 3840) - tick) / 960,
+  }));
+  p.parts = [{ ...p.parts[0], role: 'percussion', clef: 'percussion', instrument: 'pop_vp', notes }];
+  const { abc } = toAbc(p);
+  expect(abc.match(/\(3:2:2/g)).toHaveLength(2);
+  expect(abc).not.toContain('(3:2:1');
+  const xml = fromMusicXml(toMusicXml(p)).parts[0].notes.filter(n => n.midi !== null);
+  expect(xml.map(n => Math.round(n.start * 960))).toEqual(starts);
+  expect(xml.map(n => Math.round(n.duration * 960))).toEqual([480, 480, 320, 640, 480, 480, 320, 640]);
+  const midi = fromMidi(Uint8Array.from(toMidi(p)).buffer, { restoreNotation: false });
+  expect(midi.parts[0].notes.map(n => Math.round(n.start * 960))).toEqual(starts);
+});
+
 for (const id of ['Track00009', 'Track00010', 'lussier']) {
   const path = `evidence/musical-rhythm/${id}-musical.json`;
   it.skipIf(!existsSync(path))(`exports musical ${id} without arbitrary tuplets or missing attacks`, () => {
