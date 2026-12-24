@@ -1,6 +1,7 @@
 import { beatsPerBar } from './music';
 import { metronomeGrid } from './audio';
 import { singleVP } from './singleVP';
+import { steadyPocket } from './recordedPocket';
 import { scoreClock } from './scoreClock';
 import { MIN_BREATH_SECONDS, phraseLimitSeconds, vocalPhrases } from './vocalBreathing';
 import type { ArrangementOptions, NoteEvent, ScorePart, ScoreProject } from './types';
@@ -207,7 +208,10 @@ export function ensembleVP(
   const min = { easy: 210, medium: 165, advanced: 115 }[options.difficulty];
   vp.notes = singleVP(core, colour, p.tempo, min);
   const kit = source.parts.find(v => v.id === options.vpSourceId);
-  if (kit && measuredKit(source, kit)) releaseStrokes(p, kit, vp.notes, options.difficulty);
+  if (kit && measuredKit(source, kit)) {
+    vp.notes = steadyPocket(p, kit, vp.notes);
+    releaseStrokes(p, kit, vp.notes, options.difficulty);
+  }
   vp.instrument = 'pop_vp';
   return vp;
 }

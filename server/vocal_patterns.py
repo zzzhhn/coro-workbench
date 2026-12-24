@@ -5,7 +5,47 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.ndimage import uniform_filter1d
 
-from .vocal_grid import BACKING, MIX
+from .vocal_grid import BACKING, LEAD, MIX
+
+
+def exposed_loop(field, stop):
+    """An active repeating texture without a reliable tune, not a synth label.
+
+    Use the three clocks before the first sung cue. Neither a missing lead
+    stem nor a metrical pulse alone means we may compose over this space.
+    """
+    last = int(stop)
+    if last < 32 or last > min(len(field.t), 16 * 20) or last != stop:
+        return None
+    live = (field.curve[MIX, :last, 5] > -18) & (field.curve[BACKING, :last, 5] > -18)
+    hits = np.flatnonzero(live & (field.activity[BACKING, :last] >= 7) & (field.novel[BACKING, :last] >= 4))
+    if len(hits) < 6:
+        return None
+    first = int(hits[0])
+    if first % 16 or last-first < 30 or np.mean(live[first:]) < .45:
+        return None
+    region = slice(first, last)
+    lead = np.mean(field.voiced[LEAD, region] > 0)
+    mix = np.mean(field.voiced[MIX, region] > 0)
+    bed = np.mean(field.voiced[BACKING, region] > 0)
+    # Veto a single real sung phrase, even when surrounded by empty bars.
+    line = field.voiced[LEAD, region]
+    held = np.convolve(np.mean(line > 0, axis=1), np.ones(4)/4, mode='valid')
+    if lead > .15 or max(mix, bed) > .55 or held.max() > .58:
+        return None
+    colour = field.vowel[BACKING, region]
+    contrast = np.median(np.linalg.norm(colour[2:]-colour[:-2], axis=1))
+    repeat = np.median(np.linalg.norm(colour[16:]-colour[:-16], axis=1))
+    if not 0 <= repeat < min(4., .65*contrast):
+        return None
+    phases = np.bincount(hits % 4, minlength=4)
+    phase = int(np.argmax(phases))
+    anchors = hits[hits % 4 == phase]
+    if len(anchors)*4 < .65*(last-first) or np.mean(np.diff(anchors) == 4) < .6:
+        return None
+    return dict(start=first/4, end=last/4, attacks=[int(k)/4 for k in anchors],
+                leadShare=round(float(lead), 4), pitchedShare=round(float(max(mix, bed)), 4),
+                repeatDistance=round(float(repeat), 3), contrast=round(float(contrast), 3))
 
 
 def neighbours(field, check):

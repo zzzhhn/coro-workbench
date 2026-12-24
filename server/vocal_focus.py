@@ -617,6 +617,13 @@ def resolve_foreground(directory, project, request, status):
                                 opening=_anchors(opening, 0, notes[0]['start']),
                                 backing=_anchors(harmony, 0, notes[0]['start']),
                                 pulses=measured['openingPulses'])
+                    texture = measured.get('openingTexture')
+                    if texture and harmony:
+                        from .vocal_layers import _anchors
+                        analysis['openingTexture'] = dict(
+                            version='exposed-loop-1', backingPartId='harmony-backing', bpm=info['rhythm']['bpm'],
+                            offsetSeconds=info['rhythm']['offsetSeconds'],
+                            backing=_anchors(harmony, 0, texture['end']), **texture)
             # A separator can put two voices in the same branch. Resolve
             # the register *before* generating any dependent note anchors.
             from . import vocal_registers

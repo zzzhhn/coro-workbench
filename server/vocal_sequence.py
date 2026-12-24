@@ -12,7 +12,7 @@ from itertools import groupby
 
 import numpy as np
 
-from . import vocal_articulation, vocal_inflection, vocal_patterns
+from . import vocal_articulation, vocal_inflection, vocal_motifs, vocal_patterns
 from .vocal_grid import BACKING, LEAD, MIX
 
 
@@ -464,4 +464,5 @@ def propose(field, notes, clock, check, *, recovered=frozenset(), foreground_onl
     vocal_articulation.settled_landings(field, line, clock)
     vocal_articulation.repeated_endings(field, line, peers, costs)
     vocal_inflection.boundaries(field, line, clock, recovered)
+    vocal_motifs.resolve(field, line, peers, costs)
     return line

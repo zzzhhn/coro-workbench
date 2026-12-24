@@ -13,7 +13,7 @@ const sounding = (n: NoteEvent): n is NoteEvent & { midi: number } => hasPitch(n
 
 // A rest is part of the pattern too. Retire an entire bar on an inserted
 // note, a moved downbeat, an edited chord or a change of bass player.
-function currentBars(source: ScoreProject, bass: ScorePart) {
+export function currentBars(source: ScoreProject, bass: ScorePart) {
   const data = source.source.analysis?.comping, grid = source.source.analysis?.rhythm;
   if (data?.version !== 'detached-chords-1' || !grid || bass.id !== data.partId || bass.roleSource === 'manual' ||
       data.bpm !== grid.bpm || data.bpm !== source.tempo || !Number.isFinite(data.offsetSeconds) ||

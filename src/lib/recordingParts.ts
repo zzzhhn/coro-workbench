@@ -2,6 +2,8 @@ import { hasSyllablePhrasing, relayLead } from './leadRelay';
 import { currentUpperTurns, currentVocalLayers, octaveLeads, vocalAnchorsMatch } from './independentVocals';
 import { recordingBasis } from './recordingArrangement';
 import { writeDetachedChords } from './recordingComping';
+import { singOpening } from './sungOpening';
+import { ensemblePhrasing } from './ensemblePhrasing';
 import { spreadUnderMelody } from './recordingVoicing';
 import { scoreClock } from './scoreClock';
 import type { NoteEvent, ScorePart, ScoreProject } from './types';
@@ -603,8 +605,9 @@ export function writeRecordingParts(source: ScoreProject, p: ScoreProject, prote
   const first = Math.min(...lead.notes.map(n => n.start));
   const cue = openingLine(source, p, first, protectedSpans);
   if (options.difficulty === 'easy' || p.tempo < 78 || p.tempo > 156) return;
+  const composed = singOpening(source, p, cue?.[0]?.start ?? first, protectedSpans);
   if (cue) {
-    pickup(source, p, cue, protectedSpans);
+    if (!composed) pickup(source, p, cue, protectedSpans);
     openingRhythm(source, p, first, protectedSpans);
   }
   if (!band.bass) return;
@@ -630,6 +633,7 @@ export function writeRecordingParts(source: ScoreProject, p: ScoreProject, prote
   }
   settleVoices(p, flexible, seatReplies(source, lead, p, protectedSpans));
   writeDetachedChords(source, p, band.bass, flexible, protectedSpans);
+  ensemblePhrasing(source, p, lead, band.bass, protectedSpans);
   const turns = new Set(p.parts.flatMap(v => v.notes.filter(n => flexible.has(n) && n.vocalTask).map(n => n.start)));
   if (turns.size) p.arrangement!.report.changes.push('按低音和鼓分配了 ' + turns.size +
     ' 处切分，主唱密集时收短伴唱，在延长音下轮流回答。');

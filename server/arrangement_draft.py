@@ -11,6 +11,7 @@ import soundfile as sf
 from .accompaniment_bass import VERSION as LOW_VOICE, write_low_voice
 from .audio_quality import run_quality_models
 from .backing_harmony import finish_phrases, transcribe_backing_line
+from .choir_colours import bind as bind_colours
 from .comping import comping_cues
 from .game import transcribe_lead
 from .lead_event_anchors import attach_lead_event_anchors
@@ -98,6 +99,7 @@ def transcribe_arrangement_draft(directory: Path, project: dict, request: dict, 
     else:
         source['warnings'].append('伴奏和弦证据不足，底稿将这层留空。')
     describe_section(project, section, from_stems=True)
+    bind_colours(project, harmony.pop('colours', None))
     cues = comping_cues(harmony, parts, rhythm_audits, grid, chords)
     if cues:
         source['analysis']['comping'] = cues

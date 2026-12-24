@@ -256,6 +256,9 @@ def refine(directory, notes, clock, grid, meter, mixed, lead, report, pair, chec
                  referenceNotesUsed=False, manualNoteEdits=0)
     if opening:
         extra['openingPulses'] = vocal_patterns.opening_pulses(field, sequence.opening, output[0]['start']*4)
+    texture = vocal_patterns.exposed_loop(field, (opening or output)[0]['start']*4)
+    if texture:
+        extra['openingTexture'] = texture
     if updates:
         extra['beforeRecovery'] = report['phraseRecovery']
         extra['beforeSwitches'] = report.get('refrainSwitches', [])
