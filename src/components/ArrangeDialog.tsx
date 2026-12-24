@@ -451,7 +451,9 @@ export default function ArrangeDialog({
             <p>{options.divisi?.length
               ? options.sectionUnison === false
                 ? `${options.divisi.join('、')} 分部演唱，保留各自的休止。`
-                : `${options.divisi.join('、')} 适合时分成两线，其余团员齐唱。`
+                : options.vocalWriting === 'ensemble-2'
+                  ? `${options.divisi.join('、')} 分部演唱，主唱整小节休止时可同部齐唱。`
+                  : `${options.divisi.join('、')} 适合时分成两线，其余团员齐唱。`
               : '同声部团员齐唱。'}</p>}
           {cuts.length > 0 && <div role="radiogroup" aria-label="编配长度">
             <label className="choir-form"><input type="radio" name="length" checked={compact}
@@ -845,7 +847,7 @@ export default function ArrangeDialog({
               {!!options.divisi?.length && <label title="只跟唱同声部的完整空小节，保留弱起、长音和独立分句。领唱和 VP 不参与。">
                 <SettingSwitch checked={options.sectionUnison !== false}
                   onChange={checked => customizeMethod({ sectionUnison: checked })} />
-                整小节休止时同部齐唱
+                {options.vocalWriting === 'ensemble-2' ? '主唱休止整小节时同部齐唱' : '整小节休止时同部齐唱'}
               </label>}
               {options.engine === 'groove' && options.divisi?.includes('S') && (
                 <label>

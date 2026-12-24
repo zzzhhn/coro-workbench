@@ -3,6 +3,7 @@ import { frozenFormPlan } from './auditionPlan';
 import { validWrittenSections } from './arrangementEngines';
 import { inspectArrangement } from './arrange';
 import { arrangeV2, defaultArrangementPlan } from './arrangeV2';
+import { currentVocalLayers } from './independentVocals';
 import { breathLength, leadClearings, leadShelter, leaveSpace } from './balladPhraseWindows';
 import { projectArrangementNotation } from './midiNotation';
 import { beatsPerBar, newId, validateProject } from './music';
@@ -25,7 +26,7 @@ const VOICES = [
 const ROOTS: Record<string, number> = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
 const DYNAMICS = ['p', 'mp', 'mp', 'mf', 'f'] as const;
 const pc = (pitch: number) => ((pitch % 12) + 12) % 12;
-const endOf = (note: NoteEvent) => note.start + note.duration;
+const endOf = (note: Pick<NoteEvent, 'start' | 'duration'>) => note.start + note.duration;
 const overlaps = (note: NoteEvent, start: number, end: number) =>
   note.start < end - EPS && endOf(note) > start + EPS;
 const enterAfter = (beat: number) => Math.ceil((beat - EPS) * 4) / 4;
@@ -45,6 +46,8 @@ function voicing(
   previous: number[] | undefined,
   sourceBass: number | undefined,
   sourceTop?: number,
+  singing?: Window[][],
+  answers: Pick<NoteEvent, 'start' | 'duration' | 'midi'>[] = [],
 ): number[] {
   const scale = new Set(chord.pitches.map(pc));
   const chordRoot = pitchClass(chord.symbol.match(/^[A-G][#b]?/)?.[0]) ?? pc(chord.pitches[0]);
@@ -58,6 +61,8 @@ function voicing(
     ),
   );
   const activeSolo = solo.filter((note) => hasPitch(note) && overlaps(note, chord.start, chord.start + chord.duration));
+  const activeAnswers = answers.filter(n => n.start < endOf(chord) && endOf(n) > chord.start);
+  const foreground = [...activeSolo, ...activeAnswers];
   const weight = (pitch: number, i: number) => {
     const center = VOICES[i].center + (i === 0 && section.energy >= 4 ? section.energy - 3 : 0);
     const distance = previous ? Math.abs(previous[i] - pitch) : 0;
@@ -65,10 +70,21 @@ function voicing(
     const soloCollision =
       i === 3
         ? 0
-        : activeSolo.reduce((cost, note) => {
+        : foreground.reduce((cost, note) => {
             const length =
               Math.min(endOf(note), chord.start + chord.duration) - Math.max(note.start, chord.start);
             const difference = Math.abs(note.midi! - pitch);
+            if (singing && (difference <= 1 || difference === 13)) {
+              // A succession of short syllables can beat against the same
+              // sustained vowel. Only charge for the time actually sung.
+              const overlap = singing[i].reduce((span, w) => span + Math.max(0,
+                Math.min(endOf(note), chord.start + chord.duration, w.end) -
+                Math.max(note.start, chord.start, w.start)), 0);
+              if (overlap < EPS) return cost;
+              // Even a short passing note can re-attack against a held
+              // neighbour. Give that clash an onset cost as well as a gate.
+              return cost + (difference === 1 ? 8 + 14 * overlap : overlap * (difference === 13 ? 6 : .6));
+            }
             if (length < 0.375 || difference > 1) return cost;
             return cost + length * (difference ? 1.25 : 0.22);
           }, 0);
@@ -82,6 +98,9 @@ function voicing(
     );
   };
   const costs = ranges.map((range, i) => new Map(range.map((pitch) => [pitch, weight(pitch, i)])));
+  const local = singing?.map(windows => windows.filter(w => w.start < endOf(chord) && w.end > chord.start));
+  const together = local?.[0].some(s => local[1].some(a => local[2].some(t =>
+    Math.min(endOf(chord), s.end, a.end, t.end) - Math.max(chord.start, s.start, a.start, t.start) >= .5)));
   let best = { pitches: [] as number[], cost: Infinity };
   for (const s of ranges[0])
     for (const a of ranges[1])
@@ -95,6 +114,7 @@ function voicing(
             (classes.has(chordRoot) ? 0 : 1.8) +
             (definingTone === undefined || classes.has(definingTone) ? 0 : 4.6) +
             (seventh === undefined || classes.has(seventh) ? 0 : 3.2) +
+            (together ? (3 - new Set([pc(s), pc(a), pc(t)]).size) * 3 : 0) +
             (4 - new Set(pitches).size) * 18 +
             Math.max(0, s - a - 12) +
             Math.max(0, a - t - 12);
@@ -104,6 +124,35 @@ function voicing(
 }
 
 type Window = { start: number; end: number };
+
+function mergedWindows(windows: Window[]) {
+  const union: Window[] = [];
+  for (const w of [...windows].sort((a, b) => a.start - b.start)) {
+    const last = union.at(-1);
+    if (last && w.start <= last.end) last.end = Math.max(last.end, w.end);
+    else union.push({ ...w });
+  }
+  return union;
+}
+
+// A quick succession of syllables can sit on a very slow harmony. Let the
+// vowel enter on a pulse behind the singer, then follow the chord changes
+// until the actual phrase release. Silence and unsupported harmony stay open.
+function underText(
+  phrases: Window[], solo: NoteEvent[], chords: ChordEvent[], bar: number, from: number, to: number,
+): Window[] {
+  const pulse = Math.min(1, bar / 4);
+  return phrases.flatMap(phrase => {
+    const start = Math.max(from, Math.ceil((phrase.start + pulse / 2 - EPS) / pulse) * pulse);
+    const end = Math.min(to, leaveBefore(phrase.end));
+    if (end - start < pulse || !solo.some(n => hasPitch(n) && overlaps(n, start, end))) return [];
+    return chords.flatMap(chord => {
+      if (chord.duration < bar / 2 - EPS || new Set(chord.pitches.map(pc)).size < 3) return [];
+      const a = Math.max(start, chord.start), b = Math.min(end, chord.start + chord.duration);
+      return b - a >= pulse - EPS ? [{ start: a, end: b }] : [];
+    });
+  });
+}
 
 function responseWindows(solo: NoteEvent[], phrases: Window[], sectionEnd: number, bar: number): Window[] {
   const held = solo
@@ -234,6 +283,19 @@ export function arrangeLyrical(source: ScoreProject, options: ArrangementOptions
     source.parts.find((p) => p.role === 'bass' && p.id !== project.arrangement!.options.leadPartId)?.notes ??
     [];
   const phrases = vocalPhrases(solo, project.tempo);
+  const lead = source.parts.find(part => part.id === options.leadPartId);
+  const divided = options.divisi?.some(v => v !== 'B');
+  const recordedChoir = source.source.kind === 'audio' && options.vocalWriting === 'ensemble-2';
+  const layers = lead && recordedChoir
+    ? currentVocalLayers(source, lead)
+      .filter(l => divided || (l.kind === 'duet' && options.ensemble?.Solo === 2))
+    : [];
+  const recorded = layers.map(l => ({ start: leaveBefore(l.notes[0].start), end: enterAfter(endOf(l.notes.at(-1)!)) }));
+  // Keep the actual intervals clear too. A sustained alto a semitone from
+  // a recorded reply can otherwise veto that entire reply at seating time.
+  const answers = layers.flatMap(l => l.notes.map(n => ({
+    start: n.start, duration: n.duration, midi: n.midi + options.transpose,
+  })));
   const sourcePhrasing = options.balladPhrasing === 'source-phrases';
   const piano = sourcePhrasing ? source.parts.find(p => p.role === 'instrument' && p.id !== project.arrangement!.options.leadPartId && p.program <= 7)?.notes ?? [] : [];
   const phraseBreath = breathLength(project.tempo);
@@ -265,10 +327,19 @@ export function arrangeLyrical(source: ScoreProject, options: ArrangementOptions
       : VOICES.map((_, index) =>
       windowsForVoice(index, section, from, to, sectionPhrases, replies, bar),
     );
-    const first = VOICES.map(() => true);
     const sectionChords = chords.filter(
       (chord) => chord.start < to - EPS && chord.start + chord.duration > from + EPS,
     );
+    if (recordedChoir &&
+        (section.kind === 'verse' || section.kind === 'prechorus' || section.kind === 'bridge')) {
+      const release = handoff ? [{ start: leaveBefore(to - phraseBreath), end: to }] : [];
+      const support = leaveSpace(underText(sectionPhrases, solo, sectionChords, bar, from, to),
+        [...recorded, ...release]).filter(w => w.end - w.start >= Math.min(1, bar / 4) - EPS);
+      windows[0] = [...windows[0], ...support];
+      if (section.texture === 'sparse' && sourcePhrasing) windows[1] = [...windows[1], ...support];
+    }
+    const singing = recordedChoir ? windows.map(mergedWindows) : undefined;
+    const first = VOICES.map(() => true);
     for (const chord of sectionChords) {
       const start = Math.max(chord.start, from);
       const end = Math.min(chord.start + chord.duration, to);
@@ -285,10 +356,12 @@ export function arrangeLyrical(source: ScoreProject, options: ArrangementOptions
         previous,
         bassAnchor?.midi == null ? undefined : pc(bassAnchor.midi + options.transpose),
         Number.isFinite(top) && chord.pitches.some(pitch => pc(pitch) === pc(top)) ? pc(top) : undefined,
+        singing,
+        answers,
       );
       if (!pitches.length) continue;
       previous = pitches;
-      windows.forEach((voiceWindows, voice) => {
+      (singing ?? windows).forEach((voiceWindows, voice) => {
         const syllable = voice === 3 ? 'Dm' : section.energy <= 2 ? 'Hmm' : 'Ooh';
         let previousEnd = start;
         for (const window of voiceWindows) {

@@ -41,6 +41,36 @@ function describe(notes: NoteEvent[]) {
 }
 type Bar = ReturnType<typeof describe>;
 
+// A soft pickup into a strong foot can be sung with a dry lip release.
+// Listen for recurring pairs, not a lone syncopation or two equal kicks.
+// Keep the drum identity and timing in the score and MIDI export.
+function lipPickups(p: ScoreProject, bars: Bar[], line: NoteEvent[]) {
+  const pairs = bars.map(({ safe, feet, backs }, i) => {
+    if (!safe || backs.length || feet.filter(n => Number.isInteger(n.start)).length < 3) return [];
+    const next = bars[i + 1];
+    const anchors = [...feet, ...(next?.safe ? next.feet.slice(0, 1) : [])];
+    return feet.filter((n, j) => {
+      const strong = anchors[j + 1];
+      return strong && Number.isInteger(strong.start) && strong.start - n.start <= .5 &&
+        !Number.isInteger(n.start) && n.velocity <= .75 * strong.velocity;
+    });
+  });
+  const light = new Set(pairs.flatMap((group, i) =>
+    group.length >= 2 && (pairs[i - 1]?.length >= 2 || pairs[i + 1]?.length >= 2)
+      ? group.map(n => n.id) : []));
+  if (!light.size) return line;
+  let count = 0;
+  const result = line.map((n, i) => {
+    const next = line[i + 1];
+    if (!light.has(n.sourceRef ?? '') || !kick(n) || !next || !kick(next) ||
+        next.start !== Math.ceil(n.start) || n.sourceTuplet || n.articulation) return n;
+    count++;
+    return { ...n, lyric: 'p' };
+  });
+  if (count) p.arrangement!.report.changes.push('VP 将 ' + count + ' 个轻弱起改用短唇音 p，正拍保留底鼓 B。');
+  return result;
+}
+
 // Only reduce a run where the kit repeatedly states both backbeats.
 // Foot patterns identify related bars without assuming a verse length or
 // even that two consecutive bars share a feel. Silence is not missing data.
@@ -235,6 +265,7 @@ export function steadyPocket(p: ScoreProject, kit: ScorePart, line: NoteEvent[])
     return result;
   };
   const bars = bucket(kit.notes).map(describe);
+  line = lipPickups(p, bars, line);
   if (bars.filter((b) => b.safe && b.backs.length === 2 && b.hands.length).length < 4) return line;
   const original = bucket(line);
   const gap = ((options.difficulty === 'advanced' ? 0.115 : 0.165) * p.tempo) / 60;

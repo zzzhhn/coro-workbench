@@ -79,6 +79,22 @@ function song(tempo: number, count = 18) {
 
 const feet = (events: NoteEvent[]) => events.filter((n) => n.midi === 36).map((n) => n.start);
 describe('one singer, repeated source groove', () => {
+  it.each([.5, .75])('distinguishes a soft lip pickup at +%s from repeated full kicks', offset => {
+    const { kit, write } = song(80, 6);
+    kit.notes = Array.from({ length: 24 }, (_, beat) => [0, offset].map(at => ({
+      id: 'foot-' + (beat + at), start: beat + at, midi: 36, duration: at ? 1 - offset : offset,
+      velocity: at && beat < 16 ? .45 : .82, origin: 'transcribed' as const,
+    }))).flat();
+    kit.notes[17].origin = 'manual';
+    const original = structuredClone(kit.notes);
+    const notes = write();
+    expect(kit.notes).toEqual(original);
+    expect(notes.map(n => [n.start, n.midi, n.sourceRef])).toEqual(original.map(n => [n.start, n.midi, n.id]));
+    expect(notes.filter(n => n.lyric === 'p').map(n => n.start))
+      .toEqual(Array.from({ length: 7 }, (_, i) => i + offset));
+    expect(notes.filter(n => Number.isInteger(n.start) || n.start >= 8).every(n => n.lyric === 'B')).toBe(true);
+  });
+
   it.each([86, 105, 116])('leaves real air without moving a swung kick at %i bpm', (tempo) => {
     const { kit, write } = song(tempo);
     const original = structuredClone(kit.notes);

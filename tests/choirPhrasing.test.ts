@@ -6,6 +6,7 @@ import { inspectArrangement } from '../src/lib/arrange';
 import { currentColours, type Colour } from '../src/lib/recordingColours';
 import { ensemblePhrasing } from '../src/lib/ensemblePhrasing';
 import { choirGesture } from '../src/lib/choirGesture';
+import { answerMotifs } from '../src/lib/recordingMotif';
 import type { ScoreProject, NoteEvent } from '../src/lib/types';
 
 const profile = { ...smallChoir, S: 2, A: 2, Solo: 2, VP: 1 } as const;
@@ -73,6 +74,59 @@ function apply(source: ScoreProject, project: ScoreProject) {
   ensemblePhrasing(source, project, source.parts[0], source.parts[2], []);
   return project.parts.flatMap((v) => v.notes);
 }
+
+// The chord label omits C. Only a repeated, ringing fourth above G can
+// give the second soprano a turn here, between sustained G4 and D5.
+function syncopation(tempo = 108, shift = 0) {
+  const p = desks(tempo, shift), stage = choirGesture(p, []);
+  const bars: Colour[] = [4, 16, 32].map(start => ({
+    start,
+    chords: [{ start, symbol: 'Gm', duration: 4, pitches: [55, 58, 62] }],
+    bass: [1, 1.5, 2].map(t => note(start + t, 41, .5)),
+    pitches: Array.from({ length: 8 }, (_, i) => [55, 58, 62, ...([3, 4].includes(i) ? [72] : [])]),
+  }));
+  p.parts.find(v => v.role === 'lead')!.notes = [note(4, 62 + shift, 1)];
+  stage.parts.s.notes = [note(4, 74 + shift, 3)];
+  stage.parts.a.notes = [note(4, 67 + shift, 3)];
+  const play = () => {
+    answerMotifs(p, stage, bars);
+    return stage.parts.s2.notes;
+  };
+  return { bars, p, stage, play };
+}
+
+it.each([[84, -2], [110, 0], [141, 2]])('uses a recurring colour to answer a real bass figure at %i bpm', (tempo, shift) => {
+  const { bars, stage, play } = syncopation(tempo, shift);
+  const before = structuredClone([bars, stage.parts.s.notes, stage.parts.a.notes]);
+  const line = play();
+  expect(line.map(n => n.start)).toEqual([5, 5.5, 6]);
+  expect(line.some(n => n.midi === 72 + shift)).toBe(true);
+  expect(line.every(n => n.origin === 'arranged' && !n.sourceRef && n.vocalTask === 'upper-answer')).toBe(true);
+  expect([bars, stage.parts.s.notes, stage.parts.a.notes]).toEqual(before);
+});
+
+it.each(['only overtones', 'interrupted', 'different chord', 'missing attack', 'lock', 'lead rub', 'low ceiling', 'occupied'])(
+  'leaves the whole answer out with %s', mode => {
+    const { bars, p, stage, play } = syncopation();
+    if (mode === 'only overtones') for (const b of bars) for (const row of b.pitches) {
+      if (row.includes(72)) row[row.indexOf(72)] = 84;
+    }
+    if (mode === 'interrupted') {
+      // Two peaks before a gap must not certify the isolated one at beat 2.5.
+      bars[0].pitches[4].pop();
+      for (const i of [0, 1]) bars[0].pitches[i].push(72);
+    }
+    if (mode === 'different chord') bars[2].chords[0].pitches[1]++;
+    if (mode === 'missing attack') bars[0].bass.splice(1, 1);
+    if (mode === 'lock') p.arrangement!.locks = [{ first: 2, last: 2 }];
+    if (mode === 'lead rub') p.parts.find(v => v.role === 'lead')!.notes.push(note(5.5, 71, 1));
+    if (mode === 'low ceiling') stage.parts.s2.range = [60, 71];
+    if (mode === 'occupied') stage.parts.s2.notes.push({ ...note(5.5, 70, .5), origin: 'manual' });
+    const saved = structuredClone(p.parts);
+    play();
+    expect(p.parts).toEqual(saved);
+  },
+);
 
 describe('recorded colour and a singable chorus', () => {
   it.each([

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createBlankProject, createDemoProject } from '../src/lib/demo';
-import { inspectArrangement, reuniteDivisi } from '../src/lib/arrange';
+import { applySectionUnison, inspectArrangement, reuniteDivisi } from '../src/lib/arrange';
 import { generateArrangementVersion } from '../src/lib/arrangementVersions';
 import { fillSectionUnisons, dividedSections } from '../src/lib/sectionUnison';
 import { validateProject } from '../src/lib/music';
@@ -59,6 +59,20 @@ function score(...lines: NoteEvent[][]) {
 }
 
 describe('whole-bar section unison', () => {
+  it('keeps a divided recording open under either lead, including pickups and held releases', () => {
+    const p = score([note(0), note(4), note(8), note(12), note(16)], []);
+    const lead = { ...p.parts[0], role: 'lead' as const, id: 'a', notes: [note(3.75, 1)] };
+    p.parts.push(lead, { ...lead, id: 'b', notes: [note(13.5, 1)] });
+    const options: ArrangementOptions = { preset: 'solo-satb', style: 'pop', difficulty: 'medium',
+      engine: 'groove', transpose: 0, percussion: false, vocalWriting: 'ensemble-2', divisi: ['S'] };
+    const saved = structuredClone(p);
+    const joined = applySectionUnison(p, options);
+    expect(joined.parts[1].notes.map(n => n.start)).toEqual([8, 16]);
+    expect(applySectionUnison(p, { ...options, sectionUnison: false })).toBe(p);
+    expect(reuniteDivisi(joined).project.parts[1].notes.map(n => n.start)).toEqual([0, 4, 8, 12, 16]);
+    expect(p).toEqual(saved);
+  });
+
   it('works both ways without filling holes within a phrase or copying the new material twice', () => {
     const p = score([note(0), note(2), note(8, 3)], [note(4, 1), note(11.75, .25)]);
     const original = structuredClone(p);

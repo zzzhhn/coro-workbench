@@ -161,6 +161,38 @@ describe('recordings in the ordinary first-draft path', () => {
     }
   });
 
+  it('keeps a pedal in register across breaths without bridging a rest or crowding the solo', () => {
+    const p = recording(1.5, 80);
+    const band = recordingBasis(p, p.parts[0])!;
+    const pedal = [0, 4, 8].map((start, i) => ({
+      id: 'pedal-' + i, start, duration: i === 1 ? 1 : 3, midi: 53, velocity: .7,
+    }));
+    const bass = sungBass(pedal, band, 80, 16, [40, 55]);
+    expect(bass.map(n => [n.start, n.duration, n.midi])).toEqual([[0, 3, 41], [4, 1, 41], [8, 3, 41]]);
+    const lead = [{ ...pedal[1], midi: 42 }];
+    expect(sungBass(pedal, band, 80, 16, [40, 55], lead)[1].midi).toBe(53);
+  });
+
+  it('sings the connected body of a soft repeating low string, releasing at the real break', () => {
+    const p = recording(1.5, 80);
+    p.source.analysis!.quality!.arrangementDraftVersion = 'recording-arrangement-draft-1';
+    const bass = p.parts[1];
+    bass.notes = [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11].map((start) => ({
+      id: 'string-' + start, start, duration: .875, midi: start < 4 ? 48 : 53,
+      velocity: .7, origin: 'transcribed',
+    }));
+    const original = structuredClone(p);
+    const sung = write(p).parts.find((v) => v.role === 'bass')!.notes;
+    expect(sung[0]).toMatchObject({ start: 0, duration: 3.875, midi: 48 });
+    expect(sung[1]).toMatchObject({ start: 4, duration: 1.875 });
+    expect(sung.some(n => n.start < 7 && n.start + n.duration > 6)).toBe(false);
+    // A long pedal has room in the lower octave after the rest. The tenor
+    // should not have to sing above an upper-register bass for four beats.
+    expect(sung.find(n => n.start === 8)?.midi).toBe(41);
+    expect(sung.at(-1)!.start + sung.at(-1)!.duration).toBeLessThanOrEqual(11.875);
+    expect(p).toEqual(original);
+  });
+
   it('uses real accents, even without a VP, preserving the entire lead and the source', () => {
     const p = recording(),
       before = structuredClone(p);

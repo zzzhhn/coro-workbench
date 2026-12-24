@@ -2,7 +2,8 @@ import type { ScorePart, ScoreProject } from './types';
 import { choirGesture, type Span } from './choirGesture';
 import { compingReplies } from './compingReplies';
 import { answerSpaces } from './choirAnswers';
-import { currentColours } from './recordingColours';
+import { currentColours, type Colour } from './recordingColours';
+import { answerMotifs } from './recordingMotif';
 import { recordedLifts } from './recordingLift';
 import { pocketBass } from './choirBass';
 import { phraseLift } from './choirLift';
@@ -14,6 +15,7 @@ export function ensemblePhrasing(
   lead: ScorePart,
   bass: ScorePart,
   protect: Span[],
+  ringing: Colour[] = [],
 ) {
   const { options } = p.arrangement!;
   const observation = source.source.analysis?.independentVocals;
@@ -48,6 +50,7 @@ export function ensemblePhrasing(
   const bassTurns = lifts.filter((l) => pocketBass(stage, l)).length;
   const woven = lifts.filter((l) => phraseLift(stage, l)).length;
   const responses = chantVoices(source, lead, stage, lifts);
+  if (ringing.length) answerMotifs(p, stage, ringing);
   if (responses)
     p.arrangement!.report.changes.push('主唱连续唱短字时，在 ' + responses + ' 处根据上声部转音写了轮答。');
   if (woven)

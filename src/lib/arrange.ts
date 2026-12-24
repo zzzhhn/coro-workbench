@@ -8,7 +8,7 @@ import { arrangeDivisi } from './arrangeDivisi';
 import { fillSectionUnisons } from './sectionUnison';
 import { relayLead } from './leadRelay';
 import { assignDuets } from './independentVocals';
-import { writeRecordingParts } from './recordingParts';
+import { voiceDividedVowels, writeRecordingParts } from './recordingParts';
 import { sketchHarmony, vocalSketch } from './vocalSketch';
 import { ensembleVP, vocalPercussionPart } from './arrangeVocalPercussion';
 import type {
@@ -567,12 +567,12 @@ export function arrangeIndependentParts(source: ScoreProject, options: Arrangeme
 
 export function applySectionUnison(draft: ScoreProject, options: ArrangementOptions) {
   if (options.engine !== 'written-choir' && options.divisi?.length && options.sectionUnison !== false)
-    return reuniteDivisi(draft).project;
+    return reuniteDivisi(draft, options.vocalWriting === 'ensemble-2').project;
   return draft;
 }
 
-export function reuniteDivisi(input: ScoreProject) {
-  const result = fillSectionUnisons(input);
+export function reuniteDivisi(input: ScoreProject, betweenLeads = false) {
+  const result = fillSectionUnisons(input, betweenLeads);
   const { project, additions } = result;
   if (!additions.length || !project.arrangement) return result;
   const previous = project.arrangement.report;
@@ -631,6 +631,7 @@ function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, inte
     }
     if (prior) {
       for (const warning of inspectArrangement(project).warnings) prior.add(warning);
+      voiceDividedVowels(project);
       writeRecordingParts(source, project, interludeContext?.protectedSpans);
       const { report } = project.arrangement!;
       const inspection = inspectArrangement(project);

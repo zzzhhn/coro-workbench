@@ -167,13 +167,21 @@ function copyRun(run: Run, nextId: () => string, source: NoteEvent[], written: N
 
 /** A materialised, undoable score edit: playback, printed parts and rehearsal
  * hear/see the same events. Read every donor from the unmodified snapshot. */
-export function fillSectionUnisons(project: ScoreProject) {
+export function fillSectionUnisons(project: ScoreProject, betweenLeads = false) {
   const length = beatsPerBar(project);
   const leads = octaveLeads(project);
   const timing = { length, seconds: scoreClock(project).seconds, limit: phraseLimitSeconds(project.arrangement?.options.difficulty) };
   const locked = new Set<number>();
   for (const { first, last } of project.arrangement?.locks ?? [])
     for (let bar = first - 1; bar < last; bar++) locked.add(bar);
+  // In a recording draft a rest in the second desk can leave room for the
+  // text or a reply. Protect both edges of a pickup across the barline.
+  if (betweenLeads) for (const part of project.parts) {
+    if (part.role !== 'lead') continue;
+    byBar(part, length, project.measures).forEach((notes, i) => {
+      if (notes.some(n => n.midi !== null && n.velocity > 0)) locked.add(i);
+    });
+  }
   const additions: { partId: string; donorId: string; first: number; last: number; notes: number }[] = [];
   const changes = new Map<ScorePart, ScorePart>();
   const taken = new Set(project.parts.flatMap(part => part.notes.map(n => n.id)));

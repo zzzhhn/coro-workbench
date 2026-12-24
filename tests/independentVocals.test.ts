@@ -567,6 +567,28 @@ describe('Independent voices in a real first draft', () => {
     expect(unclaimedPhrases([phrase], layers)).toEqual([]);
   });
 
+  it.each([88, 112])('leaves room for a lower recorded attack before tying the middle vowel at %i', tempo => {
+    const source = recording(tempo);
+    const [lead, guide] = source.parts;
+    const layers = source.source.analysis!.independentVocals!.phrases;
+    for (const n of guide.notes) n.midi = 60;
+    for (const l of layers) l.notes[0].midi = l.backingAnchors[0].midi = 60;
+    const saved = clone(source);
+    const score = write(source);
+    expect(shape(tune(score))).toEqual(shape(lead.notes));
+    expect(extra(score).map(n => [n.sourceRef, n.start, n.duration, n.midi])).toEqual(
+      guide.notes.map(n => [n.id, n.start, n.duration, n.midi]));
+    for (const note of extra(score)) {
+      const here = score.parts.filter(v => v.role === 'harmony').flatMap(v => v.notes)
+        .filter(n => n.start < end(note) && end(n) > note.start);
+      expect(here.length).toBeGreaterThan(0);
+      expect(here.every(n => Math.abs(n.midi! - note.midi!) > 1)).toBe(true);
+    }
+    expect(source).toEqual(saved);
+    guide.notes[0].duration -= .25;
+    expect(extra(write(source)).map(n => n.start)).toEqual([20.5]);
+  });
+
   it('retains both musical lines once across relay, divisi, save and normal regeneration', () => {
     const source = recording();
     const before = structuredClone(source);

@@ -1,10 +1,12 @@
 import { hasSyllablePhrasing, relayLead } from './leadRelay';
 import { currentUpperTurns, currentVocalLayers, octaveLeads, vocalAnchorsMatch } from './independentVocals';
 import { recordingBasis } from './recordingArrangement';
-import { writeDetachedChords } from './recordingComping';
+import { currentBars, writeDetachedChords } from './recordingComping';
+import { currentColours, includesTone, type Colour } from './recordingColours';
 import { singOpening } from './sungOpening';
 import { ensemblePhrasing } from './ensemblePhrasing';
 import { spreadUnderMelody } from './recordingVoicing';
+import { shareAttacks } from './recordingRefrain';
 import { scoreClock } from './scoreClock';
 import type { NoteEvent, ScorePart, ScoreProject } from './types';
 import { awkwardVocalLeap, MIN_BREATH_SECONDS, phraseLimitSeconds, vocalPhrases } from './vocalBreathing';
@@ -27,7 +29,7 @@ function pads(part: ScorePart, protectedSpans: Span[], includeReturns = false) {
   const fixed = new Set(part.notes.flatMap(n => [n.tieTo, n.slurTo]));
   return new Set(part.notes.filter(n => n.origin === 'arranged' && pitched(n) && plain(n) &&
     !n.sourceRef && !n.retainedLeadEvent && !n.vocalTask && !fixed.has(n.id) &&
-    (/^(groove-[sat]-(?:ensemble-)?(?:breath-)?[0-9]|voice-[sat]2-)/.test(n.id) ||
+    (/^(groove-[sat]-(?:ensemble-)?(?:breath-)?[0-9]|voice-[sat]2-|lyrical-(?:breath-)?[SAT]-)/.test(n.id) ||
       (includeReturns && /^groove-s-answer-(?:at-[0-9.]+-)?[0-9]+-return$/.test(n.id))) &&
     !protectedSpans.some(r => intersects(n, r))));
 }
@@ -315,6 +317,20 @@ function upperAnswers(source: ScoreProject, p: ScoreProject, lead: ScorePart, pr
 // sustained lead determine how much room there is for an answer. A bar
 // with no evidence never borrows the drum pattern of a neighbouring bar.
 function bandPhrases(source: ScoreProject, p: ScoreProject, bass: ScorePart) {
+  // A moving bass does not imply that the upper harmony is detached.
+  // Prefer the short-chord writer when we have its aligned attack/release
+  // evidence. Otherwise listen for a chord still sounding between attacks.
+  const sustained = new Map<number, Colour>();
+  if (!currentBars(source, bass).length) {
+    for (const [at, bar] of currentColours(source, bass)) {
+      const ringing = bar.pitches.filter((row, i) => {
+        const beat = at + i / 2;
+        const c = bar.chords.find(c => c.start <= beat && end(c) > beat);
+        return c && new Set(c.pitches.filter(m => includesTone(row, m)).map(m => m % 12)).size >= 2;
+      });
+      if (ringing.length >= 6) sustained.set(at, bar);
+    }
+  }
   const drums = source.parts.find(v => v.id === p.arrangement!.options.vpSourceId && v.role === 'percussion');
   const lead = p.parts.filter(v => v.role === 'lead').flatMap(v => v.notes.filter(n => n.velocity > 0));
   const pulses = new Map<number, { low: number; drum: number }>();
@@ -352,7 +368,8 @@ function bandPhrases(source: ScoreProject, p: ScoreProject, bass: ScorePart) {
         + .25 * Number(Number.isInteger(2 * x)) - (rapid && shared ? .35 : 0);
       return [{ x, score }];
     }).sort((a,b) => b.score - a.score || a.x - b.x);
-    return { offbeats, hook, rapid, response, playing: hits.length > 0, low: hits.some(([,a]) => a.low) };
+    return { offbeats, hook, rapid, response, sustained: sustained.has(start), colour: sustained.get(start),
+      playing: hits.length > 0, low: hits.some(([,a]) => a.low) };
   });
 }
 
@@ -386,16 +403,16 @@ function articulate(n: Pitch, id: string, bars: Bar[], busy: Set<number>, edges:
     accents.sort((a,b) => a-b);
     // One singer carries through a change while the others get off the
     // vowel early. Keep the last, unsupported chord as a soft release.
-    const hold = !bar.playing || (high && hook) || (!high && !tenor && rapid) || (tenor && !bar.low);
+    const hold = bar.sustained || !bar.playing || (high && hook) || (!high && !tenor && rapid) || (tenor && !bar.low);
     const span = to - t;
     const first = accents[0] ?? to;
     const gate = hold ? span : high ? (rapid ? 1 : 1.5) : tenor ? 1 : 1.5;
-    const duration = Math.min(gate, first - t - (accents.length && first - t >= .75 ? .25 : 0));
+    const duration = Math.min(gate, first - t - (!bar.sustained && accents.length && first - t >= .75 ? .25 : 0));
     put(t, duration, hold ? (hook ? 'Ah' : 'Oo') : tenor ? 'Dum' : high ? 'Oh' : 'Du',
       (hook ? 1.08 : rapid ? .82 : .94) * (bar.playing ? 1 : .8));
     for (let j = 0; j < accents.length; j++) {
       const x = accents[j];
-      const length = Math.min((accents[j+1] ?? to) - x, high ? 1.25 : tenor ? .625 : .75);
+      const length = Math.min((accents[j+1] ?? to) - x, bar.sustained ? span : high ? 1.25 : tenor ? .625 : .75);
       put(x, length, high ? 'Wa' : tenor ? 'dm' : 'Da', hook ? 1.22 : 1.03, true);
       busy.add(x);
     }
@@ -444,12 +461,10 @@ function seatReplies(source: ScoreProject, lead: ScorePart, p: ScoreProject, pro
 // Work outwards from the fixed lines. A chord tone has to be available
 // throughout the note, not just at the attack. Two passes let a low answer
 // free space for the neighbouring pad without ever retuning the answer.
-function settleVoices(p: ScoreProject, flexible: Map<NoteEvent, number>, featured: Set<Pitch>) {
+function voicingEvents(p: ScoreProject, flexible: ReadonlyMap<NoteEvent, number>, bars?: Bar[]) {
   const voices = p.parts.filter(v => v.role !== 'percussion');
-  const { seconds } = scoreClock(p);
-  const original = new Map([...flexible.keys()].map(n => [n, n.midi!]));
   const active = voices.flatMap((part,i) => part.notes.filter(pitched).map(note =>
-    ({ note, index: part.role === 'lead' ? -1 : i })));
+    ({ note, index: part.role === 'lead' ? -1 : i, bass: part.role === 'bass' })));
   const events = voices.flatMap((part,i) => part.role !== 'harmony' ? [] : part.notes.flatMap((n,j) => {
     if (!flexible.has(n) || !pitched(n)) return [];
     const register = part.id.startsWith('voice-s') ? 'S' : part.id.startsWith('voice-a') ? 'A' : 'T';
@@ -466,8 +481,16 @@ function settleVoices(p: ScoreProject, flexible: Map<NoteEvent, number>, feature
     const root = chords[0].pitches[0];
     const seventh = chords.every(c => c.pitches[0] === root && c.pitches.includes(root + 11))
       ? (root + 11) % 12 : undefined;
-    return [{ n, i, part, choices, peers, prev, next, seventh }];
+    const sustained = bars?.[Math.floor(n.start / 4)]?.sustained;
+    return [{ n, i, part, choices, peers, prev, next, seventh, sustained }];
   }));
+  return { voices, active, events };
+}
+
+function settleVoices(p: ScoreProject, flexible: Map<NoteEvent, number>, featured: Set<Pitch>, bars: Bar[]) {
+  const { voices, active, events } = voicingEvents(p, flexible, bars);
+  const { seconds } = scoreClock(p);
+  const original = new Map([...flexible.keys()].map(n => [n, n.midi!]));
   for (const batch of [events, [...events].reverse()]) {
     for (const { n, i, part, choices, peers, prev, next } of batch) {
       const exposed = peers.filter(r => featured.has(r.note));
@@ -594,6 +617,53 @@ function releaseBass(source: ScoreProject, p: ScoreProject, bass: ScorePart, pro
   if (count) report.changes.push('Bass 在重复切分里提前收住 ' + count + ' 个长音，给鼓点和下一次咬字留空。');
 }
 
+// Without a reliable syllable grid we cannot write syncopations. We can
+// still seat a long vowel around a reply that entered during divisi. Keep
+// attacks, breaths and all melodies fixed, even if no other voicing fits.
+// This is part of *initial* chord selection, on the new score only. The
+// versioner restores locked notes including tails separately per singer:
+// a long held tenor must not reserve the soprano's next bar too.
+export function voiceDividedVowels(p: ScoreProject) {
+  const { options, locks } = p.arrangement!;
+  if (locks?.length || hasSyllablePhrasing(p) || p.source.kind !== 'audio' || options.vocalWriting !== 'ensemble-2' ||
+      p.timeSignature.join('/') !== '4/4' || options.vocalSplit || options.accompanimentIds?.length ||
+      (options.engine !== 'lyrical' && options.engine !== 'groove') || !options.divisi?.length ||
+      p.source.analysis?.quality?.arrangementDraftVersion !== 'recording-arrangement-draft-1') return;
+  const flexible = new Map<NoteEvent, number>();
+  for (const v of p.parts.filter(v => v.role === 'harmony')) {
+    for (const n of pads(v, [])) if (n.duration >= .5 && !n.writtenPitch) flexible.set(n, n.midi!);
+  }
+  const { events } = voicingEvents(p, flexible);
+  const affected = new Set<NoteEvent>();
+  for (const { n, i, peers } of events) {
+    if (peers.some(({ note, index, bass }) => Math.abs(note.midi - n.midi) === 1 ||
+        (index >= 0 && !bass && ((index - i) * (note.midi - n.midi) > 0 || (note.midi - n.midi) % 12 === 0)))) {
+      affected.add(n);
+      for (const { note } of peers) affected.add(note);
+    }
+  }
+  const vowels = events.filter(e => affected.has(e.n)).map(e => ({ ...e, sustained: true, legato: true }));
+  spreadUnderMelody(vowels, new Set(), scoreClock(p).seconds);
+  const count = [...flexible].filter(([n, pitch]) => n.midi !== pitch).length;
+  // Chord boundaries were left open for this pass. A common tone with
+  // no new consonant or dynamic is still one vowel, even across a bar.
+  if (options.engine === 'groove') for (const part of p.parts) {
+    if (part.role !== 'harmony' || part.symbols?.length) continue;
+    const vowel = (n: NoteEvent) => flexible.has(n) && /^groove-[sat]-/.test(n.id) &&
+      !n.articulation && !n.fermata && !n.dynamic && !n.lyricReading;
+    const line: NoteEvent[] = [];
+    for (const n of part.notes) {
+      const prev = line.at(-1);
+      if (prev && !n.lyric && vowel(prev) && vowel(n) && prev.midi === n.midi && prev.velocity === n.velocity &&
+          prev.staff === n.staff && prev.voice === n.voice && Math.abs(end(prev) - n.start) < eps) {
+        prev.duration = end(n) - prev.start;
+      } else line.push(n);
+    }
+    part.notes = line;
+  }
+  if (count) p.arrangement!.report.changes.push('分部后重新配了 ' + count + ' 个和弦音，保留答句和换气位置。');
+}
+
 export function writeRecordingParts(source: ScoreProject, p: ScoreProject, protectedSpans: Span[] = []) {
   const { options } = p.arrangement!;
   if (!hasSyllablePhrasing(p) || options.engine !== 'groove' || options.groovePhrasing !== 'pulse' ||
@@ -631,9 +701,10 @@ export function writeRecordingParts(source: ScoreProject, p: ScoreProject, prote
       return line;
     });
   }
-  settleVoices(p, flexible, seatReplies(source, lead, p, protectedSpans));
+  settleVoices(p, flexible, seatReplies(source, lead, p, protectedSpans), bars);
+  shareAttacks(source, lead, p, bars, flexible, protectedSpans, singable);
   writeDetachedChords(source, p, band.bass, flexible, protectedSpans);
-  ensemblePhrasing(source, p, lead, band.bass, protectedSpans);
+  ensemblePhrasing(source, p, lead, band.bass, protectedSpans, bars.flatMap(b => b.colour ?? []));
   const turns = new Set(p.parts.flatMap(v => v.notes.filter(n => flexible.has(n) && n.vocalTask).map(n => n.start)));
   if (turns.size) p.arrangement!.report.changes.push('按低音和鼓分配了 ' + turns.size +
     ' 处切分，主唱密集时收短伴唱，在延长音下轮流回答。');

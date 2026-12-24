@@ -159,6 +159,10 @@ export function ensembleCues(
     .filter((v) => v.role === 'harmony' || v.role === 'bass')
     .flatMap((v) => v.notes.filter(hasPitch));
   const observed = [...written, ...recorded, ...heard];
+  // Without a reliable text grid there is no later pulse pass to clear a
+  // crossing. Prefer the free desk between two sounding section leaders,
+  // even when the singer below is nearer the centre of their own range.
+  const sustained = o.vocalWriting === 'ensemble-2' && !hasSyllablePhrasing(p) && source.source.kind === 'audio';
   const fallback = cadences(p, melody);
   let moved = 0;
   function place(cue: Cue, k: number) {
@@ -184,6 +188,9 @@ export function ensembleCues(
       const before = existing.filter((n) => n.start < from).at(-1);
       const after = existing.find((n) => n.start >= to - eps);
       const neighbour = p.parts.find((part) => part.id === 'voice-' + v.toLowerCase())!;
+      const below = sustained && cue.kind !== 'written'
+        ? p.parts.find(part => part.id === (v === 'S' ? 'voice-a' : v === 'A' ? 'voice-t' : 'voice-b'))
+        : undefined;
       const shift = cue.kind === 'written' ? o.transpose : 0;
       return [0, -12, 12].flatMap((octave) => {
         const mapped = line.map((n) => ({ ...n, midi: n.midi! + shift + (hasPitch(n) ? octave : 0) }));
@@ -207,6 +214,13 @@ export function ensembleCues(
             for (const other of backing) if (rub(other)) conflicts.add(other);
           }
           if (neighbour.notes.some((m) => hasPitch(m) && m.midi === n.midi && overlap(n, m) > eps)) double++;
+          // Compare seats, not octaves: a passing crossing need not send
+          // an entire recorded phrase up or down an octave.
+          if (below && (octave ||
+              neighbour.notes.some(m => hasPitch(m) && m.velocity > 0 && m.midi < n.midi && overlap(n, m) > eps) ||
+              below.notes.some(m => hasPitch(m) && m.velocity > 0 && m.midi > n.midi && overlap(n, m) > eps))) {
+            cost += 8 / line.length;
+          }
           cost +=
             (Math.abs(n.midi - (lo + hi) / 2) +
               Number(neighbour.notes.some((m) => hasPitch(m) && m.midi < n.midi && overlap(n, m) > 0.15)) *

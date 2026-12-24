@@ -15,8 +15,16 @@ const eps = 1e-5;
 function singableRegister(line: Pitch[], [low, high]: readonly [number, number], tempo: number, melody: Pitch[]) {
   const costs: { midi: number; cost: number; parent: number }[][] = [];
   for (const [i, n] of line.entries()) {
-    const adjacent = i && ((n.start - end(line[i - 1])) * 60) / tempo < 0.6;
+    const gap = i ? n.start - end(line[i - 1]) : Infinity;
+    const adjacent = gap * 60 / tempo < 0.6;
+    // A rest needn't move a pedal to a different octave. Keep this a
+    // preference: a neighbouring solo pitch can still force a change.
+    const pedal = gap <= 4 && (n.midi - line[i - 1].midi) % 12 === 0;
     const sung = melody.filter(v => overlapping(v, n) > eps);
+    // A long pedal can settle below the tenor. Let short walking notes
+    // stay near the middle, and price both joins before choosing an octave.
+    const sustain = Math.min(1, Math.max(0, n.duration * 60 / tempo - 1));
+    const centre = low + (high - low) * (.5 - .15 * sustain);
     const row = [];
     for (let m = low; m <= high; m++) {
       if ((m - n.midi) % 12) continue;
@@ -24,7 +32,7 @@ function singableRegister(line: Pitch[], [low, high]: readonly [number, number],
         cost = Infinity;
       for (const [j, prev] of (costs[i - 1] ?? [{ midi: m, cost: 0 }]).entries()) {
         const jump = Math.abs(m - prev.midi);
-        const price = prev.cost + (adjacent ? 0.44 * jump + 2 * Math.max(0, jump - 7) ** 2 : 0);
+        const price = prev.cost + (adjacent ? 0.44 * jump + 2 * Math.max(0, jump - 7) ** 2 : pedal ? 0.28 * jump : 0);
         if (price < cost) {
           cost = price;
           parent = j;
@@ -34,7 +42,7 @@ function singableRegister(line: Pitch[], [low, high]: readonly [number, number],
       // solo can still sound across the next pluck. Prefer its other
       // octave, but never change the rhythm, pitch class or singer's range.
       const rub = sung.some(v => Math.abs(v.midi - m) === 1);
-      row.push({ midi: m, cost: cost + 0.26 * Math.abs(m - (low + high) / 2) + (rub ? 16 : 0), parent });
+      row.push({ midi: m, cost: cost + 0.26 * Math.abs(m - centre) + (rub ? 16 : 0), parent });
     }
     if (!row.length) return; // leave narrow custom ranges to the normal fit and review
     costs.push(row);

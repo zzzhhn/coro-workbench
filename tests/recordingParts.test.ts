@@ -4,7 +4,7 @@ import { inspectArrangement } from '../src/lib/arrange';
 import { recommendDraft, smallChoir } from '../src/lib/arrangementAdvisor';
 import { generateArrangementVersion, musicalContent } from '../src/lib/arrangementVersions';
 import { validateProject } from '../src/lib/music';
-import { writeRecordingParts } from '../src/lib/recordingParts';
+import { voiceDividedVowels, writeRecordingParts } from '../src/lib/recordingParts';
 import { spreadUnderMelody } from '../src/lib/recordingVoicing';
 import type { NoteEvent, ScoreProject } from '../src/lib/types';
 
@@ -13,6 +13,33 @@ const arrange = (source: ScoreProject, transpose = 0) => generateArrangementVers
   ...recommendDraft(source, source.parts[0], profile), transpose,
 }).project;
 const choir = (p: ScoreProject) => p.parts.filter(v => v.role === 'harmony').flatMap(v => v.notes);
+
+it('carries a common vowel through the chord change but respects the breath and the next consonant', () => {
+  const p = arrange(recording());
+  delete p.source.analysis!.quality!.syllableVersion;
+  const alto = p.parts.find(v => v.id === 'voice-a')!;
+  const tone = (start: number, duration: number, lyric?: string): NoteEvent => ({
+    id: 'groove-a-' + start, start, duration, midi: 64, velocity: .5, origin: 'arranged', lyric,
+  });
+  alto.notes = [tone(2, 2, 'oo'), tone(4, 1), tone(5.5, 1), tone(6.5, 1, 'dm')];
+  p.parts = [alto];
+  voiceDividedVowels(p);
+  expect(alto.notes).toEqual([tone(2, 3, 'oo'), tone(5.5, 1), tone(6.5, 1, 'dm')]);
+});
+
+it('trades an octave double for the missing chord tone, not the recorded reply', () => {
+  const [reply, alto, tenor] = [72, 64, 60].map((midi, i) => ({
+    id: 'n' + i, midi, start: 0, duration: 2, velocity: .6,
+  }));
+  const part = recording().parts[1];
+  const rows = [alto, tenor].map((n, i) => ({
+    n, i: i+1, part, choices: [[64, 67], [60, 64]][i],
+    peers: [reply, alto, tenor].map((note, index) => ({ note, index })).filter(p => p.note !== n),
+    sustained: true,
+  }));
+  spreadUnderMelody(rows, new Set(), t => t);
+  expect([reply.midi, alto.midi, tenor.midi]).toEqual([72, 67, 64]);
+});
 
 it('moves the entire supporting chord under a held lead without disturbing a locked line or a failed group', () => {
   const [solo, soprano, alto, tenor] = [72, 72, 67, 64].map((midi, i) => ({
@@ -121,6 +148,36 @@ function withPickup() {
 }
 
 describe('Scoring the voice and the band from a recording', () => {
+  it.each([[94, 0], [122, 2]])('keeps a supported chord ringing over a moving bass at %s BPM (%s)', (tempo, shift) => {
+    const s = recording(tempo), [lead, , bass] = s.parts;
+    const a = s.source.analysis!;
+    a.quality!.syllableVersion = 'vocal-syllables-1';
+    a.independentVocals!.phrases = [];
+    lead.notes = s.chords.flatMap(c => [62, 64, 67, 69, 67, 64, 62].map((midi,i) => ({
+      ...lead.notes[1], id: 'word-'+c.start+'-'+i, midi, start: c.start+i/2, duration: .5,
+    })));
+    const plain = arrange(s, shift);
+    const bars = s.chords.map(c => ({
+      start: c.start, chords: [structuredClone(c)],
+      bass: structuredClone(bass.notes.filter(n => n.start>=c.start && n.start<c.start+4)),
+      pitches: Array.from({length:8}, () => [60, 64, 67, 69]),
+    }));
+    a.ensembleColours = { version:'ensemble-colours-1', partId:bass.id, bpm:tempo, offsetSeconds:0, bars };
+    const saved = structuredClone(s);
+    const woven = arrange(s, shift);
+    const late = (p: ScoreProject) => bars.filter(({start}) => {
+      const sounding = choir(p).filter(n => n.start <= start+2.75 && n.start+n.duration > start+2.75);
+      return new Set(sounding.map(n => n.midi! % 12)).size >= 3;
+    }).length;
+    expect(late(woven)).toBeGreaterThan(late(plain));
+    expect(choir(woven).some(n => n.vocalTask === 'inner-pulse' && n.start%4===1.5)).toBe(true);
+    expect(woven.parts.filter(p => p.role !== 'harmony')).toEqual(plain.parts.filter(p => p.role !== 'harmony'));
+    expect(validateProject(woven)).toEqual([]);
+    expect(s).toEqual(saved);
+    a.ensembleColours.offsetSeconds += .1;
+    expect(musicalContent(arrange(s, shift))).toBe(musicalContent(plain));
+  });
+
   it.each(['heard','clock','pitch','human','lyric','chord','bass','missing'])('composes before an exposed loop only with current evidence: %s', mode => {
     const source = withPickup();
     const backing = source.parts[1];
