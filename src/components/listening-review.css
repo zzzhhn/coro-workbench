@@ -88,6 +88,7 @@
 .lr-keys button {position:relative; background:var(--paper); border:1px solid var(--line-strong); flex:1; max-width:112px; padding:6px; box-shadow:0 2px var(--line); gap:10px; height:40px}
 .lr-keys button:hover:not(:disabled) {background:color-mix(in srgb,var(--voice) 10%,var(--paper)); border-color:var(--voice)}
 .lr-keys kbd {font:17px var(--mono); color:var(--voice)}
+.lr-keys button {touch-action:none; user-select:none; -webkit-touch-callout:none}
 .lr-keys i {position:absolute; inset:-1px; border:2px solid var(--voice); background:color-mix(in srgb,var(--voice) 16%,transparent); border-radius:5px; pointer-events:none; opacity:0; animation:lr-tap .65s}
 @keyframes lr-tap {from,45% {opacity:1} to {opacity:0}}
 .lr-player {background:var(--dock); color:var(--dock-text); min-height:76px; gap:clamp(14px,2.3vw,40px); padding-block:10px max(10px, env(safe-area-inset-bottom))}

@@ -8,7 +8,7 @@ import { SymbolToolbox } from './components/SymbolToolbox';
 import { SymbolEntryDialog } from './components/SymbolEntryDialog';
 import type { SymbolTool } from './lib/symbolTools';
 import { isSpanSymbol, lookupSymbol, placeStaffSymbol, type SymbolTarget } from './lib/staffSymbols';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { auditionPart, auditionProject, isVocalBacking, type BackgroundTimbre } from './lib/auditionTimbre';
 import {
@@ -109,6 +109,7 @@ import {
 import { getHealth } from './lib/api';
 import ScoreView, { type ScoreFocus } from './components/ScoreView';
 import ListeningReview from './components/ListeningReview';
+import { sameListeningScore } from './lib/listeningMarks';
 import SourceRegionPanel from './components/SourceRegionPanel';
 import ChordInlineEditor from './components/ChordInlineEditor';
 import { measureOfBeat } from './lib/sourceMap';
@@ -305,6 +306,8 @@ export default function App({
   const [saved, setSaved] = useState<'saved' | 'saving' | 'error'>('saved');
   const [audioBusy, setAudioBusy] = useState(false);
   const [listening, setListening] = useState(!!audition?.request.review);
+  const reviewPack = useMemo(() => listening && audition && sameListeningScore(project, audition.workspace.arrangement)
+    ? audition.request : undefined, [listening, project, audition]);
   const [playingState, setPlayingState] = useState<PlaybackState>({
     playing: false,
     beat: audition?.request.review?.at ?? 0,
@@ -491,10 +494,13 @@ export default function App({
     const timer = setTimeout(() => setToast(current => current?.id === toast.id ? undefined : current), 9000);
     return () => clearTimeout(timer);
   }, [toast]);
+  const displayPlayback = useEffectEvent((player: PlaybackEngine, state: PlaybackState) => {
+    setPlayingState(listening && state.playing ? { ...state, beat: player.positionAt() } : state);
+  });
   useEffect(() => {
     const player = new PlaybackEngine();
     engine.current = player;
-    player.subscribe(setPlayingState);
+    player.subscribe(state => displayPlayback(player, state));
     if (audition?.request.review) player.seek(audition.request.review.at);
     player.onOutputProblem = (message) => notify(message, true);
     // Do not keep the browser's audio device busy from a hidden tab, and close
@@ -2191,7 +2197,7 @@ export default function App({
       project={project}
       parts={playbackProject.parts}
       source={source}
-      pack={audition && project === audition.workspace.arrangement ? audition.request : undefined}
+      pack={reviewPack}
       state={playingState}
       busy={audioBusy}
       error={toast?.error ? toast.text : undefined}
@@ -2209,13 +2215,13 @@ export default function App({
         engine.current?.updateMixer(parts);
       }}
       onExit={() => {
-        stopPlayback();
+        stopPlayback(engine.current?.positionAt());
         playbackMixer.current = playbackProject.parts;
         engine.current?.updateMixer(playbackProject.parts);
         revealBar(currentBar);
         setListening(false);
         const url = new URL(location.href);
-        for (const param of ['review','at','origin']) url.searchParams.delete(param);
+        for (const param of ['review','at','origin','through']) url.searchParams.delete(param);
         window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
       }}
     />

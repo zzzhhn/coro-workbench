@@ -9,7 +9,7 @@ export interface AuditionRequest {
   sha256: string;
   document: WorkspaceState['active'];
   voiceRange?: [number,number];
-  review?: { at: number; origin?: number };
+  review?: { at: number; origin?: number; through?: number };
 }
 
 export interface LoadedAudition {
@@ -39,11 +39,16 @@ export function parseAuditionLink(search: string): AuditionRequest | undefined {
   if (query.has('review')) {
     const at = query.get('at') ?? '0';
     const origin = query.get('origin');
+    const through = query.get('through');
+    const measure = /^[1-9][0-9]{0,3}$/;
     if (document !== 'arrangement' || focus.length || query.get('review') !== '1' ||
-        ['review','at','origin'].some(name => query.getAll(name).length > 1) ||
-        !/^[0-9]{1,6}(?:[.][0-9]{1,9})?$/.test(at) || (origin !== null && !/^[1-9][0-9]{0,3}$/.test(origin)))
+        ['review','at','origin','through'].some(name => query.getAll(name).length > 1) ||
+        !/^[0-9]{1,6}(?:[.][0-9]{1,9})?$/.test(at) || (origin !== null && !measure.test(origin)) ||
+        (through !== null && (!origin || !measure.test(through) || Number(through) < Number(origin))))
       throw new Error('请使用有效的听评谱和起始拍。');
-    return {filename, sha256, document, review: {at: Number(at), origin: origin ? Number(origin) : undefined}};
+    return { filename, sha256, document, review: {
+      at: Number(at), origin: origin ? Number(origin) : undefined, through: through ? Number(through) : undefined,
+    } };
   }
   if (!focus.length) return { filename, sha256, document };
   const match=/^([1-9]\d{0,3})-([1-9]\d{0,3})$/.exec(focus[0]);
@@ -95,7 +100,7 @@ export async function loadAudition(request: AuditionRequest, signal: AbortSignal
   if (request.review) {
     const p = workspace.arrangement;
     if (!p || request.review.at >= p.measures * p.timeSignature[0] * 4 / p.timeSignature[1] ||
-        (request.review.origin && request.review.origin > workspace.source.measures))
+        (request.review.through ?? request.review.origin ?? 0) > workspace.source.measures)
       throw new Error('听评位置超出了这份编配。');
   }
   const release = () => {

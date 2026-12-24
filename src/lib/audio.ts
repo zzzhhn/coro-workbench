@@ -410,6 +410,9 @@ export class PlaybackEngine {
   private nextClick = 0;
   private anchorBeat = 0;
   private anchorTime = 0;
+  // The scheduler moves its anchor on each wrap, before the device finishes
+  // playing the previous pass. Keep the start of this transport separately.
+  private audibleStart = { time: 0, beat: 0 };
   private clock!: ReturnType<typeof scoreClock>;
   private beat = 0;
   private playing = false;
@@ -440,9 +443,14 @@ export class PlaybackEngine {
     const time = stamp?.performanceTime && stamp.contextTime && Math.abs(now - stamp.performanceTime) < 1000
       ? Math.min(context.currentTime, stamp.contextTime + (gesture - stamp.performanceTime) / 1000)
       : context.currentTime - (now - gesture) / 1000;
-    const elapsed = Math.max(0, time - this.anchorTime);
-    const beat = this.clock.beat(this.clock.seconds(this.anchorBeat) + elapsed);
-    return Math.min(beat, options.loop ? options.loopEnd : options.stopAt ?? project.measures * quarterBeats(project));
+    const elapsed = Math.max(0, time - this.audibleStart.time);
+    let seconds = this.clock.seconds(this.audibleStart.beat) + elapsed;
+    if (options.loop) {
+      const start = this.clock.seconds(options.loopStart);
+      const end = this.clock.seconds(options.loopEnd);
+      if (seconds >= end && end > start) seconds = start + (seconds - end) % (end - start);
+    }
+    return Math.min(this.clock.beat(seconds), options.stopAt ?? project.measures * quarterBeats(project));
   }
   private emit() {
     let peak = 0;
@@ -630,6 +638,7 @@ export class PlaybackEngine {
     this.anchorBeat = this.beat;
     const preRoll = options.countIn && options.mode === 'score' ? quarterBeats(project) : 0;
     this.anchorTime = context.currentTime + 0.065 + (preRoll * 60) / project.tempo;
+    this.audibleStart = { time: this.anchorTime, beat: this.anchorBeat };
     if (preRoll)
       for (let i = 0; i < preRoll; i += metronomeGrid(project).step)
         this.track([
@@ -820,6 +829,7 @@ export class PlaybackEngine {
     this.prepareEvents(this.project);
     this.anchorTime = now;
     this.beat = this.anchorBeat = beat;
+    this.audibleStart = { time: now, beat };
     this.resetIndex();
     this.tick();
   }

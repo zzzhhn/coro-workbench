@@ -83,7 +83,7 @@ export default function ListeningReview({
   onExit,
 }: Props) {
   const timeline = useMemo(
-    () => listeningTimeline(project, source, pack?.review?.origin),
+    () => listeningTimeline(project, source, pack?.review?.origin, pack?.review?.through),
     [project, source, pack],
   );
   const { marks, state: storage, score, add, revise, retry } = useListeningLog(project, pack?.sha256);
@@ -142,8 +142,9 @@ export default function ListeningReview({
   }
   function go(mark: ListeningMark, replay?: 'once' | 'loop') {
     const { point, id } = mark;
+    setNotice('');
     setCurrent(id);
-    if (narrow()) setPanel(false);
+    if (narrow() && replay) setPanel(false);
     if (!replay) seek(point.beat, false, point.partIds[0]);
     else if (phrase?.id === id && clip?.loop === (replay === 'loop'))
       seek(point.beat, false, point.partIds[0]);
@@ -229,6 +230,17 @@ export default function ListeningReview({
   useEffect(() => {
     if (!active) setClip(undefined);
   }, [active]);
+  // A pin may refer to an older entry far down a long list. Reveal its
+  // actions without scrolling the music or moving keyboard focus.
+  useEffect(() => {
+    const journal = list.current;
+    if (!panel || !journal || !current) return;
+    const row = journal.querySelector<HTMLElement>('li[data-current=true]');
+    if (!row) return;
+    const area = journal.getBoundingClientRect();
+    const box = row.getBoundingClientRect();
+    if (box.top < area.top || box.bottom > area.bottom) journal.scrollTop += box.top - area.top;
+  }, [current, panel]);
 
   return (
     <main className="listening-review" aria-label="看谱听评" data-log={panel}>
@@ -499,7 +511,13 @@ export default function ListeningReview({
             aria-keyshortcuts={key}
             title={'标记' + listeningKeys[key]}
             aria-label={'标记' + listeningKeys[key] + ' ' + key}
-            onClick={(event) => flag(key, event.timeStamp)}
+            onPointerDown={(event) => {
+              if (event.button === 0) flag(key, event.timeStamp);
+            }}
+            onClick={(event) => {
+              // Keyboard/assistive activation has no preceding pointer press.
+              if (event.detail === 0) flag(key, event.timeStamp);
+            }}
           >
             <kbd>{key}</kbd>
             <span>{listeningKeys[key]}</span>

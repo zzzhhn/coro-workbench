@@ -44,11 +44,8 @@ export interface ListeningChange {
 }
 export type ListeningMark = ListeningChange & { point: ListeningPoint };
 
-/** Audition imports randomize project IDs. Use their verified pack digest;
- * personal/edited scores get a separate identity, independent of faders. */
-export async function listeningKey(p: ScoreProject, pack?: string) {
-  if (pack) return pack;
-  const data = [
+function sheet(p: ScoreProject) {
+  return JSON.stringify([
     p.id,
     p.timeSignature,
     p.tempo,
@@ -56,11 +53,28 @@ export async function listeningKey(p: ScoreProject, pack?: string) {
     p.key,
     sourceMeasureNumbers(p),
     p.parts.map(({ id, name, role, notes, symbols }) => [id, name, role, notes, symbols]),
-  ];
-  return assetDigest(new TextEncoder().encode(JSON.stringify(data)));
+  ]);
 }
 
-export function listeningTimeline(p: ScoreProject, source: ScoreProject, origin?: number) {
+/** Fader, solo and mute edits replace the project without changing the notes.
+ * An edited pitch, changed lyric or cut, in contrast, needs its own journal. */
+export function sameListeningScore(p: ScoreProject, initial?: ScoreProject) {
+  return !!initial && (p === initial || (p.id === initial.id && sheet(p) === sheet(initial)));
+}
+
+/** Audition imports randomize project IDs. Use their verified pack digest;
+ * personal/edited scores get a separate identity, independent of faders. */
+export async function listeningKey(p: ScoreProject, pack?: string) {
+  if (pack) return pack;
+  return assetDigest(new TextEncoder().encode(sheet(p)));
+}
+
+export function listeningTimeline(
+  p: ScoreProject,
+  source: ScoreProject,
+  origin?: number,
+  through = source.measures,
+) {
   const clock = scoreClock(p);
   const length = beatsPerBar(p),
     end = p.measures * length;
@@ -76,7 +90,7 @@ export function listeningTimeline(p: ScoreProject, source: ScoreProject, origin?
     const sourceBar = mapped && mapped > 0 && mapped <= source.measures ? mapped : null;
     const sameMeter = source.timeSignature.join() === p.timeSignature.join();
     const sourceSeconds =
-      recording && sourceBar && sameMeter
+      recording && sourceBar && sameMeter && sourceBar <= (recording.alignedThroughBar ?? Infinity)
         ? (recording.offsetSeconds ?? 0) +
           (((sourceBar - 1) * length + local) * 60) / (recording.tempo ?? source.tempo)
         : null;
@@ -85,7 +99,10 @@ export function listeningTimeline(p: ScoreProject, source: ScoreProject, origin?
       bar: index + 1,
       beatInBar: 1 + local / unit,
       sourceBar,
-      referenceBar: origin && sameMeter && sourceBar && sourceBar >= origin ? sourceBar - origin + 1 : null,
+      referenceBar:
+        origin && sameMeter && sourceBar && sourceBar >= origin && sourceBar <= through
+          ? sourceBar - origin + 1
+          : null,
       sourceSeconds:
         sourceSeconds !== null && sourceSeconds >= 0 && sourceSeconds < (recording?.duration ?? Infinity)
           ? sourceSeconds
