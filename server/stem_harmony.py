@@ -212,7 +212,7 @@ def resolve_accompaniment(directory, events, grid, duration, check=lambda: None)
                               for s in spectra.values()):
             return events, [], dict(version=VERSION, status='missing_or_unaligned')
         line = [e for e in events if not e['isDrum'] and 32 <= e['program'] <= 39]
-        extra = exposed_bass(spectra, line, 60/bpm, check)
+        extra = exposed_bass(spectra, line, 60/bpm, check, offset=offset)
         bass = [dict(midi=e['midi'], start=(e['start']-offset)*bpm/60,
                      duration=(e['end']-e['start'])*bpm/60) for e in line+extra]
         chords, report = analyze_accompaniment(directory, [dict(role='bass', notes=bass)],

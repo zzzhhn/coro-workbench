@@ -44,7 +44,90 @@ def _tones(bank, ref, beat):
                    pairedFrames=int(paired.sum()))
 
 
-def exposed_bass(spectra, bass, beat, check):
+def _plucks(bank, ref, beat, offset, a, b):
+    """Look for the bottom string of a repeatedly struck chord, including
+    voicings above the sustained-bass band. A beat is only a search window:
+    measure BOTH the rise and the end of each sound on the stem clock.
+    """
+    step = beat * FPS
+    radius = max(2, round(.14 * step))
+    first = int(np.ceil((a - offset) / beat - .12))
+    last = int(np.ceil((b - offset) / beat))
+    for i in range(first, last):
+        at = round((offset + i * beat) * FPS)
+        x, y = at - radius, at + round(.45 * step)
+        if x < 1 or y > len(bank):
+            continue
+        front = bank[at:y]
+        weight = front.mean(axis=0)
+        # Require one clear bottom under the arpeggio. In particular, a
+        # weak harmonic of a note below it cannot stand in for the bass.
+        active = np.flatnonzero(weight >= max(.13 * ref, .45 * weight.max()))
+        if not len(active) or active[0] + BASE > 55:
+            continue
+        k = int(active[0])
+        if k and weight[:k].max() > .45 * weight[k]:
+            continue
+        levels = bank[:, k]
+        rise = levels[x:at+radius+1] - levels[x-1:at+radius]
+        start = x + int(rise.argmax())
+        peak = levels[start:y].max()
+        if (start/FPS < a or peak < .22 * ref or rise.max() < .16 * peak or
+                np.min(levels[x-1:start]) > .53 * peak):
+            continue
+        stop = min(round((offset + (i+1)*beat) * FPS), int(b*FPS), len(bank))
+        quiet = np.flatnonzero(levels[start:stop] < max(.08*ref, .2*peak))
+        if len(quiet):
+            stop = start + int(quiet[0])
+        if stop-start < max(4, .34*step):
+            continue
+        body = bank[start:stop]
+        distance = np.arange(bank.shape[1]) - k
+        higher = (distance >= 3) & ~np.isin(distance, PARTIALS)
+        strong = body[:, higher] >= np.maximum(.06*ref, .12*body.max(axis=1))[:, None]
+        colors = sum(strong[:, distance[higher] % 12 == j].any(axis=1) for j in range(12))
+        paired = int((colors >= 2).sum())
+        if paired < max(2, (stop-start)*.14):
+            continue
+        yield dict(start=start/FPS, end=stop/FPS, midi=k+BASE, pairedFrames=paired,
+                   velocity=round(min(.78, .49+.48*float(np.median(levels[start:stop]))/ref), 3))
+
+
+def _picked_phrases(spectra, ref, beat, offset, starts, stops, classes, sustained, check):
+    # A detached string can disappear from the bass stem for many bars.
+    # Require a run of re-attacks with real pitch changes, not an isolated
+    # low note, the top of a held chord or a guessed continuation of a vamp.
+    size = min(map(len, spectra.values())) / FPS
+    for a, b in zip([0., *stops], [*starts, size]):
+        if b-a < 7*beat:
+            continue
+        check()
+        phrases = []
+        for role, bank in spectra.items():
+            group = []
+            for n in _plucks(bank, ref, beat, offset, a, b):
+                if (not group or n['start']-group[-1]['start'] > 2.3*beat
+                        or abs(n['midi']-group[-1]['midi']) > 12):
+                    group = []
+                    phrases.append(group)
+                if group:
+                    group[-1]['end'] = min(group[-1]['end'], n['start'])
+                group.append(dict(n, program=33, isDrum=False, sourceId=role,
+                                  evidenceOrigins=[VERSION], articulationEvidence='repeated-pluck'))
+        for group in phrases:
+            start, end = group[0]['start'], group[-1]['end']
+            if (len(group) < 8 or (len(group)-1)*beat < .65*(group[-1]['start']-start)
+                    or len({n['midi'] % 12 for n in group} & classes) < 2):
+                continue
+            if any(other[0]['sourceId'] != group[0]['sourceId'] and len(other) >= 3
+                   and other[0]['start'] < end and other[-1]['end'] > start for other in phrases):
+                continue
+            for note in group:
+                if not any(n['start'] < note['end'] and n['end'] > note['start'] for n in sustained):
+                    yield note
+
+
+def exposed_bass(spectra, bass, beat, check, *, offset=0.):
     """Return complete, unambiguous phrases adjacent to a known bass line."""
     if (len(bass) < 6 or not spectra or not .3 <= beat <= 1.2
             or any(e.get('sourceId') != 'bass' or e.get('evidenceOrigins') != [PERIODIC] for e in bass)):
@@ -86,7 +169,8 @@ def exposed_bass(spectra, bass, beat, check):
                for _, _, other in phrases):
             continue
         results.extend(group)
-    return sorted(results, key=lambda n: n['start'])
+    picked = list(_picked_phrases(spectra, ref, beat, offset, starts, stops, classes, results, check))
+    return sorted(results + picked, key=lambda n: n['start'])
 
 
 def write_low_voice(events, grid, duration, notes, audit):

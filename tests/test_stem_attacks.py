@@ -88,6 +88,28 @@ def test_two_bright_bands_need_recurring_decay_not_just_a_loud_transient(tmp_pat
         assert [e['start'] for e in events if e['midi'] == 38] == pytest.approx(accents, abs=.025)
 
 
+@pytest.mark.parametrize('count, noise, decay, expected', [
+    (8, .08, 11, True), (2, .08, 11, False), (8, 0, 11, False),
+    (8, .08, 1, False), (8, .08, 90, False),
+])
+def test_ringing_snare_needs_a_recurring_noise_tail_and_shell(tmp_path, count, noise, decay, expected):
+    # The shell dominates the noisy head of the snare, even in the low band.
+    # No regular beat grid, and no stroke in the long gap.
+    t = np.arange(round(RATE * .28)) / RATE
+    tone = lambda hz: np.sin(2 * np.pi * hz * t)
+    body = .3 * tone(184) + .16 * tone(78)
+    burst = noise * (tone(1280) + tone(6230))
+    audio = np.zeros(RATE * 5)
+    for at in ATTACKS[:count]:
+        i = round(at * RATE)
+        audio[i:i+len(t)] = (body + burst) * np.exp(-decay * t)
+    path = tmp_path / 'drums.wav'
+    sf.write(path, audio, RATE)
+    hits, _ = resolve_hits([], path, from_stem=True)
+    assert [e['start'] for e in hits if e['midi'] == 38] == pytest.approx(ATTACKS if expected else [], abs=.025)
+    assert not any(e['midi'] in KICK for e in hits)
+
+
 def varied_kit(tmp_path, bpm, *, decay=14, subdivisions=7, clicks=8, hats=7, offset=0):
     beat = 60/bpm
     audio = np.zeros(round(20*beat*RATE))

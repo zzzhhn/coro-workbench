@@ -110,7 +110,27 @@ def _noisy_attack(bands, frame, peak, relative, rise):
     return pitch, (mid, top, *np.clip(decay, 0, 28))
 
 
-def _repeated_noise(hits, report):
+def _ringing_shell(bands, frame, peak, relative, rise):
+    """A snare with a pitched shell: body and wires ring and decay together.
+
+    A kick loses the high bands almost immediately. A tom can have a long
+    shell, but no independent bright tail. Require both and a clean release.
+    """
+    if (frame + 28 > len(bands) or peak[1:].min() < -60 or relative[1:].min() < -7
+            or rise[1:].min() < 12 or peak[1] < peak[0]):
+        return
+    tail = np.median(bands[frame+9:frame+18], axis=0)
+    drop = peak[1:] - tail[1:]
+    # One band may still be swelling during the first 70 ms.
+    if tail[1] < tail[0] + 2 or np.median(drop) < 1 or min(drop) < -2 or max(drop) > 12:
+        return
+    release = tail[1:] - np.median(bands[frame+20:frame+28, 1:], axis=0)
+    if min(release) < 3:
+        return
+    return 38, (*relative[1:], *drop)
+
+
+def _repeated_noise(hits, report, reason='repeated_noise_decay'):
     for pitch in (38, 42):
         group = [(f, x) for f, (m, x) in hits if m == pitch]
         if len(group) < 4:
@@ -121,7 +141,7 @@ def _repeated_noise(hits, report):
             if count < 4:
                 continue
             start = round((frame-2)/FPS, 4)
-            report['recovered'].append(dict(seconds=start, midi=pitch, reason='repeated_noise_decay',
+            report['recovered'].append(dict(seconds=start, midi=pitch, reason=reason,
                                             otherAttacks=int(count)-1))
             yield dict(start=start, end=start+.01, midi=pitch, program=128, isDrum=True,
                        velocity=.65, evidenceOrigins=[STEM_PROPOSAL_VERSION])
@@ -253,7 +273,7 @@ def _quiet_divisions(events, bands, floor, grid, report, check):
 def _propose_stem_attacks(bands, ref, floor, report, check, grid):
     """Seed only well-supported kick, snare and hat candidates from stem attacks."""
     peaks, _ = _attacks(bands, floor)
-    candidates, bodies, noise = [], [], []
+    candidates, bodies, noise, shells = [], [], [], []
     for frame in peaks:
         check()
         peak = bands[frame-3:frame+7].max(axis=0)
@@ -267,6 +287,10 @@ def _propose_stem_attacks(bands, ref, floor, report, check, grid):
                 or rise[band] < 9 or weight[band] - weight[runner_up] < 4):
             # Reconsider only undecided hits. Require multiple independent
             # examples of the same attack and decay elsewhere in the stem.
+            shell = _ringing_shell(bands, frame, peak, relative, rise)
+            if shell:
+                shells.append((frame, shell))
+                continue
             if {band, runner_up} == {2, 3}:
                 observed = _noisy_attack(bands, frame, peak, relative, rise)
                 if observed:
@@ -287,6 +311,7 @@ def _propose_stem_attacks(bands, ref, floor, report, check, grid):
                                    for e in bodies)
         candidates.extend(bodies)
     candidates.extend(_repeated_noise(noise, report))
+    candidates.extend(_repeated_noise(shells, report, 'ringing_shell'))
     _stroke_colours(peaks, candidates, bands, floor, report, check)
     _quiet_divisions(candidates, bands, floor, grid, report, check)
     return sorted(candidates, key=lambda e: e['start'])
