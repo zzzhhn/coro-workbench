@@ -10,6 +10,7 @@ import { mouthColor, MOUTH_RATE, spokenAttack, vocalStroke } from './vocalPercus
 import { speakRhythm, SPEECH_RATE } from './spokenVoice';
 import { carryVowels, mouthAttack, POP_LOOP, popEnvelope, popSample, vowelShape } from './popVoice';
 import { onsetPreviewEnvelope, type OnsetPreviewClip } from './onsetPreview';
+import { connectVowelTurns, turnEnvelope } from './vowelTurns';
 
 type Context = AudioContext | OfflineAudioContext;
 type Bank = Record<string, string>;
@@ -107,9 +108,11 @@ function sampleFor(part: ScorePart, midi: number, lyric?: string): [string, numb
   return part.instrument === 'pop_voice' ? popSample(part.role, midi, lyric) : [bankFor(part), midi];
 }
 
-function soundingNotes(project: ScoreProject, part: ScorePart) {
+function soundingNotes(project: ScoreProject, part: ScorePart, joinTurns = true) {
   const events = performanceNotes(part, project.tempo, project.measures * quarterBeats(project), project.key);
-  return part.instrument === 'pop_voice' ? carryVowels(events) : events;
+  if (part.instrument !== 'pop_voice') return events;
+  const sung = carryVowels(events);
+  return joinTurns ? connectVowelTurns(project, part, sung) : sung;
 }
 
 export function metronomeGrid(project: Pick<ScoreProject, 'timeSignature'>): {
@@ -296,6 +299,7 @@ function scheduleNote(
   const clamped = Math.max(21, Math.min(108, root));
   source.buffer = buffer;
   source.playbackRate.value = Math.pow(2, (note.midi - clamped) / 12);
+  onset ??= turnEnvelope(note, offsetSeconds, duration);
   if (onset?.length) {
     source.detune.setValueAtTime(onset[0].cents, time);
     for (const point of onset) source.detune.linearRampToValueAtTime(point.cents, time + point.seconds);
@@ -1013,7 +1017,8 @@ export async function renderOnsetPreviewBuffers(project: ScoreProject, part: Sco
     written: new OfflineAudioContext(1, frames, sampleRate),
     measured: new OfflineAudioContext(1, frames, sampleRate),
   };
-  const notes = soundingNotes(project, part)
+  // This comparison addresses individual note IDs, including either side of a turn.
+  const notes = soundingNotes(project, part, false)
     .filter(note => note.midi !== null && note.start < clip.to && note.start + note.duration > clip.from);
   const needed = new Map<string, [string, number]>();
   for (const note of notes) {

@@ -28,6 +28,23 @@ function arrange(s: ScoreProject, transpose = 0) {
   return generateRecommendedVersion(s, { ...opts, transpose }).project;
 }
 
+it('preserves source identities across a measured vowel turn when assigning new Solo IDs', () => {
+  const p = ballad();
+  p.parts[0].id = 'game-vocals';
+  const [a, b] = p.parts[0].notes;
+  a.slurTo = b.id = a.id + '-turn';
+  p.source.analysis!.leadEventAnchors = {
+    version: 'lead-event-anchors-1', partId: 'game-vocals', uploadSha256: 'a'.repeat(64),
+    notes: [a, b].map((n, i) => ({ noteId: n.id, midi: n.midi!, startMs: i*410, endMs: (i+1)*410 })),
+  };
+  const saved = structuredClone(p);
+  const [head, tail] = arrange(p).parts[0].notes;
+  expect(head.id).not.toBe(a.id);
+  expect(head.slurTo).toBe(tail.id);
+  expect([head.sourceRef, tail.sourceRef]).toEqual([a.id, b.id]);
+  expect(p).toEqual(saved);
+});
+
 it.each([0, 3])('opens an upper line after the lead attack in a fast text over slow chords (%i)', shift => {
   const p = ballad(), saved = structuredClone(p);
   const score = arrange(p, shift);

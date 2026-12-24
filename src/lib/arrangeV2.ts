@@ -314,6 +314,17 @@ export function arrangeV2(source: ScoreProject, options: ArrangementOptions, sup
     range: vocalPitchRange(leadNotes),
   };
   relinkCopiedMelody(lead.notes, solo.notes, new Map(solo.notes.map((n, i) => [n.id, leadNotes[i].id])));
+  // Solo has fresh IDs. Retain the exact recording event for the sampler;
+  // matching by time or pitch later is ambiguous after cuts and handoffs.
+  const anchors = source.source.analysis?.leadEventAnchors;
+  if (source.source.kind === 'audio' && anchors?.version === 'lead-event-anchors-1' &&
+      anchors.partId === lead.id && Array.isArray(anchors.notes)) {
+    const ids = new Set(anchors.notes.map(n => n?.noteId));
+    for (const [i, n] of solo.notes.entries()) {
+      const id = leadNotes[i].id;
+      if (n.origin === 'transcribed' && n.sourceRef === undefined && ids.has(id)) n.sourceRef = id;
+    }
+  }
   const finish = (key: 'S' | 'A' | 'T' | 'B'): ScorePart => {
     const voice = VOICES[key];
     const sorted = drafts[key].sort((a, b) => a.start - b.start).map((note, index, list) => ({ ...note, duration: Math.min(note.duration, (list[index + 1]?.start ?? total) - note.start) })).filter((note) => note.duration > EPS);
