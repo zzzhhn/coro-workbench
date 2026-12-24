@@ -338,6 +338,21 @@ export interface SourceInfo {
         accents: Array<VocalAnchor & { velocity: number; sourceStartMs: number; sourceEndMs: number; pitches: number[] }>;
       }>;
     };
+    /** A measured loop before any tune. No inferred note or chord is a source event. */
+    openingTexture?: {
+      version: 'exposed-loop-1';
+      backingPartId: string;
+      backing: VocalAnchor[];
+      bpm: number;
+      offsetSeconds: number;
+      start: number;
+      end: number;
+      attacks: number[];
+      leadShare: number;
+      pitchedShare: number;
+      repeatDistance: number;
+      contrast: number;
+    };
     /** Repeated vocal attacks heard under the opening. Rhythm only. */
     openingRhythm?: {
       version: 'opening-rhythm-1';

@@ -2,6 +2,7 @@ import { hasSyllablePhrasing, relayLead } from './leadRelay';
 import { currentUpperTurns, currentVocalLayers, octaveLeads, vocalAnchorsMatch } from './independentVocals';
 import { recordingBasis } from './recordingArrangement';
 import { writeDetachedChords } from './recordingComping';
+import { singOpening } from './sungOpening';
 import { spreadUnderMelody } from './recordingVoicing';
 import { scoreClock } from './scoreClock';
 import type { NoteEvent, ScorePart, ScoreProject } from './types';
@@ -603,8 +604,9 @@ export function writeRecordingParts(source: ScoreProject, p: ScoreProject, prote
   const first = Math.min(...lead.notes.map(n => n.start));
   const cue = openingLine(source, p, first, protectedSpans);
   if (options.difficulty === 'easy' || p.tempo < 78 || p.tempo > 156) return;
+  const composed = singOpening(source, p, cue?.[0]?.start ?? first, protectedSpans);
   if (cue) {
-    pickup(source, p, cue, protectedSpans);
+    if (!composed) pickup(source, p, cue, protectedSpans);
     openingRhythm(source, p, first, protectedSpans);
   }
   if (!band.bass) return;

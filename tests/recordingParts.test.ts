@@ -121,6 +121,34 @@ function withPickup() {
 }
 
 describe('Scoring the voice and the band from a recording', () => {
+  it.each(['heard','clock','pitch','human','lyric','chord','bass','missing'])('composes before an exposed loop only with current evidence: %s', mode => {
+    const source = withPickup();
+    const backing = source.parts[1];
+    const analysis = source.source.analysis!;
+    analysis.openingTexture = {
+      version:'exposed-loop-1', start:0, end:8, backingPartId:backing.id, bpm:source.tempo,
+      backing:structuredClone(backing.notes), offsetSeconds:0, attacks:[.5,1.5,2.5,3.5,4.5,5.5,6.5,7.5],
+      leadShare:.03, pitchedShare:.34, repeatDistance:1.5, contrast:5,
+    };
+    if(mode==='clock') analysis.openingTexture.offsetSeconds = .25;
+    if(mode==='pitch') backing.notes[2].midi!++;
+    if(mode==='human') analysis.openingTexture.leadShare = .8;
+    if(mode==='lyric') backing.notes[3].lyric = 'wait';
+    if(mode==='chord') source.chords.unshift({...source.chords[0],start:0});
+    if(mode==='bass') source.parts[2].notes.unshift({...source.parts[2].notes[0],id:'extra',start:4});
+    if(mode==='missing') delete analysis.openingTexture;
+    const original=structuredClone(source);
+    const result=arrange(source);
+    expect(source).toEqual(original);
+    const bloom=choir(result).filter(n=>n.id.startsWith('bloom-'));
+    if(mode!=='heard') {expect(bloom).toHaveLength(0);return;}
+    expect(bloom.length).toBeGreaterThan(6);
+    expect(bloom.every(n=>n.origin==='arranged' && !n.sourceRef && n.start+n.duration<=8)).toBe(true);
+    expect(result.parts.filter(p=>p.role==='lead').flatMap(p=>p.notes).some(n=>n.start<8)).toBe(false);
+    expect(choir(result).filter(n=>n.id.startsWith('opening-')).map(n=>n.sourceRef)).toEqual(source.parts[4].notes.map(n=>n.id));
+    expect(validateProject(result)).toEqual([]);
+  });
+
   it.each([96, 108, 148])('fits two clipped plucks into a single bass voice at %s BPM', tempo => {
     const source = recording(tempo);
     source.source.analysis!.quality!.syllableVersion = 'vocal-syllables-1';
