@@ -8,12 +8,14 @@ from collections import defaultdict
 
 import numpy as np
 
-from .lead_recovery import _rows, _rms
+from .lead_recovery import _empty_runs, _rows, _rms
 from .backing_spectrum import BASE, TOP, pitch_at, sustained_100hz
 
 VERSION = 'refrain-switch-1'
 OVERLAP_VERSION = 'overlapping-refrain-1'
 RELAY_VERSION = 'held-vowel-relay-1'
+ECHO_VERSION = 'vocal-echo-1'
+CALL_VERSION = 'ensemble-call-1'
 
 
 def _matches(rows, events, tolerance):
@@ -434,6 +436,114 @@ def _relay_entry(current, line, cue):
     return line, None
 
 
+def _echoes(rows, current, isolated, backing, mix, solo, partner, lead, vocal, recording, beat):
+    """Two distinct statements of a sung call followed by detached echoes.
+
+    A delay can be present in the mix but almost absent from the centre
+    stem. Transcribe only audible repetitions. In particular, do not keep
+    counting after a fade and do not turn a sustained pad into a response.
+    """
+    keys = {r['note']['id'] for r in rows}
+    guides = _matches(rows, backing, .065)
+    front = _matches(current, isolated, .065)
+    if len(guides) < 4 or len(front) < 2:
+        return
+    answers = []
+    ends = [r['end'] for r in current]
+
+    def heard(row, other):
+        a, b = row['start'], row['end']
+        if any(c['time'][0] > a+.015 or c['time'][-1] < b-.015 for c in (mix, other)):
+            return False
+        t = np.arange(a, b, .01)
+        def agrees(c):
+            return abs(pitch_at(c, t) - row['midi']) < .8
+        witness = agrees(mix) & agrees(other)
+        return witness.mean() >= .45 and sustained_100hz(witness, .06)
+
+    for run in _empty_runs(rows, current, keys, 1.5*beat):
+        if len(run) < 2:
+            continue
+        first = rows[run[0]]
+        i = bisect_left(ends, first['start']+.001)-1
+        if i < 1 or i not in front or i-1 not in front:
+            continue
+        cue, approach = current[i], current[i-1]
+        gap = first['start']-cue['start']
+        if (not .5*beat <= gap <= 1.5*beat or cue['start']-approach['end'] > beat
+                or approach['midi'] == cue['midi'] or cue['note'].get('vocalDelivery')
+                or approach['note'].get('vocalDelivery') or cue['stop'] >= first['note']['start']
+                or _rms(lead, cue['start'], cue['end']) < .5*_rms(vocal, cue['start'], cue['end'])
+                or not heard(cue, solo)):
+            continue
+        echoes = []
+        for index in run:
+            r = rows[index]
+            a, b = r['start'], r['end']
+            level = _rms(vocal, a, b)
+            if (index not in guides or r['midi'] != cue['midi'] or r['note'].get('slurTo')
+                    or not .08 <= b-a <= .8*gap or level < max(1e-4, .1*_rms(recording, a, b))
+                    or _rms(lead, a, b) > .25*level or not heard(r, partner)
+                    or abs(a-cue['start']-(len(echoes)+1)*gap) > min(.12, .18*gap)):
+                break
+            echoes.append(r)
+        if len(echoes) >= 2:
+            answers.append((cue, approach, gap, echoes))
+    for cue, approach, gap, line in answers:
+        for other, initial, step, _ in answers:
+            distance = abs(other['start']-cue['start'])/beat
+            if (distance >= 4 and abs(distance-4*round(distance/4)) < .2 and abs(gap-step) < .15*beat
+                    and cue['midi'] == other['midi'] and approach['midi'] == initial['midi']):
+                yield line, other['start'], cue, approach
+                break
+
+
+def _ensemble_calls(rows, current, backing, cues, mix, partner, lead, vocal, recording, beat):
+    """Look before each answered call for an exposed group statement.
+
+    Both decoders must hear its own notes. Require the same entrance and
+    landing relative to another call, and an earlier solo rendition. A
+    different passing note or chord voicing remains local to the group.
+    """
+    guides = _matches(rows, backing, .065)
+    keys = {r['note']['id'] for r in rows}
+    entries = []
+    for run in _empty_runs(rows, current, keys, .35*beat):
+        if not 2 <= len(run) <= 6 or not guides.issuperset(run):
+            continue
+        line = [rows[i] for i in run]
+        head, tail = line[0], line[-1]
+        cue = next((c for c in cues if 0 <= c['start'] - tail['end'] <= beat), None)
+        if not cue or not beat <= tail['end'] - head['start'] <= 4*beat:
+            continue
+        if len({r['midi'] for r in line}) < 2 or any(r['note'].get('slurTo') or
+                _rms(lead, r['start'], r['end']) > .2 * _rms(vocal, r['start'], r['end']) or
+                _rms(vocal, r['start'], r['end']) < max(1e-4, .15 * _rms(recording, r['start'], r['end']))
+                for r in line):
+            continue
+        times = np.arange(tail['start'], tail['end'], .01)
+        def on_key(c):
+            return abs((pitch_at(c, times)-tail['midi']+6)%12-6) < .65
+        if sustained_100hz(on_key(mix) & on_key(partner), .13):
+            entries.append((line, cue))
+    for line, cue in entries:
+        for other, answer in entries:
+            if other is line or other[-1]['midi'] != line[-1]['midi']:
+                continue
+            offset = cue['start'] - answer['start']
+            if any(abs(line[i]['start'] - other[i]['start'] - offset) > .18*beat for i in (0, -1)):
+                continue
+            example = max((line, other), key=len)
+            if len(example) >= 3 and any(all(
+                    not n['note'].get('vocalDelivery') and n['midi'] == r['midi'] and
+                    abs(n['note']['start'] - start['note']['start'] - r['note']['start'] + example[0]['note']['start']) < .125
+                    for n, r in zip(current[i:i+len(example)], example))
+                    for i, start in enumerate(current) if start['start'] < min(line[0]['start'],other[0]['start'])-4*beat
+                    and i+len(example) <= len(current)):
+                yield line, other[0]['start'], cue
+                break
+
+
 def _receipt(method, line, witness, displaced):
     return dict(method=method, startSeconds=line[0]['start'], endSeconds=line[-1]['end'],
                 witnessSeconds=witness,
@@ -510,4 +620,19 @@ def reconcile_refrain(mixed, selected, isolated, backing, contour, lead, vocal, 
             current, displaced = result
             used.update(int(r['note']['start']//4) for r in line)
             changes.append(_receipt(RELAY_VERSION, line, witness, displaced) | {'cueSeconds': cue['start']})
+        cues = []
+        for line, witness, cue, approach in _echoes(rows, current, alt, backing, contour, isolated_contour,
+                                           backing_contour, lead, vocal, recording, beat):
+            result = _splice(current, line, allow_gap=True)
+            if result and not result[1] and all(r['note']['id'] not in protected for r in line):
+                current = result[0]
+                changes.append(_receipt(ECHO_VERSION, line, witness, []) | {'cueSeconds': cue['start']})
+                cues.append(approach)
+        if len(cues) >= 2:
+            for line, witness, cue in _ensemble_calls(rows, current, backing, cues, contour, backing_contour,
+                                                       lead, vocal, recording, beat):
+                result = _splice(current, line, allow_gap=True)
+                if result and not result[1] and all(r['note']['id'] not in protected for r in line):
+                    current = result[0]
+                    changes.append(_receipt(CALL_VERSION, line, witness, []) | {'cueSeconds': cue['start']})
     return [r['note'] for r in current], [r['clock'] for r in current], changes

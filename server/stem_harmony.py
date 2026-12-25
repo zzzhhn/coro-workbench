@@ -12,10 +12,10 @@ import numpy as np
 
 from .accompaniment_bass import VERSION as LOW_VOICE, exposed_bass
 from .backing_spectrum import BASE, FPS, RATE, _spectrum
-from . import choir_colours
+from . import choir_colours, keyboard_gestures
 from .comping import detached_chords
 from .stem_signal import samples
-from .strummed_harmony import hear_changes
+from .strummed_harmony import hear_changes, strum_attacks
 
 VERSION = 'accompaniment-segments-1'
 NAMES = ('C', 'Db', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B')
@@ -358,13 +358,23 @@ def resolve_accompaniment(directory, events, grid, duration, check=lambda: None)
         if extra:
             report['lowVoice'] = dict(version=LOW_VOICE, measured=len(extra),
                                       stems=sorted({e['sourceId'] for e in extra}), claimsInstrumentTruth=False)
+            if any(n.get('articulationEvidence') == 'piano-attack' for n in extra):
+                keys = keyboard_gestures.measure(spectra, grid, beats, check)
+                if keys:
+                    report['keyboardGestures'] = keys
             picked = {n['sourceId'] for n in extra if n.get('articulationEvidence') == 'repeated-pluck'}
             if picked:
                 check()
-                chords, changes = hear_changes(chords, extra, {k: _chroma(spectra[k]) for k in picked},
+                colours = {k: _chroma(spectra[k]) for k in picked}
+                chords, changes = hear_changes(chords, extra, colours,
                                                 60/bpm, offset)
                 if changes:
                     report.update(strummedColours=changes, segments=len(chords))
+                if len(picked) == 1:
+                    stem, = picked
+                    strokes = strum_attacks(spectra[stem], colours[stem], 60/bpm, offset, beats, check)
+                    if strokes:
+                        report.update(strumAttacks=strokes, strumStem=stem)
         report['detached'] = detached_chords(spectra, line, 60/bpm, check)
         report['colours'] = choir_colours.measure(spectra, grid, beats, check)
         return _dynamics(events, spectra)+extra, chords, {**report, 'used': True}

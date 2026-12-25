@@ -4,7 +4,7 @@ import pytest
 
 from server.backing_spectrum import BASE, FPS, TOP
 from server.stem_harmony import _chroma
-from server.strummed_harmony import hear_changes
+from server.strummed_harmony import hear_changes, strum_attacks
 
 
 def progression(root, bpm, case='plain'):
@@ -44,3 +44,22 @@ def test_repeated_shells_split_a_pedal_without_altering_the_root(root, bpm):
 def test_no_colour_from_a_single_strum_pattern_or_noncoincident_partial(case):
     chords, evidence = progression(48, 100, case)
     assert not evidence and len(chords) == 1 and chords[0]['symbol'] == 'Cm'
+
+
+@pytest.mark.parametrize('beat,key', [(.48, 55), (.6,60), (.78, 65)])
+def test_upper_string_accents_require_real_strokes_even_in_a_steady_section(beat, key):
+    offset = .5
+    peaks = np.zeros((round(FPS * (32*beat + 1)), TOP-BASE+1))
+    for bar in range(8):
+        for at in [0,.75,1.5,2.5,3.5]:
+            t = round((offset+(bar*4+at)*beat)*FPS)
+            if bar != 3 and not (bar == 5 and at == 2.5):
+                peaks[t:t+2, key-BASE:key-BASE+4] = 9
+            peaks[t:t+2, 44-BASE] = 25  # an independent bass is not a strum
+    seen = strum_attacks(peaks, _chroma(peaks), beat, offset, 32, lambda: None)
+    assert 12 not in seen
+    assert seen[4]['offsets'] == [0,.75,1.5,2.5,3.5]
+    assert seen[20]['offsets'] == [0,.75,1.5,3.5]
+    assert len(seen[0]['chroma']) == 12 and max(seen[0]['chroma']) == 100
+    for short in [peaks[:2], peaks*float('nan')]:
+        assert not strum_attacks(short, np.zeros((len(short),12)), beat, offset, 32, lambda: None)

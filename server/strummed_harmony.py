@@ -6,7 +6,51 @@ import math
 
 import numpy as np
 
-from .backing_spectrum import FPS
+from .backing_spectrum import BASE, FPS
+
+
+def strum_attacks(peaks, chroma, beat, offset, beats, check):
+    """Track repeated upper-string strokes independently of the low notes.
+
+    Peaks are already on the recording clock. A neighbour can confirm a
+    subdivision, but cannot supply a missing stroke in a stop or break.
+    """
+    if (not .4 <= beat <= 1.2 or not math.isfinite(offset) or beats < 12 or len(peaks) < FPS
+            or peaks.ndim != 2 or chroma.shape != (len(peaks), 12)
+            or not np.isfinite(peaks).all() or not np.isfinite(chroma).all()):
+        return {}
+    upper = np.sqrt(np.maximum(peaks[:, 55-BASE:], 0))
+    flux = np.linalg.norm(np.maximum(0., upper[2:]-upper[:-2]), axis=1)
+    floor = max(.5, float(np.percentile(flux, 95)) * .34)
+    spans = np.ceil((offset + (np.arange(4*beats+1)-.46) * beat/4) * FPS).astype(int)
+    votes = np.zeros((beats//4, 16))
+    for bar, row in enumerate(votes):
+        if not bar % 16:
+            check()
+        edges = spans[16*bar:16*bar+17]
+        if edges[0] < 2 or edges[-1] > len(peaks):
+            continue
+        for i, (a, b) in enumerate(zip(edges, edges[1:])):
+            row[i] = flux[a-2:b-2].max(initial=0)
+    if len(votes) < 3:
+        return {}
+    # Local maxima across the entire line, including the barline.
+    left, right = np.roll(votes, 1), np.roll(votes, -1)
+    left[0, 0] = right[-1, -1] = 0
+    attacks = (votes >= floor) & (votes >= left) & (votes > right)
+    result = {}
+    for bar, row in enumerate(attacks):
+        near = attacks[max(0, bar-4):bar+5]
+        repeated = np.flatnonzero(row & (near.sum(axis=0) >= max(3, len(near)*.45)))
+        if len(repeated) < 3 or sum(repeated % 4 != 0) < 2:
+            continue
+        a, b = (round((offset+at*beat)*FPS) for at in (bar*4, bar*4+4))
+        energy = chroma[a:b].mean(axis=0)
+        if energy.max() < .5:
+            continue
+        result[bar*4] = dict(version='strum-attacks-1', offsets=(repeated/4).tolist(),
+                             chroma=np.rint(energy/energy.max()*100).astype(int).tolist())
+    return result
 
 
 def _extension(chord, frames):

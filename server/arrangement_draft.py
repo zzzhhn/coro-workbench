@@ -99,7 +99,8 @@ def transcribe_arrangement_draft(directory: Path, project: dict, request: dict, 
     else:
         source['warnings'].append('伴奏和弦证据不足，底稿将这层留空。')
     describe_section(project, section, from_stems=True)
-    bind_colours(project, harmony.pop('colours', None))
+    bind_colours(project, harmony.pop('colours', None), harmony.get('strumAttacks'),
+                 harmony.get('keyboardGestures'))
     cues = comping_cues(harmony, parts, rhythm_audits, grid, chords)
     if cues:
         source['analysis']['comping'] = cues

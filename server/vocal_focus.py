@@ -582,7 +582,8 @@ def resolve_foreground(directory, project, request, status):
             try:
                 revised = vocal_syllables.refine(
                     directory, notes, clock, info['rhythm'], project.get('timeSignature'), mixed_contour,
-                    contour, report, decoded['source']['analysis'][branch.FIELD], status.check_cancelled)
+                    contour, report, decoded['source']['analysis'][branch.FIELD], status.check_cancelled,
+                    isolated=(alt['notes'], alt['details']['timing']))
             except Cancelled:
                 raise
             except (ValueError, OSError, KeyError, TypeError, IndexError):
@@ -594,6 +595,10 @@ def resolve_foreground(directory, project, request, status):
                     report.update(updates)
                     quality = analysis['quality']
                     measured = report['syllables']
+                    if 'sungPhrasing' in updates:
+                        sung = updates['sungPhrasing']
+                        quality.update(sungPhrasingVersion=sung['version'], sungPhraseChanges=len(sung['moves']))
+                        analysis['transforms'].append('核对主唱字头、连唱和滑音，保留原始识别与录音起止。')
                     quality.update(syllableVersion=vocal_syllables.VERSION, syllableChanges=len(measured['changes']),
                                    syllableAddedNotes=measured['added'], syllableRemovedNotes=len(measured['displaced']),
                                    openingNotes=len(opening))
@@ -647,6 +652,24 @@ def resolve_foreground(directory, project, request, status):
             except (OSError, ValueError, KeyError, RuntimeError, TypeError, IndexError):
                 logging.exception('Stereo register evidence unavailable')
                 report['stereoRegisters'] = {'status': 'unavailable'}
+            status.check_cancelled()
+            from . import sung_phrasing
+            try:
+                phrased = sung_phrasing.refine(directory, notes, clock, info['rhythm'], project.get('timeSignature'),
+                                              mixed_contour, contour, report, decoded['source']['analysis'][branch.FIELD],
+                                              status.check_cancelled)
+            except Cancelled:
+                raise
+            except (ValueError, OSError, TypeError, KeyError, IndexError):
+                logging.exception('Elastic phrasing evidence unavailable')
+                report['sungPhrasing'] = {'status': 'unavailable'}
+            else:
+                if phrased:
+                    notes, clock, decisions = phrased
+                    report.update(sungPhrasing=decisions, scoreNotes=len(notes))
+                    analysis['quality'].update(sungPhrasingVersion=sung_phrasing.VERSION,
+                                               sungPhraseChanges=len(decisions['moves']))
+                    analysis['transforms'].append('按人声的起音、元音落点和同段节拍核对连音，保留原始识别与两套时钟。')
             status.check_cancelled()
             try:
                 # Never fill a withheld attack. Check both decodes, including

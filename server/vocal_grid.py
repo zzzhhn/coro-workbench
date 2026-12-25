@@ -80,7 +80,10 @@ def _features(signal, times, step, check):
     pos = np.rint((times + .02) * FPS).astype(int)[:, None]
     search = np.clip(pos + np.arange(width) - width//2, 0, len(onset)-1)
     peak = search[np.arange(len(times)), onset[search, 0].argmax(axis=1)] / FPS
-    return np.column_stack((edge, body)), timbre, peak
+    # The windows around neighbouring beats do not cover every decoder
+    # attack at slow tempi. Retain a single transient channel (5 ms) so a
+    # short consonant between two windows can still veto a note merge.
+    return np.column_stack((edge, body)), timbre, peak, onset[:, 0].copy()
 
 
 def _voiced(times, step, track):
@@ -127,7 +130,8 @@ class VocalGrid:
         n = np.sum(self.voiced > 0, axis=2)
         self.core = np.take_along_axis(ordered, (n // 2)[:, :, None], axis=2)[:, :, 0]
         self.core[n < 2] = 0
-        self.curve, self.vowel, self.peak = map(np.array, zip(*(features(self.t, self.step, i) for i in range(3))))
+        curves, vowels, peaks, self.transients = zip(*(features(self.t, self.step, i) for i in range(3)))
+        self.curve, self.vowel, self.peak = map(np.array, (curves, vowels, peaks))
         self.activity = self.curve[:, :, 0]
         self.novel = np.linalg.norm(np.diff(self.vowel, axis=1, prepend=self.vowel[:, :1]), axis=2)
 
