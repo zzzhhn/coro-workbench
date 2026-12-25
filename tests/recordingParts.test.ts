@@ -38,6 +38,22 @@ it('carries a common vowel through the chord change but respects the breath and 
   expect(alto.notes).toEqual([tone(2, 3, 'oo'), tone(5.5, 1), tone(6.5, 1, 'dm')]);
 });
 
+it('keeps neighbouring vowels in the same register on a locked replay', () => {
+  const s = recording();
+  const p = arrange(s);
+  const v = p.parts.find(part => part.id === 'voice-s')!;
+  const note = v.notes.find(n => n.start >= 8 && n.start < 12)!;
+  note.origin = 'manual';
+  note.lyric = 'stay';
+  p.arrangement!.locks = [{first: 3, last: 3}];
+  const before = structuredClone(p);
+  const next = generateArrangementVersion(s, p.arrangement!.options, p);
+  expect(p).toEqual(before);
+  expect(next.project.parts.find(part => part.id === v.id)!.notes).toContainEqual(note);
+  expect(musicalContent(next.project)).toEqual(musicalContent(before));
+  expect(next.identical).toBe(true);
+});
+
 it('trades an octave double for the missing chord tone, not the recorded reply', () => {
   const [reply, alto, tenor] = [72, 64, 60].map((midi, i) => ({
     id: 'n' + i, midi, start: 0, duration: 2, velocity: .6,

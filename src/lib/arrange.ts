@@ -34,7 +34,7 @@ import { scoreClock } from './scoreClock';
 import { arrangeV2 as arrangeSoloSatb } from './arrangeV2';
 import { arrangeSourceChant } from './arrangeSourceChant';
 import { compactSourceInterludes, type InterludeContext } from './arrangeSourceInterludes';
-import { applyFormCuts, remapFormSections } from './arrangementForm';
+import { applyFormCuts, remapFormSections, type FormCut } from './arrangementForm';
 import { harmonyNoteDuration, minimumHarmonySeconds, planHarmonySlots } from './harmonyRhythm';
 import { upperMelody } from './arrangementAdvisor';
 import { relinkCopiedMelody } from './noteConnections';
@@ -536,7 +536,7 @@ export function arrangeIndependentParts(source: ScoreProject, options: Arrangeme
     ...interludeContext, protectedSpans: [...(interludeContext?.protectedSpans ?? []), ...protectedSpans],
   } : interludeContext;
   const draft = arrangeMaterial(material, leadPartId === options.leadPartId ? options : { ...options, leadPartId },
-    context, protectedSpans.length ? source : material);
+    context, protectedSpans.length ? source : material, protectedSpans);
   if (options.ensemble?.Solo === 2 && options.preset === 'solo-satb' && options.engine !== 'written-choir') {
     const prior = new Set(inspectArrangement(draft).warnings);
     relayLead(draft);
@@ -588,7 +588,7 @@ export function reuniteDivisi(input: ScoreProject, betweenLeads = false) {
 }
 
 function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, interludeContext: InterludeContext | undefined,
-  formSource: ScoreProject): ScoreProject {
+  formSource: ScoreProject, withheldLead: FormCut[]): ScoreProject {
   if (options.engine === 'written-choir') {
     const copy = arrangeWrittenChoir(source, options);
     copy.arrangement!.report = { ...inspectArrangement(copy), changes: copy.arrangement!.report.changes };
@@ -631,7 +631,9 @@ function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, inte
     }
     if (prior) {
       for (const warning of inspectArrangement(project).warnings) prior.add(warning);
-      voiceDividedVowels(project, interludeContext?.protectedSpans);
+      // A version lock is restored per singer after voicing. Removing it
+      // here changes the chord choices on either side of an accepted bar.
+      voiceDividedVowels(project, withheldLead);
       writeRecordingParts(source, project, interludeContext?.protectedSpans);
       const { report } = project.arrangement!;
       const inspection = inspectArrangement(project);
