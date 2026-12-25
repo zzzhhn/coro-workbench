@@ -631,7 +631,7 @@ function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, inte
     }
     if (prior) {
       for (const warning of inspectArrangement(project).warnings) prior.add(warning);
-      voiceDividedVowels(project);
+      voiceDividedVowels(project, interludeContext?.protectedSpans);
       writeRecordingParts(source, project, interludeContext?.protectedSpans);
       const { report } = project.arrangement!;
       const inspection = inspectArrangement(project);

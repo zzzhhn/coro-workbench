@@ -625,13 +625,62 @@ function releaseBass(source: ScoreProject, p: ScoreProject, bass: ScorePart, pro
   if (count) report.changes.push('Bass 在重复切分里提前收住 ' + count + ' 个长音，给鼓点和下一次咬字留空。');
 }
 
+// A short answer can pass through a chord where no other register fits.
+// Give the singer the gap, not the whole remainder of a long vowel. A
+// resumption is new writing; the measured line keeps its own identity.
+function leaveAnswerRoom(p: ScoreProject, protectedSpans: Span[]) {
+  const choir = p.parts.filter(v => v.role === 'harmony');
+  const fixed = choir.flatMap((v, index) => v.notes.filter(pitched)
+    .filter(n => n.vocalTask || n.sourceRef || n.id.startsWith('cue-')).map(n => ({ n, index })));
+  const { seconds } = scoreClock(p);
+  let changes = 0;
+  for (const [i, part] of choir.entries()) {
+    if (part.symbols?.length) continue;
+    const free = pads(part, protectedSpans);
+    for (const n of free) {
+      if (n.writtenPitch || n.articulation || n.dynamic || n.fermata || n.lyricReading ||
+          (n.lyric && !/^(oo[h]?|ah|mm)$/i.test(n.lyric))) continue;
+      const hits = fixed.filter(({ n: answer, index }) => (index-i)*(answer.midi-n.midi!) > 0 &&
+        answer.start < end(n)-eps && end(answer) > n.start+eps);
+      if (!hits.length) continue;
+      const pieces: NoteEvent[] = [];
+      let start = n.start;
+      const retain = (stop: number) => {
+        if (stop-start < .5 || seconds(stop)-seconds(start) < .2) return;
+        pieces.push({ ...n, start, duration: stop - start, ...(pieces.length ? {
+          id: n.id + '-resume-' + pieces.length, lyric: n.lyric || 'oo' } : {}) });
+      };
+      for (const { n: answer } of hits.sort((a,b) => a.n.start - b.n.start)) {
+        retain(answer.start);
+        start = Math.max(start, end(answer));
+      }
+      retain(end(n));
+      if (!pieces.length) {
+        // Breath planning may have left a tiny repeat before a change.
+        // A separate new attack or a word never yields its entire slot.
+        const j = part.notes.indexOf(n), previous = part.notes[j-1], next = part.notes[j+1];
+        if (n.duration >= .5 || n.lyric || !/^groove-[sat]-breath-\d+$/.test(n.id) ||
+            previous?.midi !== n.midi || seconds(n.start)-seconds(end(previous)) < MIN_BREATH_SECONDS-eps ||
+            !next || Math.abs(next.start-end(n)) > eps) continue;
+      }
+      if (pieces.some(v => (v.start !== n.start && !Number.isInteger(v.start*4)) ||
+          (end(v) !== end(n) && !Number.isInteger(end(v)*4)))) continue;
+      const line = part.notes.flatMap(note => note === n ? pieces : [note]);
+      if (!singable(p, part, line, {start:n.start, end:end(n)})) continue;
+      part.notes = line;
+      changes++;
+    }
+  }
+  if (changes) p.arrangement!.report.changes.push('有 ' + changes + ' 处持续伴唱为答句留空，保留答句音高和节奏。');
+}
+
 // Without a reliable syllable grid we cannot write syncopations. We can
 // still seat a long vowel around a reply that entered during divisi. Keep
 // attacks, breaths and all melodies fixed, even if no other voicing fits.
 // This is part of *initial* chord selection, on the new score only. The
 // versioner restores locked notes including tails separately per singer:
 // a long held tenor must not reserve the soprano's next bar too.
-export function voiceDividedVowels(p: ScoreProject) {
+export function voiceDividedVowels(p: ScoreProject, protectedSpans: Span[] = []) {
   const { options, locks } = p.arrangement!;
   if (locks?.length || hasSyllablePhrasing(p) || p.source.kind !== 'audio' || options.vocalWriting !== 'ensemble-2' ||
       p.timeSignature.join('/') !== '4/4' || options.vocalSplit || options.accompanimentIds?.length ||
@@ -639,7 +688,7 @@ export function voiceDividedVowels(p: ScoreProject) {
       p.source.analysis?.quality?.arrangementDraftVersion !== 'recording-arrangement-draft-1') return;
   const flexible = new Map<NoteEvent, number>();
   for (const v of p.parts.filter(v => v.role === 'harmony')) {
-    for (const n of pads(v, [])) if (n.duration >= .5 && !n.writtenPitch) flexible.set(n, n.midi!);
+    for (const n of pads(v, protectedSpans)) if (n.duration >= .5 && !n.writtenPitch) flexible.set(n, n.midi!);
   }
   const { events, active } = voicingEvents(p, flexible);
   const flowing = options.engine === 'lyrical' && options.recordingFeel === 'flowing';
@@ -677,6 +726,7 @@ export function voiceDividedVowels(p: ScoreProject) {
     part.notes = line;
   }
   if (count) p.arrangement!.report.changes.push('分部后重新配了 ' + count + ' 个和弦音，保留答句和换气位置。');
+  if (options.engine === 'groove' && options.recordingFeel === 'strummed') leaveAnswerRoom(p, protectedSpans);
 }
 
 export function writeRecordingParts(source: ScoreProject, p: ScoreProject, protectedSpans: Span[] = []) {
