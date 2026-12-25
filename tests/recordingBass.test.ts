@@ -76,6 +76,47 @@ it.each(['heard','single','shifted clock','malformed','edited'])('lets the bass 
   expect([...new Set(choir.map(n=>n.start))].sort()).toEqual([4.75,6.5,7.5]);
 });
 
+it.each([-2, 0, 3])(
+  'splits the opening strum under a sung phrase without doubling the upbeat (transpose %i)',
+  (transpose) => {
+    function firstBeat(mode: 'heard' | 'missing strike' | 'only root' | 'no lead' | 'unison') {
+      const s = strumming(80);
+      for (const bar of s.source.analysis!.ensembleColours!.bars) {
+        bar.strum = {
+          version: 'strum-attacks-1',
+          chroma: [100, 0, 0, 0, 61, 0, 0, 72, 0, 38, 0, 0],
+          offsets: [0, 0.5, 1.5, 2.5, 3.5],
+        };
+        if (bar.start !== 4) continue;
+        if (mode === 'missing strike') bar.strum.offsets.shift();
+        if (mode === 'only root') bar.pitches[0] = [48, 60, 72];
+      }
+      const lead = s.parts[0];
+      if (mode === 'no lead') lead.notes = lead.notes.filter((n) => n.start !== 4);
+      if (mode === 'unison') lead.notes.find((n) => n.start === 4)!.midi = 64;
+      const before = structuredClone(s);
+      const options = recommendDraft(s, lead, { ...smallChoir, S: 2, A: 2, Solo: 2 });
+      const { project } = generateArrangementVersion(s, { ...options, transpose });
+      expect(s).toEqual(before);
+      const attacks = project.parts
+        .filter((v) => v.role === 'harmony')
+        .flatMap((v) => v.notes.filter((n) => n.start >= 4 && n.start < 5));
+      expect(attacks.every((n) => n.origin === 'arranged' && !n.sourceRef)).toBe(true);
+      const at = (beat: number) =>
+        attacks
+          .filter((n) => n.start === beat)
+          .map((n) => (n.midi! - transpose) % 12)
+          .sort();
+      return [at(4), at(4.5)];
+    }
+    expect(firstBeat('heard')).toEqual([[4, 9], [7]]);
+    expect(firstBeat('unison')).toEqual([[9], [4, 7]]);
+    for (const mode of ['missing strike', 'only root', 'no lead'] as const) {
+      expect(firstBeat(mode)).toEqual([[], [4, 7, 9]]);
+    }
+  },
+);
+
 it('keeps quiet bass echoes quiet when a separate passage has repeated strums', () => {
   const s = strumming();
   for (const n of s.parts[0].notes) if (n.start >= 24) n.midi! -= 5;

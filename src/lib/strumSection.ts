@@ -173,7 +173,13 @@ export function strumChoir(source: ScoreProject, p: ScoreProject) {
       const tones = shell(b, bars, c.pitches[0], c.pitches).map((m) => pc(m + options.transpose));
       const floor = notes.find((n) => Math.abs(n.start - start) <= 0.25);
       const others = tones.filter((m) => floor?.midi == null || m !== pc(floor.midi));
-      slots.push({ start, end, tones: others, rhythm });
+      const downstroke =
+        start === t && floor?.start === t && b.strum.offsets.includes(0)
+          ? others.filter((m) =>
+              b.pitches.slice(0, 2).every((row) => includesTone(row, m - options.transpose)),
+            )
+          : undefined;
+      slots.push({ start, end, tones: others, rhythm, downstroke });
     }
   }
   if (singChords(p, slots))

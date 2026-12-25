@@ -11,6 +11,7 @@ export type SectionChord = {
   end: number;
   tones: number[];
   rhythm?: number[];
+  downstroke?: number[];
   dynamic?: number;
   treble?: number;
   release?: number;
@@ -240,6 +241,36 @@ export function sharePads(p: ScoreProject, added: ReadonlySet<string>) {
   }
 }
 
+// Divide a heard down-up pair across the section. A maximum of two
+// guide tones can start with the low string; keep a separate upstroke.
+// A fixed answer or an exposed singer takes priority over this new part.
+function downstrokeVoices(
+  slot: SectionChord,
+  pitches: (number | null)[],
+  voices: Voice[],
+  lead: Pitch[],
+  bass: Pitch[],
+) {
+  const down = new Set<number>();
+  if (!slot.downstroke?.length || slot.rhythm?.[0] !== slot.start + 0.5) return down;
+  const span = { start: slot.start, end: slot.rhythm[0] };
+  if (voices.some(({ events }) => events.some((n) => inside(n, span)))) return down;
+  const melody = lead.filter((n) => inside(n, span));
+  const low = bass.filter((n) => inside(n, span));
+  if (!melody.length || !low.length) return down;
+  const limit = Math.min(2, pitches.filter((m) => m != null).length - 1);
+  for (let i = pitches.length - 1; i >= 0 && down.size < limit; --i) {
+    const midi = pitches[i];
+    if (midi == null || !slot.downstroke.includes(pc(midi))) continue;
+    if (melody.some((n) => Math.abs(n.midi - midi) <= 1) || low.some((n) => n.midi >= midi - 1)) continue;
+    // The bass owns the attack; favour a common tone or a short approach.
+    const prev = voices[i].prev;
+    if (prev && span.start - ends(prev) < 4 && Math.abs(prev.midi - midi) > 5) continue;
+    down.add(i);
+  }
+  return down;
+}
+
 export function singChords(p: ScoreProject, slots: SectionChord[], deferredPads?: Set<string>) {
   const choir = p.parts.filter((v) => v.role === 'harmony');
   if (
@@ -273,10 +304,14 @@ export function singChords(p: ScoreProject, slots: SectionChord[], deferredPads?
           .sort(byStart)
           .at(-1);
       const pitches = choose(s, voices, lead, bass);
+      const entry =
+        at === 0 && slot.downstroke?.length ? downstrokeVoices(slot, pitches, voices, lead, bass) : undefined;
       for (const [i, m] of pitches.entries()) {
         if (m == null) continue;
         const row = voices[i];
-        const { start, end } = s;
+        const early = entry?.has(i);
+        const start = early ? slot.start : time;
+        const end = s.end;
         const prev = row.prev;
         if (
           !s.rhythm &&
@@ -295,7 +330,7 @@ export function singChords(p: ScoreProject, slots: SectionChord[], deferredPads?
           duration: end - start,
           midi: m,
           velocity: (s.dynamic ?? 0.51) * (row.v.id.endsWith('2') ? 0.88 : 1),
-          lyric: s.rhythm ? (at ? 'du' : 'Dm') : prev && ends(prev) === start ? 'oo' : 'Oo',
+          lyric: early ? 'Oo' : s.rhythm ? (at ? 'du' : 'Dm') : prev && ends(prev) === start ? 'oo' : 'Oo',
           origin: 'arranged',
         };
         row.events.push(row.prev);
