@@ -1,5 +1,6 @@
 import { describeScore } from './arrangementBrief';
 import { withoutSlashBass } from './chordSymbols';
+import { movingLine } from './lyricalBass';
 import { strummedPulse } from './recordingBass';
 import { readComping } from './jazzComping';
 import { readPhraseGroove } from './phraseGroove';
@@ -283,6 +284,8 @@ export function recommendDraft(
     const bass = project.parts.find(part => part.id === o.bassPartId && part.role === 'bass');
     if (bass && strummedPulse(project, bass).size) o.recordingFeel = 'strummed';
   }
+  if (o.vocalWriting === 'ensemble-2' && o.engine === 'lyrical' && o.balladPhrasing === 'source-phrases' && movingLine(project))
+    o.recordingFeel = 'flowing';
   const split = sectionsSATB.filter(
     (v) =>
       ensemble[v] > 1 &&

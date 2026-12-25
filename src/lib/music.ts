@@ -579,7 +579,7 @@ export function validateProject(project: ScoreProject): string[] {
       !optionalText(options.vpSourceId) ||
       (options.ensemble !== undefined && !validEnsemble(options.ensemble)) ||
       (options.policy !== undefined && options.policy !== 'local-1') ||
-      (options.recordingFeel !== undefined && options.recordingFeel !== 'strummed') ||
+      (options.recordingFeel !== undefined && !['strummed', 'flowing'].includes(options.recordingFeel)) ||
       (options.vocalWriting !== undefined && options.vocalWriting !== 'ensemble-1' && options.vocalWriting !== 'ensemble-2') ||
       (options.upperMelody !== undefined && typeof options.upperMelody !== 'boolean') ||
       (options.sectionUnison !== undefined && typeof options.sectionUnison !== 'boolean') ||

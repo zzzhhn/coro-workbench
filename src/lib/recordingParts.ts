@@ -525,15 +525,27 @@ function settleVoices(p: ScoreProject, flexible: Map<NoteEvent, number>, feature
       n.midi = pitch;
     }
   }
+  const { delayed, released } = yieldToAnswer(p, flexible, { active, events }, seconds);
+  spreadUnderMelody(events, featured, seconds);
+  const moved = [...original].filter(([n, m]) => n.midi !== m).length;
+  if (moved) p.arrangement!.report.changes.push('为给叠唱和答句留出音区，' + moved + ' 个伴唱音改用同和弦里的邻近音。');
+  if (delayed || released) p.arrangement!.report.changes.push('有 ' + (delayed + released) +
+    ' 处伴唱提前收音或等答句唱完再进入，避免声部交叉或半音相撞。');
+}
+
+function yieldToAnswer(p: ScoreProject, flexible: Map<NoteEvent, number>,
+  { events, active }: Pick<ReturnType<typeof voicingEvents>, 'events' | 'active'>,
+  seconds: (beat: number) => number, onlyCrossings = false) {
   // An answer can sit beyond every available chord tone in a singer's
   // range. Release the vowel at the answer or enter after it. Keep a
   // substantial syllable, its chord boundary and every syncopated attack.
   let delayed = 0, released = 0;
   for (const { n, i, part, choices, peers, next } of events) {
     if (n.vocalTask || !choices.includes(n.midi)) continue;
-    const collides = ({ note, index }: typeof active[number]) =>
+    const collides = ({ note, index }: typeof peers[number]) =>
       (index !== -1 && (index - i) * (note.midi - n.midi) > 0) || Math.abs(note.midi - n.midi) === 1;
     const hits = peers.filter(r => !flexible.has(r.note) && collides(r) &&
+      (!onlyCrossings || (r.index >= 0 && (r.index - i) * (r.note.midi - n.midi) > 0)) &&
       Math.min(end(n), end(r.note)) - Math.max(n.start, r.note.start) > eps);
     if (!hits.length) continue;
     const release = Math.min(...hits.map(r => r.note.start));
@@ -544,7 +556,7 @@ function settleVoices(p: ScoreProject, flexible: Map<NoteEvent, number>, feature
       continue;
     }
     const at = Math.max(...hits.map(r => end(r.note)));
-    const available = Math.min(flexible.get(n)!, next?.start ?? Infinity);
+    const available = Math.min(onlyCrossings ? end(n) : flexible.get(n)!, next?.start ?? Infinity);
     const stop = Math.min(available, Math.max(end(n), at + .5));
     if (at - n.start > 1.5 || at > end(n) + eps ||
         (at < end(n) - eps && at - n.start > n.duration / 2) ||
@@ -556,11 +568,7 @@ function settleVoices(p: ScoreProject, flexible: Map<NoteEvent, number>, feature
     Object.assign(n, trial);
     delayed++;
   }
-  spreadUnderMelody(events, featured, seconds);
-  const moved = [...original].filter(([n, m]) => n.midi !== m).length;
-  if (moved) p.arrangement!.report.changes.push('为给叠唱和答句留出音区，' + moved + ' 个伴唱音改用同和弦里的邻近音。');
-  if (delayed || released) p.arrangement!.report.changes.push('有 ' + (delayed + released) +
-    ' 处伴唱提前收音或等答句唱完再进入，避免声部交叉或半音相撞。');
+  return { delayed, released };
 }
 
 // On a repeated syncopated riff, let the mouth close on the last quarter
@@ -633,7 +641,7 @@ export function voiceDividedVowels(p: ScoreProject) {
   for (const v of p.parts.filter(v => v.role === 'harmony')) {
     for (const n of pads(v, [])) if (n.duration >= .5 && !n.writtenPitch) flexible.set(n, n.midi!);
   }
-  const { events } = voicingEvents(p, flexible);
+  const { events, active } = voicingEvents(p, flexible);
   const affected = new Set<NoteEvent>();
   for (const { n, i, peers } of events) {
     if (peers.some(({ note, index, bass }) => Math.abs(note.midi - n.midi) === 1 ||
@@ -644,6 +652,11 @@ export function voiceDividedVowels(p: ScoreProject) {
   }
   const vowels = events.filter(e => affected.has(e.n)).map(e => ({ ...e, sustained: true, legato: true }));
   spreadUnderMelody(vowels, new Set(), scoreClock(p).seconds);
+  if (options.engine === 'lyrical' && options.recordingFeel === 'flowing') {
+    const { delayed, released } = yieldToAnswer(p, flexible, { active, events }, scoreClock(p).seconds, true);
+    if (delayed || released) p.arrangement!.report.changes.push('有 ' + (delayed + released) +
+      ' 处伴唱在接句前收住或等接句唱完再进入。');
+  }
   const count = [...flexible].filter(([n, pitch]) => n.midi !== pitch).length;
   // Chord boundaries were left open for this pass. A common tone with
   // no new consonant or dynamic is still one vowel, even across a bar.

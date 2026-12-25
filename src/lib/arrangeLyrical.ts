@@ -1,3 +1,4 @@
+import { followLine, movingLine, type SingingChord } from './lyricalBass';
 import { hasPitch } from './vocalDelivery';
 import { frozenFormPlan } from './auditionPlan';
 import { validWrittenSections } from './arrangementEngines';
@@ -40,7 +41,7 @@ function pitchClass(name?: string) {
 
 /** Keep the written bass and choose the three upper pitches jointly over each chord. */
 function voicing(
-  chord: ChordEvent,
+  chord: SingingChord,
   section: ArrangementSectionPlan,
   solo: NoteEvent[],
   previous: number[] | undefined,
@@ -52,7 +53,7 @@ function voicing(
   const scale = new Set(chord.pitches.map(pc));
   const chordRoot = pitchClass(chord.symbol.match(/^[A-G][#b]?/)?.[0]) ?? pc(chord.pitches[0]);
   const inversion = pitchClass(chord.symbol.match(/\/([A-G][#b]?)$/)?.[1]);
-  const bassClass = inversion ?? (sourceBass !== undefined && scale.has(sourceBass) ? sourceBass : chordRoot);
+  const bassClass = chord.movingBass ?? inversion ?? (sourceBass !== undefined && scale.has(sourceBass) ? sourceBass : chordRoot);
   const definingTone = [3, 4, 2, 5].map((n) => pc(n + chordRoot)).find((n) => scale.has(n));
   const seventh = [10, 11].map((n) => pc(n + chordRoot)).find((n) => scale.has(n));
   const ranges = VOICES.map(({ low, high }, voice) =>
@@ -248,10 +249,10 @@ function sourceLyricalWindows(
   ];
 }
 
-function sustainCommonTone(notes: NoteEvent[], next: NoteEvent) {
+function sustainCommonTone(notes: NoteEvent[], next: NoteEvent, reattack = false) {
   const previous = notes.at(-1);
   if (
-    previous &&
+    previous && !reattack &&
     previous.midi === next.midi &&
     previous.lyric === next.lyric &&
     !next.dynamic &&
@@ -307,6 +308,7 @@ export function arrangeLyrical(source: ScoreProject, options: ArrangementOptions
     return next - start >= phraseBreath - EPS ? [{ start, end: start + phraseBreath }] : [];
   }) : [];
   const parts: NoteEvent[][] = VOICES.map(() => []);
+  const moving = recordedChoir && sourcePhrasing && options.recordingFeel === 'flowing' ? movingLine(source) : undefined;
   const chords = project.chords.filter((chord) => chord.pitches.length > 0).sort((a, b) => a.start - b.start);
   const breathing = new Map<string, ReturnType<typeof planVocalBreaths>>();
   let previous: number[] | undefined;
@@ -338,12 +340,30 @@ export function arrangeLyrical(source: ScoreProject, options: ArrangementOptions
       windows[0] = [...windows[0], ...support];
       if (section.texture === 'sparse' && sourcePhrasing) windows[1] = [...windows[1], ...support];
     }
+    if (moving) {
+      const release = handoff ? [{ start: leaveBefore(to - phraseBreath), end: to }] : [];
+      // Enter behind the lead on a piano chord that actually keeps ringing.
+      const support = [...moving.values()].flatMap(b => [b.start, b.start + 2].flatMap(t => {
+        if (t < from || t >= to) return [];
+        const chord = sectionChords.find(c => c.start <= t && endOf(c) >= t+2);
+        if (!chord || chord.pitches.length < 3) return [];
+        const rows = b.pitches.slice((t-b.start)*2, (t-b.start)*2+4);
+        const sustained = rows.filter(row => chord.pitches.filter(m => row.some(n => pc(n+options.transpose) === pc(m))).length >= 2);
+        if (sustained.length < 3) return [];
+        const delay = sectionPhrases.some(p => p.start >= t && p.start < t + .5) ? .5 : 0;
+        return [{ start: t+delay, end: t+2 }];
+      }));
+      windows[1].push(...leaveSpace(support, [...sharedBreaths, ...release]));
+      windows[0].push(...leaveSpace(support, [...recorded, ...sharedBreaths, ...release]));
+    }
     const singing = recordedChoir ? windows.map(mergedWindows) : undefined;
     const first = VOICES.map(() => true);
-    for (const chord of sectionChords) {
+    const voicings: SingingChord[] = moving
+      ? sectionChords.flatMap(c => followLine(c, moving, options.transpose)) : sectionChords;
+    for (const chord of voicings) {
       const start = Math.max(chord.start, from);
       const end = Math.min(chord.start + chord.duration, to);
-      const bassAnchor = bass.find(
+      const bassAnchor = chord.movingBass === null ? undefined : bass.find(
         (n) => n.midi !== null && n.start <= start + 0.125 && endOf(n) > start + EPS,
       );
       const top = sourcePhrasing && !solo.some(n => n.midi !== null && overlaps(n, start, end))
@@ -382,7 +402,7 @@ export function arrangeLyrical(source: ScoreProject, options: ArrangementOptions
             lyric: syllable,
             origin: 'arranged',
             ...(first[voice] ? { dynamic: DYNAMICS[section.energy - 1] } : {}),
-          });
+          }, voice === 3 && chord.reattack);
           first[voice] = false;
         }
       });
