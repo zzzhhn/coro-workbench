@@ -54,6 +54,54 @@ it.each([
   );
 });
 
+it('keeps quiet bass echoes quiet when a separate passage has repeated strums', () => {
+  const s = strumming();
+  for (const n of s.parts[0].notes) if (n.start >= 24) n.midi! -= 5;
+  for (const n of s.parts[2].notes) {
+    if (n.start < 16) continue;
+    n.id = 'bass-' + n.start;
+    if (n.start % 4 === 2) n.start += 0.125;
+  }
+  for (const bar of s.source.analysis!.ensembleColours!.bars) {
+    bar.bass = structuredClone(s.parts[2].notes.filter((n) => n.start >= bar.start && n.start < bar.start + 4));
+  }
+  const opts = recommendDraft(s, s.parts[0], smallChoir);
+  expect(opts.recordingFeel).toBe('strummed');
+  const bass = (options: typeof opts) =>
+    generateArrangementVersion(s, options).project.parts.find((p) => p.role === 'bass')!.notes;
+  const active = bass(opts);
+  const plain = bass({ ...opts, recordingFeel: undefined });
+  expect(active.some((n) => n.start < 16 && n.midi! % 12 === 7)).toBe(true);
+  const quiet = (line: typeof active) => line.filter((n) => n.start >= 28).map((n) => n.start);
+  expect(quiet(active)).toEqual(quiet(plain));
+});
+
+it.each(['kick', 'no kick', 'no breath', 'short after snap', 'revised', 'manual', 'next hit', 'late', 'guide only'])(
+  'rearticulates a returning bass after a breath only with a local stroke: %s', (mode) => {
+    const s = strumming(80);
+    const bass = s.parts[2];
+    for (const n of s.parts[0].notes) if (n.start >= 24) n.midi! -= 5;
+    for (const n of bass.notes) if (n.start >= 20) n.id = 'bass-' + n.start;
+    const prior = bass.notes.find((n) => n.start === 29)!;
+    const arrival = bass.notes.find((n) => n.start === 30)!;
+    if (mode !== 'no breath') prior.duration = 0.5;
+    if (mode === 'short after snap') prior.duration = 0.625;
+    arrival.start += mode === 'next hit' ? -0.0625 : mode === 'late' ? 0.125 : 0.0625;
+    for (const bar of s.source.analysis!.ensembleColours!.bars) {
+      bar.bass = structuredClone(bass.notes.filter((n) => n.start >= bar.start && n.start < bar.start + 4));
+    }
+    const hit = s.parts[3].notes.find((n) => n.start === 30)!;
+    if (mode === 'manual') hit.origin = 'manual';
+    if (mode === 'revised') prior.duration = 0.4375;
+    if (mode === 'no kick') hit.midi = 38;
+    if (mode === 'guide only') s.parts[3].muted = true;
+    const o = recommendDraft(s, s.parts[0], smallChoir);
+    const p = generateArrangementVersion(s, o).project;
+    const answer = p.parts.find((v) => v.role === 'bass')!.notes.filter((n) => Math.abs(n.start - 30) <= 0.125);
+    expect(answer.map((n) => n.start)).toEqual(mode === 'kick' ? [30] : []);
+  },
+);
+
 it('keeps the repeated pedal under its fifth if the section can sing both low notes', () => {
   const s = strumming();
   const opts = { ...recommendDraft(s, s.parts[0], smallChoir), transpose: 5 };

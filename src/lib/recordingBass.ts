@@ -1,7 +1,58 @@
 import type { NoteEvent, ScorePart, ScoreProject } from './types';
 import { currentColours, ends, includesTone, pc, near } from './recordingColours';
+import { MIN_BREATH_SECONDS } from './vocalBreathing';
 
 type Cell = { start: number; returnAt: number; interval: number; tone?: number; landing?: number };
+
+// A string may become periodic just after a drum attack. Keep the same
+// clock for deciding to sing the syllable and for placing it in the score.
+export function bassAttack(start: number, hits: ReadonlyMap<number, number>, tempo: number) {
+  if (hits.has(start) || !Number.isInteger(start * 16)) return start;
+  for (const lag of [0.0625, 0.125]) {
+    if ((lag * 60) / tempo > 0.075) break;
+    const beat = start - lag;
+    if (beat >= 0 && Number.isInteger(beat * 4) && hits.has(beat)) return beat;
+  }
+  return start;
+}
+
+function measuredKicks(p: ScoreProject) {
+  if (p.source.analysis?.quality?.drumHitVersion !== 'stem-kit-hits-1') return new Set<number>();
+  return new Set(
+    p.parts
+      .filter((v) => v.role === 'percussion' && v.roleSource !== 'manual' && !v.muted && v.volume > 0)
+      .flatMap((v) =>
+        v.notes
+          .filter((n) => n.origin === 'transcribed' && n.velocity >= 0.5 && (n.midi === 36 || n.midi === 35))
+          .map((n) => n.start),
+      ),
+  );
+}
+
+// An actual return after a breath can answer a local kick. It doesn't
+// get the fifth or register preference of a repeated guitar pattern.
+export function strummedAttacks(
+  p: ScoreProject,
+  bass: ScorePart,
+  strums: ReadonlyMap<number, number>,
+  accents: ReadonlyMap<number, number>,
+) {
+  const attacks = new Set(strums.keys());
+  const kicks = measuredKicks(p);
+  if (!attacks.size || !kicks.size || bass.muted || !bass.volume) return attacks;
+  for (const bar of currentColours(p, bass).values()) {
+    for (const [i, n] of bar.bass.entries()) {
+      const prev = bar.bass[i - 1];
+      if (!prev || n.start < bar.start || n.midi !== prev.midi || n.velocity < 0.5) continue;
+      const beat = bassAttack(n.start, accents, p.tempo);
+      if (!Number.isInteger(beat) || !kicks.has(beat) || (beat - ends(prev)) * 60 < MIN_BREATH_SECONDS * p.tempo)
+        continue;
+      if (bar.chords.some((c) => c.start <= beat && ends(c) > beat && includesTone(c.pitches, n.midi!)))
+        attacks.add(n.start);
+    }
+  }
+  return attacks;
+}
 
 // A plucked pedal can have the same pickup under changing and static chords.
 // Keep that pickup. At a change a singer can carry the upper root into the
@@ -16,15 +67,7 @@ export function pedalGroove(p: ScoreProject, bass: ScorePart): Cell[] {
   )
     return [];
   const bars = currentColours(p, bass);
-  const kicks = new Set(
-    p.parts
-      .filter((v) => v.role === 'percussion' && v.roleSource !== 'manual' && !v.muted && v.volume > 0)
-      .flatMap((v) =>
-        v.notes
-          .filter((n) => n.origin === 'transcribed' && n.velocity >= 0.5 && (n.midi === 36 || n.midi === 35))
-          .map((n) => n.start),
-      ),
-  );
+  const kicks = measuredKicks(p);
   const cells: Cell[] = [];
   for (const [t, bar] of bars) {
     const [head, turn] = bar.chords;

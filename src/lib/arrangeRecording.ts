@@ -4,6 +4,7 @@ import { currentVocalLayers, overlapsVocalLayer } from './independentVocals';
 import { planVocalBreaths } from './vocalBreathing';
 import { hasPitch } from './vocalDelivery';
 import type { RecordingBasis } from './recordingArrangement';
+import { bassAttack } from './recordingBass';
 
 type Pitch = NoteEvent & { midi: number };
 const end = (n: Pick<NoteEvent, 'start' | 'duration'>) => n.start + n.duration;
@@ -60,25 +61,16 @@ function singableRegister(line: Pitch[], [low, high]: readonly [number, number],
   }
 }
 
-// A pitched bass can become periodic a few frames after the percussion
-// attack. Require a matching hit here, not a wobble in another bar.
 // Never pull a pickup forward to the next hit or straighten a swung third.
 function bassPlacement(band: RecordingBasis, tempo: number) {
-  const hits = band.accents;
   return (n: Pitch, next?: Pitch) => {
-    if (n.sourceTuplet || hits.has(n.start) || !Number.isInteger(n.start * 16)) return n;
-    for (const lag of [0.0625, 0.125]) {
-      if ((lag * 60) / tempo > 0.075) break;
-      const start = n.start - lag;
-      if (start < 0 || !Number.isInteger(start * 4)) continue;
-      if (!hits.has(start)) continue;
-      // Connected syllables share a boundary. A later attack can still
-      // shorten this note, but moving an onset must not cut a new hole.
-      const connected = next && next.start - end(n) < eps;
-      const duration = connected || !Number.isInteger(n.duration * 4) ? end(n) - start : n.duration;
-      return { ...n, start, duration };
-    }
-    return n;
+    const start = n.sourceTuplet ? n.start : bassAttack(n.start, band.accents, tempo);
+    if (start === n.start) return n;
+    // Connected syllables share a boundary. A later attack can still
+    // shorten this note, but moving an onset must not cut a new hole.
+    const connected = next && next.start - end(n) < eps;
+    const duration = connected || !Number.isInteger(n.duration * 4) ? end(n) - start : n.duration;
+    return { ...n, start, duration };
   };
 }
 

@@ -11,7 +11,7 @@ import { beatsPerBar, newId, transposeChordSymbol, transposeKey, validateProject
 import type { ArrangementOptions, ArrangementSectionPlan, ChordEvent, NoteEvent, ScorePart, ScoreProject } from './types';
 import { MIN_BREATH_SECONDS, planVocalBreaths } from './vocalBreathing';
 import { recordingBasis } from './recordingArrangement';
-import { pedalGroove, strummedPulse, voicePedal } from './recordingBass';
+import { pedalGroove, strummedAttacks, strummedPulse, voicePedal } from './recordingBass';
 import { hasSyllablePhrasing } from './leadRelay';
 import { currentVocalLayers, layerNotes } from './independentVocals';
 import { applyRecordedPhrasing, sungBass } from './arrangeRecording';
@@ -131,9 +131,9 @@ function phraseLift(lead: Pitched[], sections: ArrangementSectionPlan[], measure
 /** Keep downbeats, changes of harmony and their source timing. In quieter
  * phrases let the bass breathe instead of singing every ghost or octave echo. */
 function phraseBass(source: Pitched[], chords: ChordEvent[], sections: ArrangementSectionPlan[], levels: number[], bar: number, transpose: number,
-  accents?: ReadonlyMap<number, number>, recordingTempo?: number) {
+  accents?: ReadonlyMap<number, number>, recordingTempo?: number, localAttacks?: ReadonlySet<number>) {
   const notes: Pitched[] = [];
-  const attacks = new Set(accents && source.map(n => n.start));
+  const attacks = accents && new Set(source.map(n => n.start));
   let chord = -1, section = 0;
   for (const [i, n] of source.entries()) {
     const bi = Math.floor(n.start / bar);
@@ -146,10 +146,10 @@ function phraseBass(source: Pitched[], chords: ChordEvent[], sections: Arrangeme
     const anchor = !prev || Math.floor(prev.start / bar) !== bi || previousChord !== chord;
     const echo = prev && pc(prev.midi) === pc(n.midi);
     const returning = next && prev && pc(prev.midi) === pc(next.midi) && next.start - n.start <= 1;
-    // A recurring pickup on the bass stem can be the groove itself. Keep
-    // only attacks actually present here; sungBass still enforces spacing.
-    const pulse = accents && (accents.has(n.start) || (n.velocity >= .6 && !Number.isInteger(n.start) &&
-      [-4, -2, -1, 1, 2, 4].some(k => attacks.has(n.start + k * bar))));
+    // A strum supports only its own onset. It cannot enable the recurring
+    // pickup rule for the rest of the song without a separate accent track.
+    const pulse = localAttacks?.has(n.start) || accents?.has(n.start) || (attacks && n.velocity >= .6 &&
+      !Number.isInteger(n.start) && [-4, -2, -1, 1, 2, 4].some(k => attacks.has(n.start + k * bar)));
     const last = notes.at(-1);
     if (!anchor && !pulse && (mode === 'sustain' || lift < .46) && n.duration <= 1 && (echo || returning)) {
       // Suppress the repeated consonant, not the rest of a ringing string.
@@ -685,9 +685,9 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
     : [];
   const strums = band && bassPart && options.vocalWriting === 'ensemble-2' && options.recordingFeel === 'strummed'
     && !options.bassDevelopment && options.difficulty !== 'easy' ? strummedPulse(source, bassPart) : undefined;
-  const pulses = strums?.size ? new Map([...(accents ?? []), ...strums]) : accents;
-  const line = levels ? phraseBass(sourceBass, project.chords, sections, levels, bar, transpose, pulses,
-    band && options.vocalWriting === 'ensemble-2' ? source.tempo : undefined)
+  const localAttacks = strums?.size && bassPart && band ? strummedAttacks(source, bassPart, strums, band.accents) : undefined;
+  const line = levels ? phraseBass(sourceBass, project.chords, sections, levels, bar, transpose, accents,
+    band && options.vocalWriting === 'ensemble-2' ? source.tempo : undefined, localAttacks)
     : fitMonody(sourceBass, BASS, transpose, 'dum', .69);
   let fifths = 0;
   if (strums?.size) for (const n of line) {
@@ -702,7 +702,7 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
     && !options.bassDevelopment && options.difficulty !== 'easy'
     ? voicePedal(line, pedalGroove(source, bassPart), transpose, options.ensemble?.ranges?.B ?? BASS.range) : 0;
   const bass = band ? sungBass(line, band, source.tempo, total, options.ensemble?.ranges?.B ?? BASS.range,
-    pulses ? sung.concat(recovered) : undefined, strums) : line;
+    accents || strums?.size ? sung.concat(recovered) : undefined, strums) : line;
   // A sparse bass may need support between attacks, but silence before its
   // first entrance is orchestration. A chord symbol is not an entrance cue.
   // The source-plan option changes what the upper voices sing. Filling bass
