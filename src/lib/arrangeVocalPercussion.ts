@@ -22,7 +22,8 @@ export function vpSources(source: ScoreProject) {
 }
 
 function measuredKit(source: ScoreProject, kit: ScorePart) {
-  return source.source.kind === 'audio' && source.source.analysis?.quality?.drumProposalVersion === 'drum-stem-attacks-4'
+  const version = source.source.analysis?.quality?.drumProposalVersion;
+  return source.source.kind === 'audio' && (version === 'drum-stem-attacks-4' || version === 'drum-stem-attacks-5')
     && kit.sourceId === 'drums' && kit.roleSource !== 'manual';
 }
 

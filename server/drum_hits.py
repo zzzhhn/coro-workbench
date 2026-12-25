@@ -12,7 +12,7 @@ from scipy.spatial import cKDTree
 from .stem_signal import samples
 
 VERSION = 'stem-kit-hits-1'
-STEM_PROPOSAL_VERSION = 'drum-stem-attacks-4'
+STEM_PROPOSAL_VERSION = 'drum-stem-attacks-5'
 RATE, FPS = 24000, 200
 KICK = {35, 36}
 TOM = {41, 43, 45, 47, 48, 50}
@@ -73,18 +73,57 @@ def _attacks(bands, floor):
 def _kick_body(bands, frame, floor, *, unlabelled=False):
     """A kick can briefly peak in the shell band before the low body rings out."""
     if frame < 14 or frame+28 >= len(bands):
-        return False
+        return None
     hit = bands[frame-6:frame+14]
     at = frame - 6 + int(hit[:, 0].argmax())
     low = bands[at, 0]
     if low < floor[0]-6 or low - bands[frame-14:frame-3, 0].min() < 10:
-        return False
+        return None
     bottom, upper = np.median(bands[at+6:at+14, :2], axis=0)
     if bottom < low-12 or bottom-upper < 12 or hit[:, 1].max()-upper < 10:
-        return False
+        return None
     # Without a kit label also reject a flat bass note and a shell with
     # only a faint low partial. Compare absolute as well as normalized levels.
-    return not unlabelled or (bottom <= low-1 and low >= hit[:, 1].max()-6)
+    if unlabelled and (bottom > low-1 or low < hit[:, 1].max()-6):
+        return None
+    return low-floor[0], low-bottom
+
+
+def _masked_kicks(peaks, candidates, bands, floor, report, check):
+    """A simultaneous bright attack can outrank the foot in the first 20 ms.
+
+    Compare only the low body with independently identified kicks, after
+    checking that the shell has died away. Never vote with these recoveries.
+    """
+    labelled = {round(e['start']*FPS)+2: e['midi'] for e in candidates}
+    examples, masked = [], []
+    for i, frame in enumerate(peaks):
+        if i % 128 == 0:
+            check()
+        if frame in labelled and labelled[frame] not in KICK:
+            continue
+        shape = _kick_body(bands, frame-2, floor, unlabelled=True)
+        if shape is None:
+            continue
+        if frame in labelled:
+            examples.append(shape)
+            continue
+        peak = bands[frame-3:frame+7].max(axis=0)
+        rise = peak - np.percentile(bands[frame-15:frame-4], 75, axis=0)
+        if rise[0] >= 12 and rise[1] >= 9 and any(
+                peak[b] >= max(-63, floor[b]-8) and rise[b] >= 9 for b in (2, 3)):
+            masked.append((frame, shape))
+    if len(examples) < 4 or not masked:
+        return
+    counts = cKDTree(examples).query_ball_point([s for _, s in masked], r=5, return_length=True)
+    for (frame, _), count in zip(masked, counts):
+        if count < 4:
+            continue
+        start = round((frame-2)/FPS, 4)
+        report['recovered'].append(dict(seconds=start, midi=36, reason='masked_kick_body',
+                                        otherAttacks=int(count)))
+        candidates.append(dict(start=start, end=start+.01, midi=36, program=128, isDrum=True,
+                               velocity=.65, evidenceOrigins=[STEM_PROPOSAL_VERSION]))
 
 
 def _noisy_attack(bands, frame, peak, relative, rise):
@@ -312,6 +351,7 @@ def _propose_stem_attacks(bands, ref, floor, report, check, grid):
         candidates.extend(bodies)
     candidates.extend(_repeated_noise(noise, report))
     candidates.extend(_repeated_noise(shells, report, 'ringing_shell'))
+    _masked_kicks(peaks, candidates, bands, floor, report, check)
     _stroke_colours(peaks, candidates, bands, floor, report, check)
     _quiet_divisions(candidates, bands, floor, grid, report, check)
     return sorted(candidates, key=lambda e: e['start'])
