@@ -83,7 +83,12 @@ export function listeningTimeline(
   const recording = source.originalAudio;
   const sections = new Map(p.parts.map((part) => [part.id, listeningSection(part)]));
   function locate(time: number) {
-    const beat = Math.min(end - 1e-6, Math.max(0, time));
+    // A downbeat can return just below the barline after seconds → beats,
+    // particularly across two recording maps stored in microseconds. Resolve
+    // that rounding before consulting the map on either side of a cut.
+    const pulse = Math.round(time / unit) * unit;
+    const exact = Math.abs(clock.seconds(time) - clock.seconds(pulse)) <= 0.000002 ? pulse : time;
+    const beat = Math.min(end - 1e-6, Math.max(0, exact));
     const index = Math.floor(beat / length);
     const local = beat - index * length;
     const mapped = mapping[index];

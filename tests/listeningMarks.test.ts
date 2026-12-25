@@ -49,6 +49,21 @@ it('keeps the score, reference and audio clocks distinct across cuts, inserts an
   expect(compound.locate(compound.end).to).toBe(compound.end);
 });
 
+it('keeps a seek or a saved time on the first beat after a cut, without moving a real pickup', () => {
+  const { source, project } = score();
+  project.tempo = 76;
+  project.measures = 4;
+  project.arrangement!.measureMap = [1, 2, 3, 9];
+  const { locate, clock, point } = listeningTimeline(project, source);
+  const next = clock.seconds(12);
+  expect(locate(clock.beat(next))).toMatchObject({ bar: 4, beatInBar: 1, sourceBar: 9 });
+  // Position saved as seconds with six decimals (12 quarters at 76 BPM).
+  expect(point('O', clock.beat(9.473684), false, project.parts)).toMatchObject({
+    beat: 12, bar: 4, sourceBar: 9, sourceSeconds: 15,
+  });
+  expect(locate(clock.beat(next - 0.0001))).toMatchObject({ bar: 3, sourceBar: 3 });
+});
+
 it('keeps an audition journal for mix changes but isolates edited scores', async () => {
   const { project } = score();
   const other = structuredClone(project);
