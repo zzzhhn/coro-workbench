@@ -11,6 +11,7 @@ import { beatsPerBar, newId, transposeChordSymbol, transposeKey, validateProject
 import type { ArrangementOptions, ArrangementSectionPlan, ChordEvent, NoteEvent, ScorePart, ScoreProject } from './types';
 import { MIN_BREATH_SECONDS, planVocalBreaths } from './vocalBreathing';
 import { recordingBasis } from './recordingArrangement';
+import { strummedPulse } from './recordingBass';
 import { hasSyllablePhrasing } from './leadRelay';
 import { currentVocalLayers, layerNotes } from './independentVocals';
 import { applyRecordedPhrasing, sungBass } from './arrangeRecording';
@@ -682,11 +683,23 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
         return notes;
       })
     : [];
-  const line = levels ? phraseBass(sourceBass, project.chords, sections, levels, bar, transpose, accents,
+  const strums = band && bassPart && options.vocalWriting === 'ensemble-2' && options.recordingFeel === 'strummed'
+    && !options.bassDevelopment && options.difficulty !== 'easy' ? strummedPulse(source, bassPart) : undefined;
+  const pulses = strums?.size ? new Map([...(accents ?? []), ...strums]) : accents;
+  const line = levels ? phraseBass(sourceBass, project.chords, sections, levels, bar, transpose, pulses,
     band && options.vocalWriting === 'ensemble-2' ? source.tempo : undefined)
     : fitMonody(sourceBass, BASS, transpose, 'dum', .69);
+  let fifths = 0;
+  if (strums?.size) for (const n of line) {
+    const interval = strums.get(n.start);
+    if (!interval) continue;
+    const range = options.ensemble?.ranges?.B ?? BASS.range;
+    if (!pitchesIn([pc(n.midi + interval)], range).length) continue;
+    n.midi += interval;
+    fifths++;
+  }
   const bass = band ? sungBass(line, band, source.tempo, total, options.ensemble?.ranges?.B ?? BASS.range,
-    accents ? sung.concat(recovered) : undefined) : line;
+    pulses ? sung.concat(recovered) : undefined, strums) : line;
   // A sparse bass may need support between attacks, but silence before its
   // first entrance is orchestration. A chord symbol is not an entrance cue.
   // The source-plan option changes what the upper voices sing. Filling bass
@@ -822,6 +835,7 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
   if (!sourceBass.length) report.warnings.push('没有可用的独立低音轨，Bass 由可用和弦的根音或转位低音支撑。');
   if (!writtenChords.length) report.warnings.push('源谱没有可用的和弦标记，伴唱使用推断和弦，请对照原曲。');
   report.changes = [
+    ...(fifths ? ['保留连续拨弦的节拍，Bass 在 ' + fifths + ' 处用五度回应根音。五度是新写的声部。'] : []),
     `Solo 保留已选主旋律的 ${leadNotes.length} 个发声音符、起拍和时值。`,
     ...(recorded?.articulations ? [`按分轨低音安排可唱的八度，内声部接住 ${recorded.articulations} 处伴奏重音。`] : []),
     ...(recorded?.replies ? [`合唱声部接唱了 ${recorded.replies} 句与主唱对齐的和声候选。`] : []),

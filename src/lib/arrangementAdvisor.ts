@@ -1,4 +1,5 @@
 import { describeScore } from './arrangementBrief';
+import { strummedPulse } from './recordingBass';
 import { readComping } from './jazzComping';
 import { readPhraseGroove } from './phraseGroove';
 import { hasVocalReplies } from './vocalReplies';
@@ -277,6 +278,10 @@ export function recommendDraft(
   if (voices) o.vocalWriting = recording && project.source.analysis?.quality?.arrangementDraftVersion
     ? 'ensemble-2' : 'ensemble-1';
   if (sketch) o.engine = 'v2';
+  if (o.vocalWriting === 'ensemble-2' && o.engine === 'groove' && o.groovePhrasing === 'pulse') {
+    const bass = project.parts.find(part => part.id === o.bassPartId && part.role === 'bass');
+    if (bass && strummedPulse(project, bass).size) o.recordingFeel = 'strummed';
+  }
   const split = sectionsSATB.filter(
     (v) =>
       ensemble[v] > 1 &&

@@ -12,7 +12,8 @@ const eps = 1e-5;
 
 // One singer takes the bass. Preserve its pitch classes and choose the
 // octaves as a line, so a register decision anticipates the following note.
-function singableRegister(line: Pitch[], [low, high]: readonly [number, number], tempo: number, melody: Pitch[]) {
+function singableRegister(line: Pitch[], [low, high]: readonly [number, number], tempo: number, melody: Pitch[],
+  strums?: ReadonlyMap<number, number>) {
   const costs: { midi: number; cost: number; parent: number }[][] = [];
   for (const [i, n] of line.entries()) {
     const gap = i ? n.start - end(line[i - 1]) : Infinity;
@@ -24,7 +25,9 @@ function singableRegister(line: Pitch[], [low, high]: readonly [number, number],
     // A long pedal can settle below the tenor. Let short walking notes
     // stay near the middle, and price both joins before choosing an octave.
     const sustain = Math.min(1, Math.max(0, n.duration * 60 / tempo - 1));
-    const centre = low + (high - low) * (.5 - .15 * sustain);
+    // Several short re-articulations of the same low string are still a
+    // pedal. Leave headroom for its fifth, subject to both neighbours.
+    const centre = low + (high - low) * (strums?.get(n.start) === 0 ? .28 : .5 - .15 * sustain);
     const row = [];
     for (let m = low; m <= high; m++) {
       if ((m - n.midi) % 12) continue;
@@ -86,6 +89,7 @@ export function sungBass(
   total: number,
   range: readonly [number, number],
   melody: Pitch[] = [],
+  strums?: ReadonlyMap<number, number>,
 ) {
   const minBeats = (0.17 * tempo) / 60;
   // The singing threshold is physical time. Engrave the shortest usable
@@ -121,7 +125,7 @@ export function sungBass(
       lyric: !placed || start - end(placed) >= 0.5 ? 'Dum' : 'dn',
     });
   }
-  singableRegister(notes, range, tempo, melody);
+  singableRegister(notes, range, tempo, melody, strums);
   return notes;
 }
 
