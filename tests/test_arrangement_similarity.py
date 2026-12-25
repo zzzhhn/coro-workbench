@@ -1,9 +1,12 @@
 """Synthetic choirs on a recording with a cut and a silent pickup."""
 from copy import deepcopy
+import hashlib
+import json
+import sys
 
 import pytest
 
-from scripts.arrangement_similarity import compare
+from scripts.arrangement_similarity import compare, evaluation_copy, main, meets_target
 
 
 MAP = [[0, 4, 0, 2], [4, 8, 4, 6]]
@@ -70,3 +73,51 @@ def test_tolerance_does_not_double_spend_an_attack_or_allow_a_kit_swap():
     assert result['layers']['rhythm']['f1'] == pytest.approx(1/3)
     assert result['pulse'] == 'kit'
     assert result['detail']['lead']['onset']['matched'] == 0
+
+
+def test_detached_clock_is_for_assessment_only_and_uses_the_frozen_job():
+    ref, pred = choir()
+    source = dict(id='job', timeSignature=[4, 4], tempo=120, measures=4,
+                  originalAudio=pred.pop('originalAudio'), source=dict(kind='audio', pipeline=dict(jobId='job')))
+    pred['source'] = deepcopy(source['source'])
+    before = deepcopy(pred)
+    prepared = evaluation_copy(pred, source)
+    assert compare(ref, prepared, MAP) == compare(ref, choir()[1], MAP)
+    assert pred == before and 'originalAudio' not in pred
+    for bad in [dict(id='other'), dict(measures=3), dict(tempo=100), dict(timeSignature=[3, 4]),
+                dict(originalAudio={**source['originalAudio'], 'alignedThroughBar': 3}),
+                dict(source=dict(kind='audio', pipeline=dict(jobId='other')))]:
+        with pytest.raises(ValueError):
+            evaluation_copy(pred, {**source, **bad})
+    with pytest.raises(ValueError):
+        evaluation_copy({**pred, 'originalAudio': {**source['originalAudio'], 'offsetSeconds': 0}}, source)
+    with pytest.raises(ValueError):
+        evaluation_copy({**pred, 'arrangement': {'measureMap': [4, 2]}}, source)
+
+
+def test_gate_uses_unrounded_score():
+    assert not meets_target(.934999, .935) and meets_target(.935, .935)
+    assert not meets_target(None, .935)
+    with pytest.raises(ValueError):
+        meets_target(1., float('nan'))
+
+
+def test_cli_retains_failed_target_report_and_hashes_the_unmodified_input(tmp_path, monkeypatch, capsys):
+    ref, pred = choir()
+    pred['parts'][0]['notes'][0]['midi'] += 1
+    pred['source'] = dict(kind='audio', pipeline=dict(jobId='job'))
+    source = dict(id='job', timeSignature=[4, 4], tempo=120, measures=4,
+                  originalAudio=pred.pop('originalAudio'), source=pred['source'])
+    argv = ['arrangement_similarity', '--target', '.95']
+    hashes = {}
+    for name, item in dict(reference=ref, candidate=pred, map=MAP, source=source).items():
+        path = tmp_path / (name + '.json')
+        path.write_text(json.dumps(item))
+        hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+        argv.extend(['--' + name, str(path)])
+    monkeypatch.setattr(sys, 'argv', argv)
+    assert main() == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report['score'] == .9375 and report['passed'] and not report['meetsTarget']
+    assert report['sha256'] == hashes
+    assert json.loads((tmp_path / 'candidate.json').read_text()) == pred

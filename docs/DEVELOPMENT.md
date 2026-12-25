@@ -57,7 +57,11 @@
 
 `.venv/bin/python -m scripts.arrangement_similarity --reference work/reference.json --candidate work/candidate.json --map work/map.json`
 
-`choir-structure-1` 把四个层面的 F1 等权平均，每首未取整达到 0.85 才标 passed。F1 为两倍命中数除以两边总数；双方都没写不加分，整项无定义不判达标。
+带删节的录音编配解除连续音频同步。对这类首稿，另传同一任务保存的未剪底稿；脚本核对任务、速度、拍号与原小节范围，只在内存里给评测副本附时钟。跳过的小节不压缩原录音时间，切口前后分别投影，不制造新起音。下例检查当前逐曲门槛：
+
+`.venv/bin/python -m scripts.arrangement_similarity --reference work/reference.json --candidate work/first.json --source work/source.json --map work/map.json --target 0.935`
+
+`choir-structure-1` 把四个层面的 F1 等权平均。旧字段 `passed` 固定为历史门槛 0.85；另给 `--target` 时看 `meetsTarget`，每首独立比较未取整分值，未达标会保留报告并返回退出码 1。核对输出中的输入摘要，旧稿和新稿须用同一份参考与映射。F1 为两倍命中数除以两边总数；双方都没写不加分，整项无定义不判达标。
 
 1. 合并主唱，看音名且起音相差不超过 1/4 个四分拍，按相同音名在段内一对一匹配。不含独立回答、呼唤和念白。
 2. 每半小节实际唱出的和声（含低音）各音名覆盖至少 1/4 拍，按所在半小节和音名匹配；同音叠唱只算一次。inner 另看去掉低音后的结果。

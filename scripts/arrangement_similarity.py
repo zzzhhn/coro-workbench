@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+from copy import deepcopy
 from dataclasses import dataclass
 import hashlib
 import json
@@ -183,6 +184,32 @@ def _mean(rows):
     return sum(rows)/len(rows) if None not in rows else None
 
 
+def evaluation_copy(candidate, source):
+    """Recover a cut edition's recording clock without resyncing its playback."""
+    job = source.get('id')
+    audio = source.get('originalAudio')
+    require(isinstance(job, str) and job and isinstance(audio, dict)
+            and all(p.get('source', {}).get('kind') == 'audio'
+                    and p['source'].get('pipeline', {}).get('jobId') == job
+                    for p in (source, candidate)), 'Expected the original draft of the same audio job')
+    require(not source.get('arrangement') and source['timeSignature'] == candidate['timeSignature']
+            and 0 < source['tempo'] == candidate['tempo'] == audio['tempo'] < math.inf
+            and not any(s['tool'].startswith('tempo-') for p in source.get('parts', [])
+                        for s in p.get('symbols', [])), 'Source and edition need the same constant clock')
+    bars = candidate.get('arrangement', {}).get('measureMap')
+    require(isinstance(bars, list) and bars and len(bars) == candidate['measures']
+            and all(type(b) is int and 1 <= b <= source['measures'] for b in bars)
+            and bars == sorted(set(bars)) and audio.get('alignedThroughBar', source['measures']) >= bars[-1],
+            'Need an increasing measure map inside the aligned source')
+    require(candidate.get('originalAudio', audio) == audio, 'Conflicting recording clocks')
+    return deepcopy({**candidate, 'originalAudio': audio})
+
+
+def meets_target(score, target):
+    require(0 <= target <= 1, 'Target must be a fraction from 0 to 1')
+    return score is not None and score >= target
+
+
 def compare(reference, candidate, mapping, *, strict=True):
     """Rows contain [first beat, past-last beat, first second, past-last second]."""
     size = _bar(reference)
@@ -241,13 +268,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for label in ('reference', 'candidate', 'map'):
         parser.add_argument('--'+label, type=Path, required=True)
+    parser.add_argument('--source', type=Path, help='Uncut draft of the same job for a detached edition')
+    parser.add_argument('--target', type=float, help='Require this unrounded score in [0, 1]')
     opts = parser.parse_args()
-    payloads = {k: p.read_bytes() for k, p in vars(opts).items()}
+    payloads = {k: p.read_bytes() for k, p in vars(opts).items() if isinstance(p, Path)}
     inputs = {k: json.loads(v) for k, v in payloads.items()}
-    report = compare(inputs['reference'], inputs['candidate'], inputs['map'])
+    candidate = inputs['candidate']
+    if opts.source is not None:
+        candidate = evaluation_copy(candidate, inputs['source'])
+    elif 'originalAudio' not in candidate:
+        parser.error('Detached edition: supply --source with the uncut draft from this job')
+    report = compare(inputs['reference'], candidate, inputs['map'])
+    if opts.target is not None:
+        report.update(target=opts.target, meetsTarget=meets_target(report['score'], opts.target))
     report['sha256'] = {k: hashlib.sha256(v).hexdigest() for k, v in payloads.items()}
     print(json.dumps(report, allow_nan=False, indent=2))
+    return 0 if report.get('meetsTarget', True) else 1
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())
