@@ -616,6 +616,38 @@ function independentTurn(layer: VocalLayer, bar: number) {
   return separate.length >= 2 && new Set(layer.notes.map((n) => n.midi)).size >= 2;
 }
 
+/** The separator can follow a new fill instead of the returning tune. Both
+ * entrances must already be independently supported in this performance.
+ * Use the other statement for role only, never for its pitches or gates. */
+export function carriesReprise(source: ScoreProject, lead: ScorePart, layer: VocalLayer) {
+  const { notes, anchors } = layer;
+  if (layer.branch !== 'backing' || layer.kind !== 'duet' || layer.register ||
+      notes.length < 4 || new Set(notes.map(n => n.midi)).size < 3 || !anchors.length ||
+      anchors.some(a => a.vocalDelivery) || notes.some((n, i) => n.pairedFrames < 2 ||
+        (i && (n.start - end(notes[i-1]) > .25 || n.sourceStartMs < notes[i-1].sourceEndMs - 40)))) return false;
+  const bar = beatsPerBar(source);
+  const at = notes[0].start, until = end(notes.at(-1)!);
+  if (until-at < bar/2 || anchors.some(n => n.start < at-.25 || end(n) > until+.25)) return false;
+  const backing = source.parts.find(v => v.id === source.source.analysis?.independentVocals?.backingPartId);
+  if (!backing || backing.muted || !backing.volume || source.tempo !== source.source.analysis?.rhythm?.bpm) return false;
+  const original = (n: NoteEvent) => sounding(n) && n.origin === 'transcribed' && !n.vocalDelivery &&
+    !n.lyric && !n.tieTo && !n.slurTo && !n.sourceTuplet;
+  const melody = lead.notes.filter(sounding).sort(byStart);
+  const guide = backing.notes.filter(original);
+  if (anchors.some(a => !melody.some(n => n.id === a.id && original(n))) ||
+      notes.some(a => !guide.some(n => n.id === a.id))) return false;
+  return melody.some((first, j) => {
+    const delta = first.start - at;
+    if (Math.abs(delta) < Math.max(2*bar, until-at) || delta % bar || first.midi !== notes[0].midi) return false;
+    return notes.every((n, i) => {
+      const other = melody[j+i];
+      return other && original(other) && other.start === n.start + delta && other.midi === n.midi &&
+        Math.abs(other.duration - n.duration) <= .25 &&
+        guide.some(m => m.start === other.start && m.midi === other.midi);
+    });
+  });
+}
+
 export function assignDuets(source: ScoreProject, p: ScoreProject, protectedSpans: ProtectedSpan[] = []) {
   const { options, report } = p.arrangement!;
   const lead = source.parts.find((v) => v.id === options.leadPartId);
@@ -648,7 +680,7 @@ export function assignDuets(source: ScoreProject, p: ScoreProject, protectedSpan
     blocked = 0,
     taken = 0,
     pads = 0,
-    held = 0;
+    held = 0, reprises = 0;
   for (const { layer, line } of candidates) {
     const conflicts = [...choir, ...leads.flatMap((l) => l.notes)].filter((m) => clashesWith(line, m));
     const proposal =
@@ -687,11 +719,12 @@ export function assignDuets(source: ScoreProject, p: ScoreProject, protectedSpan
       )
     )
       continue;
-    if (layer.branch === 'stereo') {
+    const reprise = carriesReprise(source, lead, layer);
+    if (layer.branch === 'stereo' || reprise) {
       const answers = leads
         .filter((v) => v !== singer)
         .flatMap((v) => v.notes)
-        .filter((m) => sounding(m) && together(line[0], m) > eps);
+        .filter((m) => sounding(m) && line.some(n => together(n, m) > eps));
       if (
         answers.some(
           (m) =>
@@ -709,7 +742,13 @@ export function assignDuets(source: ScoreProject, p: ScoreProject, protectedSpan
         m.vocalTask = 'lead-response';
         m.velocity *= 0.62;
       }
-      held++;
+      if (reprise) {
+        for (const n of line) {
+          n.vocalTask = 'recorded-lead';
+          n.velocity = .8;
+        }
+        reprises++;
+      } else held++;
     } else if (layer.register) pads++;
     if (proposal) {
       proposal.event.midi = proposal.midi;
@@ -734,6 +773,7 @@ export function assignDuets(source: ScoreProject, p: ScoreProject, protectedSpan
     );
   if (pads)
     report.changes.push(`其中 ${pads} 处由一位领唱托住垫音，另一位唱主线。已按原声核对上下音区，仍需听校。`);
+  if (reprises) report.changes.push('有 ' + reprises + ' 句主线在另一遍被加花盖住，两人按本次录音同时唱，加花放轻。');
   if (held)
     report.changes.push(`有 ${held} 处从录音核对到持续的主旋律，交给另一人唱。原先的垫音或短句保留并轻唱。`);
 }

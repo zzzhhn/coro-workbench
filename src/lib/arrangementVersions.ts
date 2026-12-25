@@ -6,7 +6,7 @@ import { analyzeSong, explainDraft, listeningWindow, sounding, upperMelody } fro
 import { fitRanges, reviseInPlace } from './arrangementFeedback';
 import { validEnsemble } from './arrangementEngines';
 import { recordingBasis, type RecordingBasis } from './recordingArrangement';
-import { currentVocalLayers } from './independentVocals';
+import { carriesReprise, currentVocalLayers } from './independentVocals';
 import { currentOpeningPulses } from './recordingParts';
 import { additionalSolo } from './vocalDelivery';
 import { beatsPerBar, newId, validateProject } from './music';
@@ -268,7 +268,10 @@ function verifyDraft(source: ScoreProject, project: ScoreProject, current?: Scor
   const map = sourceMeasureNumbers(project);
   if (o.vocalWriting === 'ensemble-2') {
     const evidence = currentVocalLayers(source,material).filter(p => p.kind === 'duet')
-      .flatMap(p => p.notes.map(n => ({...n, held:p.branch === 'stereo'})));
+      .flatMap(p => {
+        const held = p.branch === 'stereo' || carriesReprise(source, material, p);
+        return p.notes.map(n => ({ ...n, held }));
+      });
     const opening = currentOpeningPulses(source, Math.min(...material.notes.map(n => n.start)));
     const unused = new Map(opening?.pulses.map(c => [c.start, c.duration]));
     const seen = new Set<string>();

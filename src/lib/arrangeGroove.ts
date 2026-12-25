@@ -12,6 +12,8 @@ import type { ArrangementOptions, ArrangementSectionPlan, ChordEvent, NoteEvent,
 import { MIN_BREATH_SECONDS, planVocalBreaths } from './vocalBreathing';
 import { recordingBasis } from './recordingArrangement';
 import { pedalGroove, strummedAttacks, strummedPulse, voicePedal } from './recordingBass';
+import { singRiff } from './recordingRiff';
+import { strumBass } from './strumSection';
 import { hasSyllablePhrasing } from './leadRelay';
 import { currentVocalLayers, layerNotes } from './independentVocals';
 import { applyRecordedPhrasing, sungBass } from './arrangeRecording';
@@ -698,9 +700,11 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
     n.midi += interval;
     fifths++;
   }
+  const picked = strums?.size && bassPart ? strumBass(source,bassPart,line,transpose,options.ensemble?.ranges?.B ?? BASS.range,strums) : 0;
   const pedals = band && bassPart && options.vocalWriting === 'ensemble-2' && options.recordingFeel === 'pedal'
     && !options.bassDevelopment && options.difficulty !== 'easy'
     ? voicePedal(line, pedalGroove(source, bassPart), transpose, options.ensemble?.ranges?.B ?? BASS.range) : 0;
+  const riff = pedals && bassPart ? singRiff(source, bassPart, line, transpose, options.ensemble?.ranges?.B ?? BASS.range) : 0;
   const bass = band ? sungBass(line, band, source.tempo, total, options.ensemble?.ranges?.B ?? BASS.range,
     accents || strums?.size ? sung.concat(recovered) : undefined, strums) : line;
   // A sparse bass may need support between attacks, but silence before its
@@ -838,6 +842,8 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
   if (!sourceBass.length) report.warnings.push('没有可用的独立低音轨，Bass 由可用和弦的根音或转位低音支撑。');
   if (!writtenChords.length) report.warnings.push('源谱没有可用的和弦标记，伴唱使用推断和弦，请对照原曲。');
   report.changes = [
+    ...(picked ? ['Bass 在 ' + picked + ' 小节与拨弦分担正拍和提前的弱起。'] : []),
+    ...(riff ? ['Bass 在 ' + riff + ' 小节以反复听到的低音落点分句，保留提前换和弦的切分和回到踏音的弱起。'] : []),
     ...(pedals ? ['Bass 在 ' + pedals + ' 处反复音型上换气或接唱和弦共同音，保留后面的弱拍。'] : []),
     ...(fifths ? ['保留连续拨弦的节拍，Bass 在 ' + fifths + ' 处用五度回应根音。五度是新写的声部。'] : []),
     `Solo 保留已选主旋律的 ${leadNotes.length} 个发声音符、起拍和时值。`,

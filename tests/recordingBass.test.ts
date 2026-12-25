@@ -54,6 +54,28 @@ it.each([
   );
 });
 
+it.each(['heard','single','shifted clock','malformed','edited'])('lets the bass take the lifted stroke only with a repeated supported guitar pattern (%s)', mode => {
+  const s = strumming();
+  const evidence=s.source.analysis!.ensembleColours!;
+  for(const bar of evidence.bars) {
+    if(mode==='single' && bar.start!==4)continue;
+    bar.strum={version:'strum-attacks-1',chroma:[100,0,0,0,61,0,0,72,0,38,0,0],offsets:[0,.75,1.5,2.5,3.5]};
+  }
+  if(mode==='malformed') evidence.bars[1].strum!.offsets.push(3.75);
+  if(mode==='edited') s.parts[2].notes[5].origin='manual';
+  if(mode==='shifted clock')evidence.offsetSeconds+=.3;
+  const before=structuredClone(s);
+  const options=recommendDraft(s,s.parts[0],{...smallChoir,S:2,A:2,Solo:2});
+  const result=generateArrangementVersion(s,options).project;
+  const active=result.parts.find(v=>v.role==='bass')!.notes.filter(n=>n.start>=4&&n.start<8&&n.id.startsWith('pluck-b-'));
+  expect(s).toEqual(before);
+  if(mode!=='heard')return expect(active).toEqual([]);
+  expect(active.map(n=>n.start)).toEqual([4,5,5.5,7]);
+  expect(active.every(n=>!n.sourceRef && n.origin==='arranged')).toBe(true);
+  const choir=result.parts.filter(v=>v.role==='harmony').flatMap(v=>v.notes.filter(n=>n.id.startsWith('section-chord-')&&n.start>=4&&n.start<8));
+  expect([...new Set(choir.map(n=>n.start))].sort()).toEqual([4.75,6.5,7.5]);
+});
+
 it('keeps quiet bass echoes quiet when a separate passage has repeated strums', () => {
   const s = strumming();
   for (const n of s.parts[0].notes) if (n.start >= 24) n.midi! -= 5;

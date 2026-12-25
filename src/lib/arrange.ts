@@ -9,6 +9,11 @@ import { fillSectionUnisons } from './sectionUnison';
 import { relayLead } from './leadRelay';
 import { assignDuets } from './independentVocals';
 import { voiceDividedVowels, writeRecordingParts } from './recordingParts';
+import { riffChords } from './recordingRiff';
+import { strumChoir } from './strumSection';
+import { keyboardChoir } from './keyboardSection';
+import { sharePads } from './sectionChords';
+import { compactKeyboardBreaks } from './keyboardInterludes';
 import { sketchHarmony, vocalSketch } from './vocalSketch';
 import { ensembleVP, vocalPercussionPart } from './arrangeVocalPercussion';
 import type {
@@ -535,8 +540,9 @@ export function arrangeIndependentParts(source: ScoreProject, options: Arrangeme
   const context = protectedSpans.length ? {
     ...interludeContext, protectedSpans: [...(interludeContext?.protectedSpans ?? []), ...protectedSpans],
   } : interludeContext;
+  const pads=new Set<string>();
   const draft = arrangeMaterial(material, leadPartId === options.leadPartId ? options : { ...options, leadPartId },
-    context, protectedSpans.length ? source : material, protectedSpans);
+    context, protectedSpans.length ? source : material, protectedSpans, pads);
   if (options.ensemble?.Solo === 2 && options.preset === 'solo-satb' && options.engine !== 'written-choir') {
     const prior = new Set(inspectArrangement(draft).warnings);
     relayLead(draft);
@@ -562,7 +568,18 @@ export function arrangeIndependentParts(source: ScoreProject, options: Arrangeme
     };
     report.warnings.push(leadOwnershipWarning(report.leadOwnership));
   }
-  return draft;
+  const shortened=compactKeyboardBreaks(source,draft,context);
+  if (shortened!==draft || pads.size) {
+    const {report}=shortened.arrangement!;
+    const prior=new Set(inspectArrangement(draft).warnings);
+    // Let singers trade whole pads on the final score clock. A phrase
+    // discarded in the middle of the break cannot relieve a long rest.
+    if (pads.size) sharePads(shortened,pads);
+    const next=inspectArrangement(shortened);
+    Object.assign(report,next,{changes:report.changes,
+      warnings:[...report.warnings.filter(w=>!prior.has(w)), ...next.warnings]});
+  }
+  return shortened;
 }
 
 export function applySectionUnison(draft: ScoreProject, options: ArrangementOptions) {
@@ -588,7 +605,7 @@ export function reuniteDivisi(input: ScoreProject, betweenLeads = false) {
 }
 
 function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, interludeContext: InterludeContext | undefined,
-  formSource: ScoreProject, withheldLead: FormCut[]): ScoreProject {
+  formSource: ScoreProject, withheldLead: FormCut[], pads:Set<string>): ScoreProject {
   if (options.engine === 'written-choir') {
     const copy = arrangeWrittenChoir(source, options);
     copy.arrangement!.report = { ...inspectArrangement(copy), changes: copy.arrangement!.report.changes };
@@ -635,6 +652,9 @@ function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, inte
       // here changes the chord choices on either side of an accepted bar.
       voiceDividedVowels(project, withheldLead);
       writeRecordingParts(source, project, interludeContext?.protectedSpans);
+      riffChords(source,project);
+      strumChoir(source,project);
+      keyboardChoir(source, project, withheldLead, pads);
       const { report } = project.arrangement!;
       const inspection = inspectArrangement(project);
       const notices = report.warnings.filter(w => !prior.has(w));

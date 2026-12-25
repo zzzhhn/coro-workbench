@@ -59,7 +59,7 @@ export function planVocalBreaths(
   maxPhraseSeconds: number,
   newNoteId: () => string,
   minimumSoundSeconds = 0,
-  { preferReattack = false }: { preferReattack?: boolean } = {},
+  { preferReattack = false, editable }: { preferReattack?: boolean; editable?: (n: NoteEvent) => boolean } = {},
 ) {
   if (![tempo, barLength, maxPhraseSeconds].every((value) => Number.isFinite(value) && value > 0))
     throw new Error('换气规划需要有效速度、小节长度和乐句时长。');
@@ -85,7 +85,7 @@ export function planVocalBreaths(
       [];
     for (let index = phrase.first; index <= phrase.last; index++) {
       const note = notes[index];
-      if (note.midi === null || note.velocity <= 0 || note.start >= deadline) continue;
+      if (note.midi === null || note.velocity <= 0 || note.start >= deadline || (editable && !editable(note))) continue;
       const end = note.start + note.duration;
       const next = notes
         .slice(index + 1, phrase.last + 1)

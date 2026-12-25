@@ -215,7 +215,7 @@ export function fillSectionUnisons(project: ScoreProject, betweenLeads = false) 
           // An exposed lead already has its recorded partner. Preserve the
           // other singer's rest instead of adding another copy of the pad.
           const source = bars.get(donor)![i];
-          if (source.some(n => n.vocalTask || leads.some(l =>
+          if (source.some(n => n.vocalTask || (betweenLeads && n.id.startsWith('section-chord-')) || leads.some(l =>
             Math.min(to, n.start + n.duration, l.start + l.duration) > Math.max(from, n.start, l.start) + EPS))) continue;
           const fit = fitBar(source, starts.get(donor)!, part, timing, from, previous,
             heads[cursor], prior?.donor === donor && prior.to === from);

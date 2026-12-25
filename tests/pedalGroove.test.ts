@@ -85,6 +85,23 @@ it('hears a fresh bass downbeat after a pickup rings over the barline', () => {
   expect(line.some((n) => n.start === 15.75 && n.midi! % 12 === 2)).toBe(true);
 });
 
+it.each([[-3,94],[0,101],[5,114]])('keeps a repeated riff on its pickup after a %i semitone change', (shift,bpm) => {
+  const p=pedal(bpm);
+  for (const n of p.parts[3].notes) {
+    if (n.midi===38) n.start=Math.floor(n.start);
+    if (n.midi===36 && n.start%8===6) n.start-=.5;
+  }
+  const before=structuredClone(p);
+  const line=arrange(p,shift);
+  const head=line.filter(n=>n.start<8 && n.id.startsWith('riff-b-'));
+  expect(head.map(n=>n.start)).toEqual([0,2,3.5,4,5.5]);
+  expect(head.at(-1)!.midi!%12).toBe((14+shift)%12);
+  expect(head.every(n=>!n.sourceRef && n.origin==='arranged')).toBe(true);
+  expect(p).toEqual(before);
+  p.parts[2].notes[1].origin='manual';
+  expect(arrange(p,shift).some(n=>n.start<4 && n.id.startsWith('riff-b-'))).toBe(false);
+});
+
 it('closes the vowel before the break even when two echo notes were already joined', () => {
   const p = pedal();
   const notes = p.parts[2].notes.filter((n) => n.start >= 8 && n.start < 12);

@@ -41,6 +41,61 @@ function describe(notes: NoteEvent[]) {
 }
 type Bar = ReturnType<typeof describe>;
 
+// When the singer already supplies the syncopation, the beatboxer can
+// mark the pulse or leave a breath after the last kick of a turnaround.
+// Derive the steady foot from this kit. A tom fill or a swing feel wins.
+function riffPocket(bars: Bar[], i: number, low: NoteEvent[], gap: number) {
+  const bar = bars[i];
+  if (!bar.safe || !low.length || low.some(n=>!n.id.startsWith('riff-b-')) || bar.swing) return;
+  const straight = (b: Bar) => b.safe && !b.swing && b.notes.every(n => Number.isInteger(n.start*4)) &&
+    b.hands.every(n => n.midi === 42 || n.midi === 46 || n.midi === 38 && n.velocity < .62);
+  // The same bass anticipation can have a different snare flourish each
+  // time. Only reduce it if the kick pattern itself establishes the break.
+  const lastKick = bar.feet.at(-1);
+  const push = lastKick && at(lastKick,1.5) && bar.feet.some(n=>at(n,.75)) && bar.backs.some(n=>at(n,1));
+  const recurring = !!push && low.some(n=>at(n,1.5) && n.duration>=1) &&
+    bar.hands.every(n=>n.midi===42 || n.midi===46 || n.midi===38 && n.start%4>=2) &&
+    bar.hands.filter(n=>n.midi===38).length<=1 &&
+    bars.filter(b=>b.key===bar.key && straight(b) && b.backs.some(n=>at(n,1))).length>=3;
+  // If the fill itself is irregular, keep its attacks on the recording
+  // clock. Move just the crowded kick to the nearest open hat position
+  // under the bass vowel. Do not attach a recording id to a moved hit.
+  const crowded = bar.feet.find(n=>bar.backs.some(b=>b.start>n.start && b.start-n.start<gap-eps));
+  if (!recurring && crowded && bar.hands.some(n=>n.midi===38 || !Number.isInteger(n.start*4)) &&
+      bar.notes.every(n=>!n.sourceTuplet && n.midi!==37) && low.some(n=>n.start<=crowded.start &&
+        n.start+n.duration>=crowded.start+.25-eps)) {
+    const shift = Math.floor(crowded.start)+.5;
+    const hat = bar.hands.find(n=>n.start===shift && n.midi===42);
+    if (shift < crowded.start && bar.feet.length>=2 && !bar.notes.some(n=>n!==hat && n!==crowded &&
+        Math.abs(n.start-shift)<gap-eps)) {
+      const sequence = bar.notes.filter(n=>n!==hat).map(n=>n===crowded ? {...n,start:shift}:n);
+      return sequence.map((n,j)=>{
+        const midi=n.midi as Drum;
+        return {id:'pocket-fill-'+i+'-'+j,start:n.start,midi,velocity:n.velocity,origin:'arranged',
+          lyric:syllables[midi],duration:Math.min(.5,(sequence[j+1]?.start??4*i+4)-n.start),
+          ...(n.start===shift ? {} : {sourceRef:n.sourceRef??n.id})} satisfies NoteEvent;
+      });
+    }
+  }
+  if (!recurring && (!straight(bar) || !bar.feet.length || !bar.backs.length)) return;
+  const near = bars.slice(Math.max(0,i-4),i+5).filter(b => straight(b) && b.backs.length===2);
+  const model = near.filter(b => b.feet.length===2 && at(b.feet[0],0) && at(b.feet[1],2));
+  if (!recurring && ((model.length<2 && !(crowded && model.length && low.some(n=>at(n,1.5)))) ||
+      !near.some(b => b.hands.length>=2))) return;
+  const release = recurring || push && low.some(n => at(n,1.5)) && near.some(b => b !== bar && b.key === bar.key);
+  if (!release && !bar.backs.some(n => at(n,3)) && !bar.notes.some(n => n.start%4>=2.5)) return;
+  const strokes: NoteEvent[] = [];
+  for (let beat=0;beat<(release?2:4);beat+=.5) {
+    const foot = beat===0 || beat===(release?1.5:2);
+    const midi: Drum = foot ? 36 : Number.isInteger(beat) ? 38 : 42;
+    const hit = bar.notes.find(n => n.midi===midi && at(n,beat));
+    strokes.push({id:'pocket-'+i+'-'+beat*12, midi,start:4*i+beat,duration:.5,
+      lyric:syllables[midi],velocity:hit?.velocity ?? (foot?.61:midi===38?.55:.33),origin:'arranged',
+      ...(hit ? {sourceRef:hit.sourceRef ?? hit.id} : {})});
+  }
+  return strokes;
+}
+
 // One mouth cannot always release a kick in time for the next snare.
 // If Bass actually sings the anticipation through the pulse, give VP a
 // less crowded foot pattern heard repeatedly in the same run. Only the
@@ -307,7 +362,7 @@ export function steadyPocket(p: ScoreProject, kit: ScorePart, line: NoteEvent[])
   let written = 0, paired = 0;
   for (let i = 0; i < bars.length; i++) {
     const shared = shareFoot(bars, i, low[i], gap);
-    const phrase = pocket(bars, i, i * 4 < firstLead, gap <= 1 / 3, shared);
+    const phrase = riffPocket(bars, i, low[i], gap) ?? pocket(bars, i, i * 4 < firstLead, gap <= 1 / 3, shared);
     const prev = reduced.at(-1);
     const next = original[i + 1]?.[0];
     if (

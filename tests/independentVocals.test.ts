@@ -9,6 +9,7 @@ import {
 } from '../src/lib/arrangementVersions';
 import {
   assignDuets,
+  carriesReprise,
   currentVocalLayers,
   octaveLeads,
   overlapsVocalLayer,
@@ -29,6 +30,32 @@ const extra = (p: ScoreProject) => line(p).filter((n) => n.vocalTask === 'counte
 const shape = (line: NoteEvent[]) => line.map((n) => [n.start, n.duration, n.midi, n.lyric, n.vocalDelivery]);
 const end = (n: Pick<NoteEvent, 'start' | 'duration'>) => n.start + n.duration;
 const clone = <T>(value: T) => JSON.parse(JSON.stringify(value)) as T;
+
+it.each(['same', 'new lyric', 'missing guide', 'unpaired', 'shifted', 'edited', 'muted'])(
+  'compares two independent statements before foregrounding a returning voice (%s)', (caseName) => {
+    const p = recording(100);
+    const [lead, backing] = p.parts;
+    const phrase = (first: number, id: string) => [60, 62, 64, 62].map((midi, i) => ({
+      id: id + i, midi, start: first + i / 2, duration: .5, velocity: .75, origin: 'transcribed' as const,
+    }));
+    const call = { ...phrase(16, 'answer')[0], duration: 2, midi: 72 };
+    lead.notes = [...phrase(4, 'first'), call];
+    const tune = phrase(16, 'tune');
+    backing.notes = [...phrase(4, 'partner'), ...tune];
+    p.source.analysis!.independentVocals!.phrases = [{
+      branch: 'backing', kind: 'duet', anchors: [structuredClone(call)], backingAnchors: structuredClone(tune),
+      notes: tune.map(n=>({...n, supportFrames: 6, pairedFrames: caseName==='unpaired' ? 1 : 4,
+        sourceStartMs:n.start*600, sourceEndMs:end(n)*600})),
+    }];
+    if (caseName==='missing guide') backing.notes.shift();
+    if (caseName==='new lyric') lead.notes[2].lyric = 'home';
+    if (caseName==='shifted') p.tempo++;
+    if (caseName==='edited') lead.notes[1].origin='manual';
+    if (caseName==='muted') backing.muted=true;
+    const [layer] = currentVocalLayers(p, lead);
+    expect(carriesReprise(p,lead,layer)).toBe(caseName==='same');
+  },
+);
 
 function write(p: ScoreProject, members = roster) {
   const options = recommendDraft(p, p.parts[0], members);

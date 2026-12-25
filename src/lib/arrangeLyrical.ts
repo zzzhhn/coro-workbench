@@ -415,7 +415,8 @@ export function arrangeLyrical(source: ScoreProject, options: ArrangementOptions
           previousEnd = right;
           // Do not put a consonant in the middle of a measured pedal just
           // because a different upper chord starts there.
-          const heldAcross = chord.movingBass != null && bassAnchor && endOf(bassAnchor) >= end + .375;
+          const heldAcross = chord.movingBass != null && ((bassAnchor && endOf(bassAnchor) >= end + .375)
+            || voicings.some(next=>next.start===end && !next.reattack && next.movingBass===chord.movingBass));
           const accentBass = voice === 3 && !heldAcross && section.bass !== 'sustain' && right - left >= 1 - EPS
             && (!sourcePhrasing || (bassAnchor?.start === left && right === end));
           const gap = accentBass ? 0.25 : 0;

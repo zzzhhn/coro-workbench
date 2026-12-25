@@ -9,6 +9,7 @@ import Modal from './Modal';
 import type { ArrangementOptions, EnsembleProfile, MeasureLock, ScorePart, ScoreProject } from '../lib/types';
 import { analyzeSong, choirFor, explainDraft, recommendDraft, upperMelody } from '../lib/arrangementAdvisor';
 import { sourceMeasureNumbers, proposeInterludeCuts } from '../lib/arrangementForm';
+import { keyboardBreaks } from '../lib/keyboardInterludes';
 import { ChoirSetup, ChoirRanges } from './ChoirSetup';
 import { currentVocalLayers } from '../lib/independentVocals';
 import {
@@ -230,18 +231,21 @@ export default function ArrangeDialog({
   const lockedTail = locks.some(l => (sourceMap?.[l.last-1] ?? l.last) > (analysis?.tailEnd ?? project.measures));
   const lockedIntro = locks.some(l => (sourceMap?.[l.first-1] ?? l.first) <= (analysis?.intro ?? 0));
   const internal = useMemo(() => {
-    if (!lead || !isSourceChant(options.engine)) return [];
+    if (!lead) return [];
+    if (options.engine==='lyrical' && options.recordingFeel==='flowing' && options.balladPhrasing==='source-phrases')
+      return keyboardBreaks(project,lead.id).map(p=>'第 '+(p.start/4+1)+' 至 '+p.end/4+' 小节钢琴间奏');
+    if (!isSourceChant(options.engine)) return [];
     const bar = beatsPerBar(project);
     const retainedBars = Math.max(3, Math.min(5, Math.round(14*project.tempo/(bar*60))));
     return proposeInterludeCuts(project,{leadPartId:lead.id,retainedBars,minimumSilentBars:Math.max(6,retainedBars+2)})
       .filter(p => (p.end-p.start)*60/project.tempo>=15)
       .map(p => `第 ${1+p.start/bar} 至 ${p.end/bar} 小节间奏`);
-  },[project,lead,options.engine]);
+  },[project,lead,options.engine,options.recordingFeel,options.balladPhrasing]);
   const useSuggested = (next: ArrangementOptions) => {
     setFollowRecommendation(true);
     setOptions({ ...next, grooveEndBar: lockedTail || keepFull ? undefined : next.grooveEndBar,
       trimIntroBars:lockedIntro || keepFull ? undefined : next.trimIntroBars,
-      sourceInterludes:keepFull && isSourceChant(next.engine) ? 'preserve' : next.sourceInterludes,
+      sourceInterludes:keepFull && next.sourceInterludes ? 'preserve' : next.sourceInterludes,
       ...(locked ? { divisi:options.divisi, vpSourceId:options.vpSourceId, percussion:options.percussion,
         transpose:options.transpose, vocalSplit:options.vocalSplit, upperMelody:options.upperMelody,
         sopranoRelay:options.sopranoRelay } : {}) });
@@ -327,7 +331,7 @@ export default function ArrangeDialog({
   const chooseLength = (shorten:boolean) => {
     setKeepFull(!shorten);
     setOptions({ ...options, grooveEndBar:shorten ? tail : undefined, trimIntroBars:shorten ? intro : undefined,
-      sourceInterludes:sourceChant ? (shorten ? 'compact':'preserve') : undefined });
+      sourceInterludes:sourceChant || internal.length ? (shorten ? 'compact':'preserve') : undefined });
   };
   const grooveParts = leadChoices.filter((part) => part.id !== lead?.id);
   const grooveBass = grooveParts.find(part => part.id === options.bassPartId)

@@ -333,6 +333,9 @@ export interface SourceInfo {
       bpm: number;
       offsetSeconds: number;
       bars: Array<{ start: number; pitches: number[][]; chords: ChordEvent[];
+        strum?: { version:'strum-attacks-1'; offsets:number[]; chroma:number[] };
+        /** Sounding key, relative strength, observed onset in recording ms (null for a sustain). */
+        piano?: { version: 'keyboard-gestures-1'; keys: [number, number, number | null][][] };
         bass: Array<VocalAnchor & { velocity: number }> }>;
     };
     /** Chord stabs on the selected recording's bass clock, not sung notes. */

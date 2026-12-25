@@ -1,7 +1,7 @@
 import { beatsPerBar } from './music';
 import { scoreClock } from './scoreClock';
 import type { NoteEvent, ScoreProject } from './types';
-import { MIN_BREATH_SECONDS, phraseLimitSeconds, vocalPhrases } from './vocalBreathing';
+import { awkwardVocalLeap, MIN_BREATH_SECONDS, phraseLimitSeconds, vocalPhrases } from './vocalBreathing';
 import { hasPitch, vocalPitchRange } from './vocalDelivery';
 
 const end = (n: NoteEvent) => n.start + n.duration;
@@ -21,6 +21,10 @@ export function relayLead(project: ScoreProject, duets: Array<{ start: number; e
   const { seconds } = scoreClock(project);
   const bar = beatsPerBar(project);
   const syllables = hasSyllablePhrasing(project);
+  // A clean change of register is a cue for the other soloist, even when
+  // the vocal is too elastic to identify every consonant on a fixed grid.
+  const relayRegister = syllables || (meta.options.vocalWriting === 'ensemble-2' &&
+    project.source.kind === 'audio' && !!meta.options.recordingFeel);
   const budget = phraseLimitSeconds(meta.options.difficulty);
   // An uncertain beat grid cannot tell us where a word starts. A short
   // recorded release or a long vowel ending on a downbeat can still give
@@ -54,8 +58,8 @@ export function relayLead(project: ScoreProject, duets: Array<{ start: number; e
       // chance to breathe. Never put a cut inside a word or held partner.
       const downbeat = Math.abs(n.start / bar - Math.round(n.start / bar)) < 1e-5;
       const leap = hasPitch(prior) && hasPitch(n) && Math.abs(n.midi - prior.midi) >= 7;
-      const change = syllables && pause < MIN_BREATH_SECONDS && hasPitch(prior) && hasPitch(n) &&
-        Math.abs(n.midi - prior.midi) > 9 && !prior.sourceTuplet && !prior.lyric && !n.lyric;
+      const change = relayRegister && pause >= -1e-5 && !prior.sourceTuplet && !prior.lyric && !n.lyric &&
+        awkwardVocalLeap(solo, prior, n, n.start - end(prior), pause, bar);
       const release = prior.duration >= 1 || n.duration >= bar / 2;
       const pickup = change || pause >= .10 || (downbeat && (delivery || release || leap || section)) ||
         (leap && release) || (delivery && prior.duration >= .5);
@@ -64,7 +68,7 @@ export function relayLead(project: ScoreProject, duets: Array<{ start: number; e
         prior.origin === 'transcribed' && n.origin === 'transcribed' &&
         !prior.lyric && !n.lyric && !prior.sourceTuplet && !n.sourceTuplet;
       if (pause >= MIN_BREATH_SECONDS || (pause >= 0.12 && (delivery || cadence || section)) ||
-          relay || (syllables && pause >= -1e-5 && pickup && !prior.sourceTuplet && !prior.lyric && !n.lyric)) {
+          relay || change || (syllables && pause >= -1e-5 && pickup && !prior.sourceTuplet && !prior.lyric && !n.lyric)) {
         cuts.push({
           i, change,
           strength: Math.min(1.5, pause) + Number(delivery) + Number(cadence) * 0.4 + Number(section) +

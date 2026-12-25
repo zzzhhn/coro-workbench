@@ -1,4 +1,5 @@
 import { currentColours, ends, pc, snap, type Colour } from './recordingColours';
+import { sungBassSteps } from './keyboardBass';
 import type { ChordEvent, ScoreProject } from './types';
 
 export type SingingChord = ChordEvent & {
@@ -47,7 +48,7 @@ export function movingLine(p: ScoreProject) {
           .map((n) => pc(n.midi!)),
       ).size >= 2,
   );
-  if (turns.length >= 2) return bars;
+  if (turns.length >= 2) return new Map([...bars].map(([t,b])=>[t,{...b,bass:sungBassSteps(b)}]));
 }
 
 // After a clear rest, an exposed upper pickup can already imply the next
@@ -97,8 +98,8 @@ export function followLine(chord: ChordEvent, bars: Map<number, Colour>, shift: 
     }
   }
   const edges = [...cut].sort((a, b) => a - b);
-  return edges.map((start, i) => {
-    const end = edges[i + 1] ?? stop;
+  return edges.map((start, index) => {
+    const end = edges[index + 1] ?? stop;
     const slot: SingingChord = { ...chord, start, duration: end - start };
     const bar = bars.get(Math.floor(start / 4) * 4);
     if (!bar) return slot;
@@ -113,6 +114,14 @@ export function followLine(chord: ChordEvent, bars: Map<number, Colour>, shift: 
       .sort((a, b) => b.start - a.start)[0];
     // null denotes an observed rest. Keep the chord's own inversion then.
     if (!low) {
+      // A treble arpeggio after a sustained left hand need not bring
+      // in the (often very different) root implied by its upper notes.
+      const pedal = bar.bass.find(n=>n.start<=start-1 && ends(n)>=start-.5 && n.duration>=1.5);
+      if (pedal?.midi != null && bar.piano && start>bar.start) {
+        const keys=bar.piano.keys.slice((start-bar.start)*2,(end-bar.start)*2).flat();
+        if (keys.length>0 && keys.every(([m])=>m>pedal.midi!+4))
+          return {...slot, movingBass:pc(pedal.midi+shift)};
+      }
       const top = treblePickup(slot, bar, bars);
       if (top) {
         slot.bassEntry = end;
@@ -122,7 +131,17 @@ export function followLine(chord: ChordEvent, bars: Map<number, Colour>, shift: 
       }
       return { ...slot, movingBass: null };
     }
-    const bassEntry = low.start > start + 0.15 ? low.start : start;
-    return { ...slot, movingBass: pc(low.midi! + shift), bassEntry, reattack: low.start >= start - 0.15 };
+    // A quiet bass stem can acquire the fundamental late. Use the
+    // simultaneous piano attack only if the same bottom key keeps ringing.
+    const i = (start - bar.start) * 2;
+    const keys = bar.piano?.keys;
+    const struck = keys?.[i]?.some(([m, strength, ms]) => m === low.midi && strength >= 35 &&
+      ms != null && !keys[i].some(([k, h]) => k < m && h >= 25) &&
+      keys[i + 1]?.some(([k, h]) => k === m && h >= 15));
+    const bassEntry = low.start > start + 0.15 && !struck ? low.start : start;
+    const repeatedKey = low.id.startsWith('low-piano-') && keys && start>bar.start &&
+      bar.bass.some(n=>n!==low && n.midi===low.midi && n.start<start && ends(n)>=start-1.25 &&
+        keys.slice(Math.max(0, i-2),i).some(row=>row.some(([m])=>pc(m)===pc(low.midi!))));
+    return { ...slot, movingBass: pc(low.midi! + shift), bassEntry, reattack: !repeatedKey && low.start >= start - 0.15 };
   });
 }

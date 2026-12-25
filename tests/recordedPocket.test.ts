@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createDemoProject } from '../src/lib/demo';
 import { ensembleVP } from '../src/lib/arrangeVocalPercussion';
 import { vocalPhrases } from '../src/lib/vocalBreathing';
+import { steadyPocket } from '../src/lib/recordedPocket';
 import type { ArrangementOptions, NoteEvent, ScorePart } from '../src/lib/types';
 
 const options: ArrangementOptions = {
@@ -14,6 +15,25 @@ const options: ArrangementOptions = {
   percussion: true,
   transpose: 0,
 };
+
+it.each([true, false])('lets the low riff hold a recurring break but preserves a one-off fill (%s)', recurring => {
+  const {p,kit} = song(92);
+  p.measures = 11;
+  const bass:ScorePart = {...kit,id:'voice-b',role:'bass',notes:[],volume:.8,muted:false};
+  p.parts.push(bass);
+  kit.notes=[];
+  for(let i=0;i<p.measures;i++){
+    const turn=i===5 || recurring && [1,3,7].includes(i);
+    const hits=turn ? [[0,36],[.5,42],[.75,36],[1,38],[1.5,36], i===5?[2.375,38]:[3,38]] :
+      [[0,36],[.5,42],[1,38],[1.5,42],[2,36],[3,38]];
+    for (const [t,midi] of hits)kit.notes.push({id:'drum-'+i+'-'+t,origin:'transcribed', start:i*4+t,duration:.125,midi,velocity:.75});
+    if(turn)bass.notes.push({id:'riff-b-'+i,origin:'arranged',start:i*4+1.5,duration:1.5,midi:46,velocity:.7});
+  }
+  const voice=steadyPocket(p,kit,kit.notes);
+  const close=voice.filter(n=>n.start>=20 && n.start<24);
+  expect(close.some(n=>n.start===22.375)).toBe(!recurring);
+  if(recurring)expect(close.map(n=>n.start)).toEqual([20,20.5,21,21.5]);
+});
 
 function song(tempo: number, count = 18) {
   const p = createDemoProject();
