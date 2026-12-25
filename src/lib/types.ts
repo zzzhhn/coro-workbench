@@ -495,7 +495,7 @@ export interface ArrangementOptions {
   /** Explicit opt-in on new drafts. Historical versions retain their writing. */
   vocalWriting?: 'ensemble-1' | 'ensemble-2';
   /** Frozen on recommendation. Only applies while the recorded anchors still match. */
-  recordingFeel?: 'strummed' | 'flowing';
+  recordingFeel?: 'strummed' | 'flowing' | 'pedal';
   upperMelody?: boolean;
   trimIntroBars?: number;
   /** Additional singers within each SATB section. */

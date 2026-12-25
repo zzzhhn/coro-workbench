@@ -11,7 +11,7 @@ import { beatsPerBar, newId, transposeChordSymbol, transposeKey, validateProject
 import type { ArrangementOptions, ArrangementSectionPlan, ChordEvent, NoteEvent, ScorePart, ScoreProject } from './types';
 import { MIN_BREATH_SECONDS, planVocalBreaths } from './vocalBreathing';
 import { recordingBasis } from './recordingArrangement';
-import { strummedPulse } from './recordingBass';
+import { pedalGroove, strummedPulse, voicePedal } from './recordingBass';
 import { hasSyllablePhrasing } from './leadRelay';
 import { currentVocalLayers, layerNotes } from './independentVocals';
 import { applyRecordedPhrasing, sungBass } from './arrangeRecording';
@@ -698,6 +698,9 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
     n.midi += interval;
     fifths++;
   }
+  const pedals = band && bassPart && options.vocalWriting === 'ensemble-2' && options.recordingFeel === 'pedal'
+    && !options.bassDevelopment && options.difficulty !== 'easy'
+    ? voicePedal(line, pedalGroove(source, bassPart), transpose, options.ensemble?.ranges?.B ?? BASS.range) : 0;
   const bass = band ? sungBass(line, band, source.tempo, total, options.ensemble?.ranges?.B ?? BASS.range,
     pulses ? sung.concat(recovered) : undefined, strums) : line;
   // A sparse bass may need support between attacks, but silence before its
@@ -835,6 +838,7 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
   if (!sourceBass.length) report.warnings.push('没有可用的独立低音轨，Bass 由可用和弦的根音或转位低音支撑。');
   if (!writtenChords.length) report.warnings.push('源谱没有可用的和弦标记，伴唱使用推断和弦，请对照原曲。');
   report.changes = [
+    ...(pedals ? ['Bass 在 ' + pedals + ' 处反复音型上换气或接唱和弦共同音，保留后面的弱拍。'] : []),
     ...(fifths ? ['保留连续拨弦的节拍，Bass 在 ' + fifths + ' 处用五度回应根音。五度是新写的声部。'] : []),
     `Solo 保留已选主旋律的 ${leadNotes.length} 个发声音符、起拍和时值。`,
     ...(recorded?.articulations ? [`按分轨低音安排可唱的八度，内声部接住 ${recorded.articulations} 处伴奏重音。`] : []),
