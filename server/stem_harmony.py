@@ -61,7 +61,7 @@ def _fit(chroma, low):
     return np.asarray(score)
 
 
-def _segments(frames, bass_notes, beats, bpm, offset, floor):
+def _segments(frames, bass_notes, beats, bpm, offset, floor, balanced=None):
     """Half-bar observations with a change cost. Silence breaks a run."""
     cost = np.zeros(len(STATES))
     history, windows = [], []
@@ -79,6 +79,8 @@ def _segments(frames, bass_notes, beats, bpm, offset, floor):
         active = (np.count_nonzero(pitches > max(floor, .13*pitches.max())) >= 2 and
                   np.count_nonzero(window.max(axis=1) > floor) >= max(3, .18*len(window)))
         # Short colour notes and passing basses should not force a change.
+        if active and balanced is not None:
+            pitches = balanced[a:b].mean(axis=0)
         values = _fit(pitches, low) if active else np.zeros(len(STATES))
         best = int(cost.argmax())
         change = .37 if start % 4 else .20
@@ -148,7 +150,8 @@ def _recurrent_sevenths(chords, frames, bass, beat, offset, floor):
     return changes
 
 
-def analyze_accompaniment(directory: Path, parts, beats, bpm, offset, check=lambda: None, spectra=None):
+def analyze_accompaniment(directory: Path, parts, beats, bpm, offset, check=lambda: None,
+                          spectra=None, *, piano_line=False):
     if spectra is None:
         spectra = read_spectra(directory, check)
     audit = dict(version=VERSION, status='insufficient', stems=list(spectra),
@@ -156,13 +159,26 @@ def analyze_accompaniment(directory: Path, parts, beats, bpm, offset, check=lamb
     if not spectra or max(map(len, spectra.values()))-min(map(len, spectra.values())) > 1:
         return [], audit
     length = min(map(len, spectra.values()))
-    frames = sum(_chroma(peaks[:length]) for peaks in spectra.values())
+    chroma = {name: _chroma(peaks[:length]) for name, peaks in spectra.items()}
+    frames = sum(chroma.values())
     ref = float(np.percentile(frames.max(axis=1), 95))
     if ref < .2:
         return [], audit
     bass = [n for p in parts if p['role'] == 'bass' for n in p['notes']]
     floor = max(.06, ref*.018)
-    chords = _segments(frames, bass, beats, bpm, offset, floor)
+    balanced = None
+    if piano_line and 'piano' in chroma:
+        # A low octave can ring five times louder than the key defining
+        # the harmony. Cap each key's vote on piano-led frames only. Use
+        # the original signal for silence, note timing and all other stems.
+        piano = chroma['piano']
+        level = piano.max(axis=1)
+        clear = (level > .07*ref) & (level > 1.5*(frames-piano).max(axis=1))
+        if clear.any():
+            balanced = frames.copy()
+            balanced[clear] = np.minimum(5*piano[clear], level[clear, None])
+            audit['pianoBalance'] = dict(frames=int(clear.sum()), version='piano-balance-1')
+    chords = _segments(frames, bass, beats, bpm, offset, floor, balanced)
     colours = _recurrent_sevenths(chords, frames, bass, 60/bpm, offset, floor)
     if colours:
         audit['recurrentSevenths'] = colours
@@ -217,7 +233,9 @@ def resolve_accompaniment(directory, events, grid, duration, check=lambda: None)
         bass = [dict(midi=e['midi'], start=(e['start']-offset)*bpm/60,
                      duration=(e['end']-e['start'])*bpm/60) for e in line+extra]
         chords, report = analyze_accompaniment(directory, [dict(role='bass', notes=bass)],
-                                               beats, bpm, offset, spectra=spectra)
+                                               beats, bpm, offset, spectra=spectra,
+                                               piano_line=any(e.get('articulationEvidence') == 'piano-attack'
+                                                              for e in extra))
         # Short leaks into a largely silent accompaniment do not warrant a
         # wholesale replacement of the symbolic proposal.
         if not chords or report.get('coverage', 0) < .4:
