@@ -14,6 +14,17 @@ const arrange = (source: ScoreProject, transpose = 0) => generateArrangementVers
 }).project;
 const choir = (p: ScoreProject) => p.parts.filter(v => v.role === 'harmony').flatMap(v => v.notes);
 
+it('reports crossings of the seated choir, not the isolated pair of new staves', () => {
+  const source = recording();
+  for (const note of source.parts[0].notes) note.midi = note.midi! - 1;
+  for (const chord of source.chords) chord.pitches = [60, 64, 67, 69, 71];
+  const p = arrange(source);
+  const crossings = (warnings: string[]) => warnings.filter(w => w.includes('处声部交叉'));
+  const actual = crossings(inspectArrangement(p).warnings);
+  expect(actual).toHaveLength(1);
+  expect(crossings(p.arrangement!.report.warnings)).toEqual(actual);
+});
+
 it('carries a common vowel through the chord change but respects the breath and the next consonant', () => {
   const p = arrange(recording());
   delete p.source.analysis!.quality!.syllableVersion;
