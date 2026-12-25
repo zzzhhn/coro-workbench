@@ -164,6 +164,69 @@ def _recurrent_sevenths(chords, frames, bass, beat, offset, floor):
     return changes
 
 
+def _pedal_dominants(chords, frames, bass, beat, offset, floor):
+    """Distinguish a dominant over its seventh from a diminished upper triad.
+
+    A repeated pedal can outweigh the quieter root in the accompaniment.
+    Preserve the inversion. Neither a tritone nor a neighbouring chord is
+    enough: require the whole chord to sound together on both returns.
+    """
+    def low_line(start, stop):
+        weight = np.zeros(12)
+        for n in bass:
+            if n['midi'] is not None:
+                weight[n['midi'] % 12] += max(0, min(stop, n['start']+n['duration']) - max(start, n['start']))
+        pedal = int(weight.argmax())
+        if weight[pedal] >= max(.25*(stop-start), .55*weight.sum()):
+            return pedal
+
+    def sustained(mask, share):
+        edges = np.diff(np.r_[0, mask, 0])
+        runs = np.flatnonzero(edges == -1) - np.flatnonzero(edges == 1)
+        return mask.mean() >= share and runs.max(initial=0) >= 5
+
+    returns = {}
+    for prev, c in zip(chords, chords[1:]):
+        start = c['start']
+        if prev['start'] + prev['duration'] != start:
+            continue
+        stop = start + c['duration']
+        pedal = low_line(start, stop)
+        if pedal is None or pedal != low_line(max(prev['start'], start-2), start):
+            continue
+        root = (pedal+2) % 12
+        tones = [(root+i) % 12 for i in KEY_COLOURS['9']]
+        # A competing chord member or a real alternative bass wins.
+        if not all(p % 12 in tones for p in c['pitches']):
+            continue
+        a, b = (round((offset+t*beat)*FPS) for t in (start, stop))
+        if a < 0 or b > len(frames) or b-a < 6:
+            continue
+        here = frames[a:b]
+        level = here.max(axis=1)
+        live = here[:, tones] >= np.maximum(.5*floor, .1*level[:, None])
+        together = live[:, :4].all(axis=1) & (level >= floor)
+        if not sustained(together, .4):
+            continue
+        ninth = sustained(together & live[:, 4], .35)
+        if not ninth and any(p % 12 == tones[4] for p in c['pitches']):
+            continue
+        returns.setdefault(root, []).append((c, ninth, int(together.sum())))
+
+    changes = []
+    for root, group in returns.items():
+        if len({c['start']//4 for c, _, _ in group}) < 2:
+            continue
+        for c, ninth, count in group:
+            suffix, shape = ('9', KEY_COLOURS['9']) if ninth else ('7', SHAPES['7'])
+            symbol = NAMES[root] + suffix + '/' + NAMES[(root+10) % 12]
+            if c['symbol'] == symbol:
+                continue
+            changes.append(dict(start=c['start'], before=c['symbol'], after=symbol, frames=count))
+            c.update(symbol=symbol, pitches=[48+root+i for i in shape])
+    return changes
+
+
 def _piano_releases(chords, piano, rest, beats, beat, offset, floor):
     """A half-bar mean can hide the release of a quiet, pedalled chord.
 
@@ -227,6 +290,9 @@ def analyze_accompaniment(directory: Path, parts, beats, bpm, offset, check=lamb
     colours = _recurrent_sevenths(chords, frames, bass, 60/bpm, offset, floor)
     if colours:
         audit['recurrentSevenths'] = colours
+    pedals = _pedal_dominants(chords, frames, bass, 60/bpm, offset, floor)
+    if pedals:
+        audit['pedalDominants'] = pedals
     if keys is not None:
         releases = _piano_releases(chords, piano, frames-piano, beats, 60/bpm, offset, floor)
         if releases:
