@@ -59,6 +59,7 @@ export function planVocalBreaths(
   maxPhraseSeconds: number,
   newNoteId: () => string,
   minimumSoundSeconds = 0,
+  { preferReattack = false }: { preferReattack?: boolean } = {},
 ) {
   if (![tempo, barLength, maxPhraseSeconds].every((value) => Number.isFinite(value) && value > 0))
     throw new Error('换气规划需要有效速度、小节长度和乐句时长。');
@@ -91,8 +92,12 @@ export function planVocalBreaths(
         .find((item) => item.midi !== null && item.velocity > 0);
       const propose = (resume: number, split: boolean) => {
         const start = resume - gapBeats;
+        // A slow piano bar can exceed the ordinary lookback. Before
+        // splitting a held vowel, also consider a real onset in the
+        // second half of the phrase. Never relax the singing deadline.
+        const horizon = preferReattack && !split ? maximumBeats / 2 : lookback;
         if (
-          start < deadline - lookback - EPS ||
+          start < deadline - horizon - EPS ||
           start > deadline + EPS ||
           start < note.start + minimumNote - EPS ||
           start >= end - EPS

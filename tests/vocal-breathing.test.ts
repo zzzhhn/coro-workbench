@@ -17,6 +17,16 @@ const plan = (notes: NoteEvent[], tempo = 120, limit = 10) => {
 };
 
 describe('physical vocal breathing', () => {
+  it.each([60, 66, 72])('can breathe before a long pedal instead of breaking it (%i bpm)', tempo => {
+    const notes = [note('a', 0, 3), note('b', 3, 3.5), note('pedal', 6.5, 7.5)];
+    const result = planVocalBreaths(notes, tempo, 4, 9.25, () => 'split', .52, { preferReattack: true });
+    expect(result.notes.map(n => n.start)).toEqual(notes.map(n => n.start));
+    expect(result.notes[2]).toEqual(notes[2]);
+    expect(result.cuts).toHaveLength(1);
+    expect(result.cuts[0].resumeBeat).toBe(6.5);
+    expect(result.longestPhraseSeconds).toBeLessThanOrEqual(9.25);
+  });
+
   it('counts rests in seconds, not a fixed number of beats', () => {
     const notes = [note('a', 0, 2), note('b', 2.5, 2)];
     expect(vocalPhrases(notes, 60)).toHaveLength(2);

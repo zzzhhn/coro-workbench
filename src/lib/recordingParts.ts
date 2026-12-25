@@ -642,17 +642,19 @@ export function voiceDividedVowels(p: ScoreProject) {
     for (const n of pads(v, [])) if (n.duration >= .5 && !n.writtenPitch) flexible.set(n, n.midi!);
   }
   const { events, active } = voicingEvents(p, flexible);
+  const flowing = options.engine === 'lyrical' && options.recordingFeel === 'flowing';
   const affected = new Set<NoteEvent>();
   for (const { n, i, peers } of events) {
     if (peers.some(({ note, index, bass }) => Math.abs(note.midi - n.midi) === 1 ||
-        (index >= 0 && !bass && ((index - i) * (note.midi - n.midi) > 0 || (note.midi - n.midi) % 12 === 0)))) {
+        (index >= 0 && (!bass || (flowing && Math.min(end(note), end(n)) - Math.max(note.start, n.start) >= .5)) &&
+          ((index - i) * (note.midi - n.midi) > 0 || (note.midi - n.midi) % 12 === 0)))) {
       affected.add(n);
       for (const { note } of peers) affected.add(note);
     }
   }
   const vowels = events.filter(e => affected.has(e.n)).map(e => ({ ...e, sustained: true, legato: true }));
   spreadUnderMelody(vowels, new Set(), scoreClock(p).seconds);
-  if (options.engine === 'lyrical' && options.recordingFeel === 'flowing') {
+  if (flowing) {
     const { delayed, released } = yieldToAnswer(p, flexible, { active, events }, scoreClock(p).seconds, true);
     if (delayed || released) p.arrangement!.report.changes.push('有 ' + (delayed + released) +
       ' 处伴唱在接句前收住或等接句唱完再进入。');

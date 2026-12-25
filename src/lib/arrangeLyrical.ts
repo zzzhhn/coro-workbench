@@ -110,11 +110,13 @@ function voicing(
           if (s < a || a < t || t < b) continue;
           const pitches = [s, a, t, b];
           const classes = new Set(pitches.map(pc));
+          const missing = together && chord.ringing ? chord.ringing.filter(m => !classes.has(m)).length : 0;
           const cost =
             pitches.reduce((sum, pitch, i) => sum + costs[i].get(pitch)!, 0) +
             (classes.has(chordRoot) ? 0 : 1.8) +
             (definingTone === undefined || classes.has(definingTone) ? 0 : 4.6) +
             (seventh === undefined || classes.has(seventh) ? 0 : 3.2) +
+            4 * missing +
             (together ? (3 - new Set([pc(s), pc(a), pc(t)]).size) * 3 : 0) +
             (4 - new Set(pitches).size) * 18 +
             Math.max(0, s - a - 12) +
@@ -385,11 +387,14 @@ export function arrangeLyrical(source: ScoreProject, options: ArrangementOptions
         const syllable = voice === 3 ? 'Dm' : section.energy <= 2 ? 'Hmm' : 'Ooh';
         let previousEnd = start;
         for (const window of voiceWindows) {
-          const left = Math.max(start, window.start, previousEnd);
+          const left = Math.max(voice === 3 ? chord.bassEntry ?? start : start, window.start, previousEnd);
           const right = Math.min(end, window.end);
           if (right - left < (sourcePhrasing ? 0.5 : 0.375) - EPS) continue;
           previousEnd = right;
-          const accentBass = voice === 3 && section.bass !== 'sustain' && right - left >= 1 - EPS
+          // Do not put a consonant in the middle of a measured pedal just
+          // because a different upper chord starts there.
+          const heldAcross = chord.movingBass != null && bassAnchor && endOf(bassAnchor) >= end + .375;
+          const accentBass = voice === 3 && !heldAcross && section.bass !== 'sustain' && right - left >= 1 - EPS
             && (!sourcePhrasing || (bassAnchor?.start === left && right === end));
           const gap = accentBass ? 0.25 : 0;
           const velocity = 0.37 + section.energy * 0.073 - (voice === 1 ? 0.045 : 0);
@@ -419,6 +424,7 @@ export function arrangeLyrical(source: ScoreProject, options: ArrangementOptions
       9.25,
       () => newId('lyrical-breath-' + voice.name),
       0.52,
+      { preferReattack: !!moving && voice.name === 'B' },
     );
     breathing.set(part.id, breathPlan);
     part.notes = breathPlan.notes;

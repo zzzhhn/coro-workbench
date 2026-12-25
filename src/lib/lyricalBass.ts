@@ -1,7 +1,27 @@
 import { currentColours, ends, pc, snap, type Colour } from './recordingColours';
 import type { ChordEvent, ScoreProject } from './types';
 
-export type SingingChord = ChordEvent & { movingBass?: number | null; reattack?: boolean };
+export type SingingChord = ChordEvent & {
+  movingBass?: number | null;
+  bassEntry?: number;
+  reattack?: boolean;
+  ringing?: number[];
+};
+
+// Only ask a singer to carry colours already in the harmony. Repeated
+// octaves in one frame are a single observation; a passing key is not a pad.
+function ringingKeys(chord: ChordEvent, bar: Colour, shift: number) {
+  const rows = bar.pitches.slice(
+    Math.ceil(2 * (chord.start - bar.start)),
+    Math.floor(2 * (ends(chord) - bar.start)),
+  );
+  if (rows.length < 2) return;
+  const heard = new Set(chord.pitches.map(pc));
+  return [...heard].filter(
+    (m) =>
+      rows.filter((row) => row.some((n) => pc(n + shift) === m)).length >= Math.max(2, rows.length * 0.5),
+  );
+}
 
 /** Slow moving bass can lead a change under the same vowel. Only use it
  * on the original recording grid while the local estimate is still intact. */
@@ -41,6 +61,10 @@ export function followLine(chord: ChordEvent, bars: Map<number, Colour>, shift: 
     if (t + 4 < stop) cut.add(t + 4);
     for (const n of bar.bass) {
       const onset = snap(n);
+      // Rounding a late entry up to the next eighth can make what was a
+      // rest or a slide look like a separate singable chord-root attack.
+      const edge = Math.max(t, chord.start);
+      if (n.start > edge && n.start < edge + 0.5) continue;
       if (
         n.duration < 0.5 ||
         Math.abs(onset - n.start) > 0.15 ||
@@ -56,9 +80,10 @@ export function followLine(chord: ChordEvent, bars: Map<number, Colour>, shift: 
   const edges = [...cut].sort((a, b) => a - b);
   return edges.map((start, i) => {
     const end = edges[i + 1] ?? stop;
-    const slot = { ...chord, start, duration: end - start };
+    const slot: SingingChord = { ...chord, start, duration: end - start };
     const bar = bars.get(Math.floor(start / 4) * 4);
     if (!bar) return slot;
+    slot.ringing = ringingKeys(slot, bar, shift);
     const low = bar.bass
       .filter(
         (n) =>
@@ -69,6 +94,7 @@ export function followLine(chord: ChordEvent, bars: Map<number, Colour>, shift: 
       .sort((a, b) => b.start - a.start)[0];
     // null denotes an observed rest. Keep the chord's own inversion then.
     if (!low) return { ...slot, movingBass: null };
-    return { ...slot, movingBass: pc(low.midi! + shift), reattack: Math.abs(low.start - start) <= 0.15 };
+    const bassEntry = low.start > start + 0.15 ? low.start : start;
+    return { ...slot, movingBass: pc(low.midi! + shift), bassEntry, reattack: low.start >= start - 0.15 };
   });
 }

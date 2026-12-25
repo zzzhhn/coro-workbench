@@ -104,3 +104,99 @@ it('honours revised bass, clock, mutes, harmony and older arrangements', () => {
     expect(count(s)).toBe(1);
   }
 });
+
+it.each([-2, 0, 3])('retains all four ringing keys rather than doubling the bass (%i)', (transpose) => {
+  const p = source();
+  const [lead, bass] = p.parts;
+  const bar = p.source.analysis!.ensembleColours!.bars[1];
+  const { start } = bar;
+  // A quiet open add-nine between vocal phrases, with all three upper
+  // voices available. The 9th rings through the octave in the piano.
+  p.chords[1] = { start, duration: 4, symbol: 'Cadd9', pitches: [48, 52, 55, 62] };
+  lead.notes = lead.notes.filter((n) => n.start < start || n.start >= start + 4);
+  const key = { ...bass.notes[4], duration: 4 };
+  bass.notes.splice(4, 4, key);
+  bar.bass = [{ ...key }];
+  bar.chords = [structuredClone(p.chords[1])];
+  bar.pitches = Array.from({ length: 8 }, () => [60, 67, 62, 64, 72]);
+  const o = { ...recommendDraft(p, lead, smallChoir), transpose };
+  const take = generateArrangementVersion(p, o).project;
+  const pitches = take.parts
+    .filter((v) => v.role === 'harmony' || v.role === 'bass')
+    .flatMap((v) =>
+      v.notes
+        .filter((n) => n.start <= start + 1 && n.start + n.duration > start + 1)
+        .map((n) => (n.midi! - transpose) % 12),
+    );
+  expect(pitches.sort((a, b) => a - b)).toEqual([0, 2, 4, 7]);
+});
+
+it.each([false, true])('only re-attacks a pedal on a real second stroke (struck: %s)', (struck) => {
+  const p = source();
+  const [lead, bass] = p.parts;
+  p.source.arrangementSections = [
+    {
+      id: 's',
+      startBar: 1,
+      bars: p.measures,
+      label: 'verse',
+      kind: 'verse',
+      energy: 3,
+      texture: 'pad',
+      bass: 'pulse',
+    },
+  ];
+  const bar = p.source.analysis!.ensembleColours!.bars[1];
+  const changes = [
+    { ...p.chords[1], duration: 2 },
+    { start: 6, duration: 2, symbol: 'Cm7', pitches: [48, 51, 55, 58] },
+  ];
+  p.chords.splice(1, 1, ...changes);
+  const pedal = { ...bass.notes[4], duration: struck ? 2 : 3.75 };
+  const low = struck ? [pedal, { ...pedal, id: 'again', start: 6, duration: 1.75 }] : [pedal];
+  bass.notes.splice(4, 4, ...low);
+  bar.bass = structuredClone(low);
+  bar.chords = structuredClone(changes);
+  const take = generateArrangementVersion(p, recommendDraft(p, lead, smallChoir)).project;
+  const line = take.parts.find((v) => v.role === 'bass')!.notes;
+  expect(line.filter((n) => n.start >= 4 && n.start < 8).map((n) => n.start)).toEqual(struck ? [4, 6] : [4]);
+});
+
+it.each([false, true])('leaves space before a late low entry after a rest or passing slide (%s)', (slide) => {
+  const p = source();
+  const [lead, bass] = p.parts;
+  const late = { ...bass.notes[4], start: 4.375, duration: 0.625, midi: 40 };
+  const passing = { ...late, id: 'glide', start: 4, duration: 0.375, midi: 39 };
+  const line = [...(slide ? [passing] : []), late, { ...late, id: 'turn', start: 5, duration: 1, midi: 43 }];
+  bass.notes.splice(4, 2, ...line);
+  p.source.analysis!.ensembleColours!.bars[1].bass = structuredClone(
+    bass.notes.filter((n) => n.start >= 4 && n.start < 8),
+  );
+  const take = generateArrangementVersion(p, recommendDraft(p, lead, smallChoir)).project;
+  const low = take.parts.find((v) => v.role === 'bass')!.notes.filter((n) => n.start >= 4 && n.start < 5);
+  expect(low.map((n) => [n.start, n.midi! % 12])).toEqual([[late.start, 4]]);
+});
+
+it('spreads open harmony around a reserved countermelody and bass pedal after division', () => {
+  const p = source();
+  const o = recommendDraft(p, p.parts[0], { ...smallChoir, S: 2 });
+  const take = generateArrangementVersion(p, o).project;
+  const seat = (id: string, midi: number, reserved = false) => {
+    const part = take.parts.find((v) => v.id === id)!;
+    const n = {
+      id: 'lyrical-' + part.shortName[0] + '-vowel',
+      midi,
+      start: 0,
+      duration: 2,
+      velocity: 0.5,
+      origin: 'arranged' as const,
+    };
+    return { ...part, notes: [reserved ? { ...n, sourceRef: 'audio-' + id } : n] };
+  };
+  take.parts = [seat('voice-s', 69, true), seat('voice-a', 60), seat('voice-t', 55), seat('voice-b', 48)];
+  const before = structuredClone(take.parts);
+  voiceDividedVowels(take);
+  expect(take.parts[0]).toEqual(before[0]);
+  expect(take.parts[3]).toEqual(before[3]);
+  expect(take.parts.map((p) => p.notes[0].midi)).toEqual([69, 64, 55, 48]);
+});
