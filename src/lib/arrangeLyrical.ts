@@ -254,7 +254,7 @@ function sourceLyricalWindows(
 function sustainCommonTone(notes: NoteEvent[], next: NoteEvent, reattack = false) {
   const previous = notes.at(-1);
   if (
-    previous && !reattack &&
+    previous && !reattack && previous.vocalTask === next.vocalTask &&
     previous.midi === next.midi &&
     previous.lyric === next.lyric &&
     !next.dynamic &&
@@ -383,6 +383,28 @@ export function arrangeLyrical(source: ScoreProject, options: ArrangementOptions
       );
       if (!pitches.length) continue;
       previous = pitches;
+      // A high instrumental pickup in the gap between singers is a new
+      // wordless answer, never another detected vocal. Respect the planned
+      // breath, and only thin the other pads if the entire turn fits.
+      const turn = chord.upperPickup;
+      const room = turn && singing?.[0].find(w => w.start <= start + .25 && w.end >= end);
+      if (turn && room && start === chord.start && end === endOf(chord) &&
+          turn.every(m => m >= VOICES[0].low && m <= VOICES[0].high) &&
+          (start + .5 - Math.max(start, room.start)) * 60 / project.tempo >= .2 &&
+          !solo.some(n => overlaps(n, start, end)) &&
+          !answers.some(n => n.start < end && endOf(n) > start)) {
+        for (const [i, midi] of turn.entries()) {
+          const left = Math.max(start + i * .5, room.start);
+          sustainCommonTone(parts[0], {
+            id: newId('lyrical-S'), midi, start: left, duration: start + (i + 1) * .5 - left,
+            velocity: .37 + section.energy * .073, lyric: 'oo', origin: 'arranged', vocalTask: 'upper-answer',
+            ...(first[0] ? { dynamic: DYNAMICS[section.energy - 1] } : {}),
+          });
+          first[0] = false;
+        }
+        previous[0] = turn.at(-1)!;
+        continue;
+      }
       (singing ?? windows).forEach((voiceWindows, voice) => {
         const syllable = voice === 3 ? 'Dm' : section.energy <= 2 ? 'Hmm' : 'Ooh';
         let previousEnd = start;

@@ -4,6 +4,7 @@ import type { ChordEvent, ScoreProject } from './types';
 export type SingingChord = ChordEvent & {
   movingBass?: number | null;
   bassEntry?: number;
+  upperPickup?: number[];
   reattack?: boolean;
   ringing?: number[];
 };
@@ -47,6 +48,24 @@ export function movingLine(p: ScoreProject) {
       ).size >= 2,
   );
   if (turns.length >= 2) return bars;
+}
+
+// After a clear rest, an exposed upper pickup can already imply the next
+// harmony. Leave the floor open until the recorded low entrance. Silence
+// in the bass estimate alone is not enough to suppress a chord root.
+function treblePickup(slot: ChordEvent, bar: Colour, bars: Map<number, Colour>) {
+  const a = 2 * (slot.start - bar.start),
+    b = 2 * (ends(slot) - bar.start);
+  if (!Number.isInteger(a) || !Number.isInteger(b) || a < 2 || b - a < 3) return;
+  if (bar.pitches.slice(a - 2, a).some((row) => row.length)) return;
+  const rows = bar.pitches.slice(a, b);
+  if (rows[0].length !== 1 || rows.some((row) => !row.length || row.some((m) => m < 72))) return;
+  const top = rows.map((row) => Math.max(...row));
+  if (new Set(top).size < 3 || top.some((m, i) => i && Math.abs(m - top[i - 1]) > 4)) return;
+  const end = ends(slot);
+  if (bar.bass.some((n) => n.start < end - 0.25 && ends(n) > slot.start)) return;
+  const arrival = b === 8 ? bars.get(end) : bar;
+  if (arrival?.bass.some((n) => Math.abs(n.start - end) <= 0.25 && ends(n) >= end + 0.5)) return top;
 }
 
 /** Split only the voicing windows, not the written harmony. A hanging
@@ -93,7 +112,16 @@ export function followLine(chord: ChordEvent, bars: Map<number, Colour>, shift: 
       )
       .sort((a, b) => b.start - a.start)[0];
     // null denotes an observed rest. Keep the chord's own inversion then.
-    if (!low) return { ...slot, movingBass: null };
+    if (!low) {
+      const top = treblePickup(slot, bar, bars);
+      if (top) {
+        slot.bassEntry = end;
+        const line = top.map((m) => m + shift - 12);
+        const member = (m: number) => slot.pitches.some((p) => pc(p) === pc(m));
+        if (member(line.at(-1)!) && new Set(line.filter(member).map(pc)).size >= 2) slot.upperPickup = line;
+      }
+      return { ...slot, movingBass: null };
+    }
     const bassEntry = low.start > start + 0.15 ? low.start : start;
     return { ...slot, movingBass: pc(low.midi! + shift), bassEntry, reattack: low.start >= start - 0.15 };
   });

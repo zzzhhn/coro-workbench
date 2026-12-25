@@ -177,6 +177,85 @@ it.each([false, true])('leaves space before a late low entry after a rest or pas
   expect(low.map((n) => [n.start, n.midi! % 12])).toEqual([[late.start, 4]]);
 });
 
+it.each([
+  'exposed',
+  'pedal',
+  'two lines',
+  'missing',
+  'stale',
+  'continuous',
+  'no arrival',
+  'held keys',
+  'breath',
+  'lead',
+  'unresolved',
+])('distinguishes a treble pickup from the low entrance: %s', (situation) => {
+  const p = source();
+  const [lead, bass] = p.parts;
+  const colour = p.source.analysis!.ensembleColours!.bars[1];
+  p.source.arrangementSections = [
+    {
+      id: 'chorus',
+      label: 'Chorus',
+      kind: 'chorus',
+      startBar: 1,
+      bars: p.measures,
+      energy: 3,
+      texture: 'pad',
+      bass: 'sustain',
+    },
+  ];
+  if (situation !== 'breath') lead.notes = lead.notes.filter((n) => n.start < 5 || n.start > 8.5);
+  if (situation === 'lead') lead.notes.push({ ...lead.notes[0], id: 'word', start: 6.5 });
+  lead.notes.sort((a, b) => a.start - b.start);
+  const pickup = { ...p.chords[1], start: 6, duration: 2 };
+  p.chords[1] = pickup;
+  colour.chords = [structuredClone(pickup)];
+  const n = { ...bass.notes[8], start: 7.875, duration: 1.125, midi: 36 };
+  const low = situation === 'pedal' ? [{ ...n, id: 'pedal', start: 6, duration: 1.875 }] : [bass.notes[4]];
+  const arrival = situation === 'no arrival' ? [] : [n];
+  bass.notes.splice(4, 5, ...low, ...arrival);
+  colour.bass = structuredClone([...low, ...arrival]);
+  p.source.analysis!.ensembleColours!.bars[2].bass = structuredClone(
+    bass.notes.filter((note) => note.start < 12 && note.start + note.duration > 8),
+  );
+  colour.pitches = [[], [], [], [], [74], [76], [76, 79], [74, 76, 79]];
+  if (situation === 'two lines') colour.pitches[5].push(52, 55);
+  if (situation === 'missing') colour.pitches[5] = [];
+  if (situation === 'continuous') colour.pitches[3] = [74];
+  if (situation === 'held keys') colour.pitches.fill([74, 76, 79], 4);
+  if (situation === 'unresolved') colour.pitches[7] = [74, 76, 80];
+  if (situation === 'stale') p.chords[1].symbol = 'C';
+  const take = generateArrangementVersion(p, recommendDraft(p, lead, smallChoir)).project;
+  const notes = take.parts.find((v) => v.role === 'bass')!.notes;
+  expect(notes.some((n) => n.start < 7.75 && n.start + n.duration > 6)).toBe(
+    !['exposed', 'breath', 'lead', 'unresolved'].includes(situation),
+  );
+  expect(notes.some((n) => n.start <= 8 && n.start + n.duration > 8)).toBe(true);
+  const turn = take.parts
+    .filter((v) => v.role === 'harmony')
+    .flatMap((v) =>
+      v.notes.filter((n) => n.start < 8 && n.start + n.duration > 6).map((n) => [v.id, n.midi, n.vocalTask]),
+    );
+  if (situation === 'exposed') {
+    expect(turn).toEqual([
+      ['voice-s', 62, 'upper-answer'],
+      ['voice-s', 64, 'upper-answer'],
+      ['voice-s', 67, 'upper-answer'],
+    ]);
+    const raised = generateArrangementVersion(p, {
+      ...recommendDraft(p, lead, smallChoir),
+      transpose: 3,
+    }).project;
+    const answer = raised.parts.flatMap((v) => v.notes.filter((n) => n.vocalTask === 'upper-answer'));
+    expect(answer.map((n) => [n.midi, n.start, n.duration, n.sourceRef])).toEqual([
+      [65, 6, 0.5, undefined],
+      [67, 6.5, 0.5, undefined],
+      [70, 7, 1, undefined],
+    ]);
+  } else expect(turn.every(([, , task]) => task !== 'upper-answer')).toBe(true);
+});
+
 it('spreads open harmony around a reserved countermelody and bass pedal after division', () => {
   const p = source();
   const o = recommendDraft(p, p.parts[0], { ...smallChoir, S: 2 });
