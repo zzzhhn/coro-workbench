@@ -13,6 +13,7 @@ from .backing_spectrum import BASE, TOP, pitch_at, sustained_100hz
 
 VERSION = 'refrain-switch-1'
 OVERLAP_VERSION = 'overlapping-refrain-1'
+RELAY_VERSION = 'held-vowel-relay-1'
 
 
 def _matches(rows, events, tolerance):
@@ -295,11 +296,11 @@ def _keep_articulation(current, line, backing, isolated):
     return result
 
 
-def _splice(current, line):
+def _splice(current, line, *, allow_gap=False):
     # Boundary events must be wholly on one side in both clocks. Never crop a
     # held note at the splice just to make two paths fit.
     a, b = line[0], line[-1]
-    before, after, displaced = [], [], []
+    before, after, displaced, answers = [], [], [], []
     for row in current:
         if row['end'] <= a['start']+.001 and row['stop'] <= a['note']['start']+1e-6:
             before.append(row)
@@ -309,11 +310,16 @@ def _splice(current, line):
               or row['note']['start'] < a['note']['start']-.125 or row['stop'] > b['stop']+.125
               or row['note'].get('vocalDelivery') == 'spoken'):
             return None
+        elif allow_gap and not any(n['start'] < row['end']-.001 and n['end'] > row['start']+.001
+                                   for n in line):
+            # A local solo attack in a rest is still the soloist's, even
+            # when the surrounding refrain has passed into the doubles.
+            answers.append(row)
         else:
             displaced.append(row)
-    if not displaced or displaced == line:
+    if (not displaced and not allow_gap) or displaced == line:
         return None
-    combined = before + line + after
+    combined = before + (sorted(line + answers, key=lambda r: r['start']) if answers else line) + after
     if any(b['start'] < a['end']-.001 or b['note']['start'] < a['stop']-1e-6
            for a, b in zip(combined, combined[1:])):
         return None
@@ -322,6 +328,121 @@ def _splice(current, line):
                                        for k in ('tieTo', 'slurTo') if k in r['note']):
         return None
     return combined, displaced
+
+
+def _carried(rows, isolated, backing, contour, solo, partner, lead, vocal, recording, beat):
+    """A lead can pass to a stack of doubles at the end of a held vowel.
+
+    In this case neither repeat need survive in the isolated lead. Require
+    the same solo approach, an independently decoded moving phrase in both
+    returns, and agreement with each local *mixed* performance. The other
+    return is a witness, never a source of notes or timing.
+    """
+    groups = []
+    for event in backing:
+        if event['end'] - event['start'] < .10:
+            continue
+        if not groups or event['start'] - groups[-1][-1]['end'] > 2*beat:
+            groups.append([])
+        groups[-1].append(event)
+    groups = [group for group in groups if len(group) >= 8 and group[-1]['end']-group[0]['start'] >= 4*beat]
+    if len(groups) < 2:
+        return
+    # Contour frame rates can differ. Measure all durations on the same
+    # 10 ms clock as the envelopes; never extrapolate a clipped branch.
+    t = np.arange(len(vocal)) / 100
+    mix, foreground, guide = (pitch_at(track, t) for track in (contour, solo, partner))
+    starts = [r['start'] for r in rows]
+    front = _matches(rows, [x for x in isolated if x['note'].get('vocalDelivery') != 'spoken'], .065)
+    phrases = []
+    for group in groups:
+        a, b = group[0]['start'], group[-1]['end']
+        if any(track['time'][0] > a+.015 or track['time'][-1] < b-.015
+               for track in (contour, solo, partner)):
+            continue
+        i, j = bisect_left(starts, a-.065), bisect_left(starts, b-.05)
+        line = rows[i:j]
+        if (len(line) < 8 or abs(line[0]['start']-a) > .065 or abs(line[-1]['end']-b) > beat/2
+                or any(n['note'].get('vocalDelivery') == 'spoken' for n in line)
+                or any(y['start']-x['end'] > 2*beat for x, y in zip(line, line[1:]))):
+            continue
+        level = _rms(vocal, a, b)
+        if (level < max(1e-4, .3*_rms(recording, a, b)) or _rms(lead, a, b) > .55*level):
+            continue
+        # Must come straight off a genuinely foregrounded, sustained pitch.
+        # A short pickup or fill may separate the two on one of the returns.
+        cue = None
+        for k in range(i-1, -1, -1):
+            r = rows[k]
+            if a-r['end'] > 1.5*beat or r['note'].get('vocalDelivery') == 'spoken':
+                break
+            if (k in front and r['end']-r['start'] >= 1.5*beat and (r['midi']-line[0]['midi']) % 12 == 0
+                    and _rms(lead, r['start'], r['end']) >= max(1e-4, .45*_rms(vocal, r['start'], r['end']))):
+                lo, hi = np.searchsorted(t, (r['start'], r['end']))
+                if hi > lo and np.mean(np.abs(foreground[lo:hi]-r['midi']) <= .8) >= .5:
+                    cue = r
+                    break
+        if not cue:
+            continue
+        attacks = _matches(line, group, .065)
+        clear = 0
+        for k in attacks:
+            r = line[k]
+            lo, hi = np.searchsorted(t, (r['start'], r['end']))
+            # Stacked octaves alternate as the loudest f0. Require some
+            # continuous support for the measured class on both contours.
+            same = (np.abs((mix[lo:hi]-r['midi']+6) % 12-6) <= .8) & (
+                np.abs((guide[lo:hi]-r['midi']+6) % 12-6) <= .8)
+            if hi-lo >= 6 and same.mean() >= .35 and sustained_100hz(same, .05):
+                clear += 1
+        if clear >= .5*len(line):
+            phrases.append((line, cue, group, clear/len(line)))
+
+    for line, cue, group, confidence in phrases:
+        for other, initial, repeat, support in phrases:
+            if group is repeat or cue['midi'] != initial['midi'] or max(confidence, support) < .7:
+                continue
+            shift = other[0]['start']-line[0]['start']
+            separation = round(shift/(4*beat))*4*beat
+            if (abs(separation) < 8*beat or abs(shift-separation) > .20*beat
+                    or abs(initial['start']-cue['start']-separation) > .25*beat):
+                continue
+            hits = _matches(group, [dict(start=r['start']-separation, midi=r['midi']) for r in repeat],
+                            min(.13, .22*beat))
+            if len(hits) >= max(6, .6*max(len(group), len(repeat))) and len({group[h]['midi']%12 for h in hits}) >= 3:
+                yield line, other[0]['start'], cue
+                break
+
+
+def _relay_entry(current, line, cue):
+    """Preserve a different singer's pickup, never shorten the cue itself."""
+    pickup = next((n for n in current if n['start'] < line[0]['start']-.065 < n['end']
+                   and n['end'] > line[0]['start']+.001), None)
+    if not pickup or (pickup['midi']-cue['midi']) % 12 == 0 or pickup['note'].get('vocalDelivery') == 'spoken':
+        return line, _splice(current, line, allow_gap=True)
+    # Wait at most through the opening of the first bar. A held counterline
+    # across a whole bar is a different musical decision, not a pickup.
+    start = line[0]['note']['start']
+    for i, row in enumerate(line):
+        if row['note']['start'] >= start+4 or len(line)-i < 8:
+            break
+        if row['start'] < pickup['end']-.001 or row['note']['start'] < pickup['stop']-1e-6:
+            continue
+        result = _splice(current, line[i:], allow_gap=True)
+        if result:
+            return line[i:], result
+    return line, None
+
+
+def _receipt(method, line, witness, displaced):
+    return dict(method=method, startSeconds=line[0]['start'], endSeconds=line[-1]['end'],
+                witnessSeconds=witness,
+                displaced=[dict(note=r['note'], timing=r['clock']) for r in displaced],
+                events=[dict(noteId=r['note']['id'], midi=r['midi'], startBeat=r['note']['start'],
+                             endBeat=r['stop'], startSeconds=r['start'], endSeconds=r['end'],
+                             sourceIds=r['clock']['sourceIds'],
+                             **({'beforeCrossingMidi': r['beforeCrossingMidi']}
+                                if 'beforeCrossingMidi' in r else {})) for r in line])
 
 
 def reconcile_refrain(mixed, selected, isolated, backing, contour, lead, vocal, recording, beat,
@@ -377,12 +498,16 @@ def reconcile_refrain(mixed, selected, isolated, backing, contour, lead, vocal, 
                 current = [updates.get(r['note']['id'], r) for r in current]
                 line = [updates.get(r['note']['id'], r) for r in line]
         used.update(range(begin, end))
-        changes.append(dict(method=method, startSeconds=line[0]['start'], endSeconds=line[-1]['end'],
-                            witnessSeconds=blocks[partner]['line'][0]['start'],
-                            displaced=[dict(note=r['note'], timing=r['clock']) for r in displaced],
-                            events=[dict(noteId=r['note']['id'], midi=r['midi'], startBeat=r['note']['start'],
-                                         endBeat=r['stop'], startSeconds=r['start'], endSeconds=r['end'],
-                                         sourceIds=r['clock']['sourceIds'],
-                                         **({'beforeCrossingMidi': r['beforeCrossingMidi']}
-                                            if 'beforeCrossingMidi' in r else {})) for r in line]))
+        changes.append(_receipt(method, line, blocks[partner]['line'][0]['start'], displaced))
+    if blocks and backing_contour and isolated_contour:
+        for line, witness, cue in _carried(rows, alt, backing, contour, isolated_contour, backing_contour,
+                                           lead, vocal, recording, beat):
+            if any(r['note']['id'] in protected or int(r['note']['start']//4) in used for r in line):
+                continue
+            line, result = _relay_entry(current, line, cue)
+            if not result or any(r['note']['id'] in protected for r in result[1]):
+                continue
+            current, displaced = result
+            used.update(int(r['note']['start']//4) for r in line)
+            changes.append(_receipt(RELAY_VERSION, line, witness, displaced) | {'cueSeconds': cue['start']})
     return [r['note'] for r in current], [r['clock'] for r in current], changes

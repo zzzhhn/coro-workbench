@@ -430,7 +430,7 @@ def _restore_line(directory, status, meter, mixed, before, isolated, report, ana
     from .lead_phrase_review import _envelope
 
     missing = {w['noteId'] for w in report['withheld'] if w['reason'] == 'foreground_absent'}
-    check_refrain = meter == [4, 4] and bool(report.get('replaced'))
+    check_refrain = meter == [4, 4] and bool(report.get('replaced') or (isolated_contour and len(missing) >= 4))
     if (len(missing) < 4 and not check_refrain) or not contour:
         return before
     status.check_cancelled()
