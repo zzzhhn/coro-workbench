@@ -15,7 +15,7 @@ VERSION = 'ensemble-colours-1'
 
 
 def measure(spectra, grid, beats, check):
-    if not spectra or not 70 <= grid['bpm'] <= 165:
+    if not spectra or not 50 <= grid['bpm'] <= 165:
         return []
     size = min(map(len, spectra.values()))
     if size < FPS:
