@@ -81,6 +81,25 @@ it('keeps the chord between separate answers and honours a protected passage', (
   expect(new Set(line.map((n) => n.id)).size).toBe(3);
 });
 
+it('keeps both returns identifiable if a second answer enters before the first', () => {
+  const p = chord(5, 1);
+  voiceDividedVowels(p);
+  const later = structuredClone(p.parts[1].notes.at(-1));
+  p.parts[0].notes.unshift({ ...p.parts[0].notes[0], id: 'earlier', start: 1 });
+  voiceDividedVowels(p);
+  const notes = p.parts[1].notes;
+  expect(notes.map((n) => [n.start, n.duration])).toEqual([
+    [0, 1],
+    [2, 3],
+    [6, 2],
+  ]);
+  expect(notes.at(-1)).toEqual(later);
+  expect(new Set(notes.map((n) => n.id)).size).toBe(3);
+  const double = structuredClone(p.parts);
+  voiceDividedVowels(p);
+  expect(p.parts).toEqual(double);
+});
+
 it.each([true, false])('only lets a tiny breath resumption give way, never a new attack: %s', (split) => {
   const p = chord(3.5, 0.5);
   const alto = p.parts[1],

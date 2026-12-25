@@ -637,6 +637,7 @@ function leaveAnswerRoom(p: ScoreProject, protectedSpans: Span[]) {
   for (const [i, part] of choir.entries()) {
     if (part.symbols?.length) continue;
     const free = pads(part, protectedSpans);
+    const ids = new Set(part.notes.map(note => note.id));
     for (const n of free) {
       if (n.writtenPitch || n.articulation || n.dynamic || n.fermata || n.lyricReading ||
           (n.lyric && !/^(oo[h]?|ah|mm)$/i.test(n.lyric))) continue;
@@ -644,11 +645,17 @@ function leaveAnswerRoom(p: ScoreProject, protectedSpans: Span[]) {
         answer.start < end(n)-eps && end(answer) > n.start+eps);
       if (!hits.length) continue;
       const pieces: NoteEvent[] = [];
+      let serial = 0;
       let start = n.start;
       const retain = (stop: number) => {
         if (stop-start < .5 || seconds(stop)-seconds(start) < .2) return;
-        pieces.push({ ...n, start, duration: stop - start, ...(pieces.length ? {
-          id: n.id + '-resume-' + pieces.length, lyric: n.lyric || 'oo' } : {}) });
+        const piece = { ...n, start, duration: stop - start };
+        if (pieces.length) {
+          do piece.id = n.id + '-resume-' + ++serial; while (ids.has(piece.id));
+          ids.add(piece.id);
+          piece.lyric ||= 'oo';
+        }
+        pieces.push(piece);
       };
       for (const { n: answer } of hits.sort((a,b) => a.n.start - b.n.start)) {
         retain(answer.start);
