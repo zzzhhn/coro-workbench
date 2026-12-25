@@ -25,6 +25,10 @@ SHAPES = {'': (0, 4, 7), 'm': (0, 3, 7), 'dim': (0, 3, 6), 'sus4': (0, 5, 7),
           'add9': (0, 4, 7, 14), 'm9': (0, 3, 7, 10, 14), 'maj9': (0, 4, 7, 11, 14)}
 STATES = [(root, label, tuple((root+n) % 12 for n in shape))
           for root in range(12) for label, shape in SHAPES.items()]
+KEY_COLOURS = {'m6/9': (0, 3, 7, 9, 14), '6/9': (0, 4, 7, 9, 14),
+               '9': (0, 4, 7, 10, 14), '7sus4': (0, 5, 7, 10)}
+PIANO_STATES = STATES + [(root, label, tuple((root+n) % 12 for n in shape))
+                         for root in range(12) for label, shape in KEY_COLOURS.items()]
 
 
 def _chroma(peaks):
@@ -40,17 +44,25 @@ def _chroma(peaks):
     return result
 
 
-def _fit(chroma, low):
+def _fit(chroma, low, keys=None):
     """Separate root, chord colour and inversion. Extra tones have to pay for themselves."""
     x = chroma / max(chroma.max(), 1e-6)
     y = low / max(1., low.sum())
     score = []
-    for root, name, pcs in STATES:
+    for root, name, pcs in STATES if keys is None else PIANO_STATES:
         r, third, fifth, *extensions = pcs
+        if name in KEY_COLOURS:
+            # The pedal can superimpose two successive chords. Demand a
+            # sustained, simultaneous third (or fourth) and both colours
+            # on the piano itself, before balancing its octave dynamics.
+            together = keys[:, [third, *extensions]].all(axis=1)
+            if together.sum() < max(4, .4*len(keys)):
+                score.append(-np.inf)
+                continue
         # The bass may carry a missing root, never a missing inner third.
         value = .94*max(x[r], y[r]) + x[third] + .8*x[fifth]
         value += .6*y[r] + .22*sum(y[t] for t in pcs[1:]) - .32
-        if name == 'sus4' or fifth != (root+7) % 12:
+        if name in ('sus4', '7sus4') or fifth != (root+7) % 12:
             value -= .13
         if extensions:
             value += sum(.91*(x[t]-.53) for t in extensions)
@@ -61,9 +73,10 @@ def _fit(chroma, low):
     return np.asarray(score)
 
 
-def _segments(frames, bass_notes, beats, bpm, offset, floor, balanced=None):
+def _segments(frames, bass_notes, beats, bpm, offset, floor, balanced=None, keys=None):
     """Half-bar observations with a change cost. Silence breaks a run."""
-    cost = np.zeros(len(STATES))
+    states = STATES if keys is None else PIANO_STATES
+    cost = np.zeros(len(states))
     history, windows = [], []
     for start in range(0, int(beats), 2):
         stop = min(start+2, beats)
@@ -81,18 +94,18 @@ def _segments(frames, bass_notes, beats, bpm, offset, floor, balanced=None):
         # Short colour notes and passing basses should not force a change.
         if active and balanced is not None:
             pitches = balanced[a:b].mean(axis=0)
-        values = _fit(pitches, low) if active else np.zeros(len(STATES))
+        values = _fit(pitches, low, None if keys is None else keys[a:b]) if active else np.zeros(len(states))
         best = int(cost.argmax())
         change = .37 if start % 4 else .20
-        shared = np.where(active & (cost >= cost[best]-change), np.arange(len(STATES)), best)
+        shared = np.where(active & (cost >= cost[best]-change), np.arange(len(states)), best)
         history.append(shared)
         windows.append((start, stop, low, active))
-        cost = values + np.maximum(cost, cost[best]-change) if active else np.zeros(len(STATES))
+        cost = values + np.maximum(cost, cost[best]-change) if active else np.zeros(len(states))
     state = int(cost.argmax())
     chords = []
     for (start, stop, low, active), previous in reversed(list(zip(windows, history))):
         if active:
-            root, label, pcs = STATES[state]
+            root, label, pcs = states[state]
             symbol = NAMES[root]+label
             bass = int(low.argmax())
             if bass in pcs and bass != root and low[bass] >= .65*(stop-start):
@@ -101,8 +114,9 @@ def _segments(frames, bass_notes, beats, bpm, offset, floor, balanced=None):
                 chords[-1]['start'] = start
                 chords[-1]['duration'] += stop-start
             else:
+                shape = SHAPES.get(label) or KEY_COLOURS[label]
                 chords.append(dict(start=start, duration=stop-start, symbol=symbol,
-                                   pitches=[48+root+i for i in SHAPES[label]]))
+                                   pitches=[48+root+i for i in shape]))
         state = int(previous[state])
     return chords[::-1]
 
@@ -150,6 +164,36 @@ def _recurrent_sevenths(chords, frames, bass, beat, offset, floor):
     return changes
 
 
+def _piano_releases(chords, piano, rest, beats, beat, offset, floor):
+    """A half-bar mean can hide the release of a quiet, pedalled chord.
+
+    Track the same simultaneous keys across the boundary, stopping at the
+    first loss of support. Never use the following chord to fill a gap.
+    """
+    changes = []
+    for index, chord in enumerate(chords):
+        stop = chord['start'] + chord['duration']
+        limit = min(stop+2, chords[index+1]['start'] if index+1 < len(chords) else beats)
+        if limit < stop+.5:
+            continue
+        a, b, c = (round((offset+t*beat)*FPS) for t in (stop-.25, stop, limit))
+        if a < 0 or b >= len(piano) or b <= a:
+            continue
+        frame = piano[a:c]
+        level = frame.max(axis=1)
+        live = frame >= np.maximum(.35*floor, .1*level[:, None])
+        common = live[:b-a].all(axis=0)
+        if not common.any() or sum(common[i % 12] for i in chord['pitches']) < 2:
+            continue
+        held = ((live[:, common].sum(axis=1) >= 3) & (level > 1.5*rest[a:c].max(axis=1)))
+        length = int(np.logical_and.accumulate(held).sum()) - (b-a)
+        extra = min(limit-stop, np.floor((length+.5)*4/(beat*FPS))/4)
+        if extra >= .5:
+            chord['duration'] += float(extra)
+            changes.append(dict(fromBeat=stop, endBeat=stop+float(extra), frames=length))
+    return changes
+
+
 def analyze_accompaniment(directory: Path, parts, beats, bpm, offset, check=lambda: None,
                           spectra=None, *, piano_line=False):
     if spectra is None:
@@ -166,7 +210,7 @@ def analyze_accompaniment(directory: Path, parts, beats, bpm, offset, check=lamb
         return [], audit
     bass = [n for p in parts if p['role'] == 'bass' for n in p['notes']]
     floor = max(.06, ref*.018)
-    balanced = None
+    balanced = keys = None
     if piano_line and 'piano' in chroma:
         # A low octave can ring five times louder than the key defining
         # the harmony. Cap each key's vote on piano-led frames only. Use
@@ -177,11 +221,16 @@ def analyze_accompaniment(directory: Path, parts, beats, bpm, offset, check=lamb
         if clear.any():
             balanced = frames.copy()
             balanced[clear] = np.minimum(5*piano[clear], level[clear, None])
+            keys = clear[:, None] & (piano > np.maximum(.5*floor, .1*level[:, None]))
             audit['pianoBalance'] = dict(frames=int(clear.sum()), version='piano-balance-1')
-    chords = _segments(frames, bass, beats, bpm, offset, floor, balanced)
+    chords = _segments(frames, bass, beats, bpm, offset, floor, balanced, keys)
     colours = _recurrent_sevenths(chords, frames, bass, 60/bpm, offset, floor)
     if colours:
         audit['recurrentSevenths'] = colours
+    if keys is not None:
+        releases = _piano_releases(chords, piano, frames-piano, beats, 60/bpm, offset, floor)
+        if releases:
+            audit['pianoReleases'] = releases
     audit.update(status='measured' if chords else 'insufficient', segments=len(chords),
                  coverage=round(sum(c['duration'] for c in chords)/max(1, beats), 4))
     return chords, audit
