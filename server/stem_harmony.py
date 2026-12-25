@@ -15,6 +15,7 @@ from .backing_spectrum import BASE, FPS, RATE, _spectrum
 from . import choir_colours
 from .comping import detached_chords
 from .stem_signal import samples
+from .strummed_harmony import hear_changes
 
 VERSION = 'accompaniment-segments-1'
 NAMES = ('C', 'Db', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B')
@@ -224,6 +225,13 @@ def resolve_accompaniment(directory, events, grid, duration, check=lambda: None)
         if extra:
             report['lowVoice'] = dict(version=LOW_VOICE, measured=len(extra),
                                       stems=sorted({e['sourceId'] for e in extra}), claimsInstrumentTruth=False)
+            picked = {n['sourceId'] for n in extra if n.get('articulationEvidence') == 'repeated-pluck'}
+            if picked:
+                check()
+                chords, changes = hear_changes(chords, extra, {k: _chroma(spectra[k]) for k in picked},
+                                                60/bpm, offset)
+                if changes:
+                    report.update(strummedColours=changes, segments=len(chords))
         report['detached'] = detached_chords(spectra, line, 60/bpm, check)
         report['colours'] = choir_colours.measure(spectra, grid, beats, check)
         return _dynamics(events, spectra)+extra, chords, {**report, 'used': True}

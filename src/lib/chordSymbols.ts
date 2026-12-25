@@ -13,6 +13,9 @@ const beatsPerBar = (project: Pick<ScoreProject, 'timeSignature'>) =>
 const EPS = 1e-6;
 const ROOTS: Record<string, number> = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
 
+/** A numeric slash belongs to a colour (6/9); only a final note is an inversion. */
+export const withoutSlashBass = (symbol: string) => symbol.replace(/\/[A-G][#b♯♭]?$/, '');
+
 /** Suffix spellings -> intervals above the root. Longest match wins. */
 const QUALITIES: Array<[RegExp, number[]]> = [
   [/^(maj9|Maj9|M9|Δ9)$/, [0, 4, 7, 11, 14]],
@@ -25,6 +28,7 @@ const QUALITIES: Array<[RegExp, number[]]> = [
   [/^(m9|min9|-9|mi9)$/, [0, 3, 7, 10, 14]],
   [/^(m7|min7|-7|mi7)$/, [0, 3, 7, 10]],
   [/^(m6|min6|-6|mi6)$/, [0, 3, 7, 9]],
+  [/^m6\/9$/, [0, 3, 7, 9, 14]],
   [/^(mMaj7|mM7|m\(maj7\)|-Δ7)$/, [0, 3, 7, 11]],
   [/^(m|min|-|mi)$/, [0, 3, 7]],
   [/^(7sus4|7sus)$/, [0, 5, 7, 10]],
@@ -62,6 +66,7 @@ export function musicXmlKind(suffix: string): string {
     '0,3,7,11': 'major-minor',
     '0,4,7,9': 'major-sixth',
     '0,3,7,9': 'minor-sixth',
+    '0,3,7,9,14': 'minor-sixth',
     '0,4,7,10,14': 'dominant-ninth',
     '0,4,7,11,14': 'major-ninth',
     '0,3,7,10,14': 'minor-ninth',

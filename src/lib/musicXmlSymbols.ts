@@ -1,5 +1,5 @@
 import { lookupSymbol } from './symbolTools';
-import { musicXmlKind } from './chordSymbols';
+import { musicXmlKind, withoutSlashBass } from './chordSymbols';
 import type { NoteEvent, ScorePart, StaffSymbol } from './types';
 
 export const NATIVE_SYMBOL_ID = 'coro-symbol-';
@@ -88,7 +88,7 @@ export function staffSymbolXmlEvents(part: ScorePart, divisions: number, barLeng
       const chord = label.match(/^([A-G])([#b♯♭]?)(.*)$/);
       const root = chord?.[1] ?? 'C';
       const alter = ['#', '♯'].includes(chord?.[2] ?? '') ? 1 : ['b', '♭'].includes(chord?.[2] ?? '') ? -1 : 0;
-      const suffix = (chord?.[3] ?? '').split('/')[0];
+      const suffix = withoutSlashBass(chord?.[3] ?? '');
       const bass = label.match(/\/([A-G])([#b♯♭]?)$/);
       const bassAlter = ['#', '♯'].includes(bass?.[2] ?? '') ? 1 : ['b', '♭'].includes(bass?.[2] ?? '') ? -1 : 0;
       const bassXml = bass ? `<bass><bass-step>${bass[1]}</bass-step>${bassAlter ? `<bass-alter>${bassAlter}</bass-alter>` : ''}</bass>` : '';

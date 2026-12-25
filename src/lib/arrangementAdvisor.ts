@@ -1,4 +1,5 @@
 import { describeScore } from './arrangementBrief';
+import { withoutSlashBass } from './chordSymbols';
 import { strummedPulse } from './recordingBass';
 import { readComping } from './jazzComping';
 import { readPhraseGroove } from './phraseGroove';
@@ -196,7 +197,7 @@ export function analyzeSong(project: ScoreProject, lead: ScorePart) {
     tailEnd: drops ? lastPulse : undefined,
     intro: repeatedIntro(project, bar, line[0]?.start ?? 0),
     chordChanges: project.chords.filter((c) => c.pitches.length).length,
-    inversions: project.chords.filter((c) => c.symbol.includes('/')).length,
+    inversions: project.chords.filter((c) => withoutSlashBass(c.symbol) !== c.symbol).length,
   };
 }
 export type SongAnalysis = ReturnType<typeof analyzeSong>;

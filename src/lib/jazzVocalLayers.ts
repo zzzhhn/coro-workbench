@@ -1,4 +1,4 @@
-import { parseChord } from './chordSymbols';
+import { parseChord, withoutSlashBass } from './chordSymbols';
 import type { JazzSlot } from './jazzComping';
 import type { readPhraseGroove } from './phraseGroove';
 import type { ArrangementOptions, ChoirVoice, NoteEvent, ScorePart, ScoreProject } from './types';
@@ -106,7 +106,7 @@ export function distributeGroove(
       slot = local[0];
     if (
       !slot ||
-      local.some((s) => s.symbol.split('/')[0] !== slot.symbol.split('/')[0]) ||
+      local.some((s) => withoutSlashBass(s.symbol) !== withoutSlashBass(slot.symbol)) ||
       slot.start > a ||
       local.at(-1)!.end < b ||
       local.some((s, i) => s.root !== slot.root || (i && s.start !== local[i - 1].end))

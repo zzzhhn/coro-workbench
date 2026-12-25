@@ -5,7 +5,7 @@ import { frozenFormPlan } from './auditionPlan';
 import { arrangementMethods, validEnsemble, validWrittenSections } from './arrangementEngines';
 import * as ToneMidi from '@tonejs/midi';
 import { normalizeMidiNotation, projectArrangementNotation } from './midiNotation';
-import { musicXmlKind, parseChord } from './chordSymbols';
+import { musicXmlKind, parseChord, withoutSlashBass } from './chordSymbols';
 import type { Midi as MidiType } from '@tonejs/midi';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { parseMidi, writeMidi } from 'midi-file';
@@ -1589,11 +1589,11 @@ function xmlHarmony(chord: ChordEvent, offset: number, divisions: number): strin
     return `<harmony><root><root-step text="">C</root-step></root><kind text="N.C.">none</kind><offset>${Math.round(offset * divisions)}</offset></harmony>`;
   const match = chord.symbol.match(/^([A-G])([#b]?)(.*)$/);
   if (!match) return '';
-  const suffix = match[3].split('/')[0];
+  const suffix = withoutSlashBass(match[3]);
   // The printed suffix stays in kind@text; the kind value is what other programs play.
   const kind = musicXmlKind(suffix);
   const bass = chord.symbol.match(/\/([A-G])([#b]?)$/);
-  const addedNinth = ['add9', 'add2', 'm(add9)'].includes(suffix)
+  const addedNinth = ['add9', 'add2', 'm(add9)', '6/9', '69', 'm6/9'].includes(suffix)
     ? '<degree><degree-value>9</degree-value><degree-alter>0</degree-alter><degree-type>add</degree-type></degree>' : '';
   return `<harmony><root><root-step>${match[1]}</root-step>${match[2] ? `<root-alter>${match[2] === '#' ? 1 : -1}</root-alter>` : ''}</root><kind text="${xmlText(suffix)}">${kind}</kind>${bass ? `<bass><bass-step>${bass[1]}</bass-step>${bass[2] ? `<bass-alter>${bass[2] === '#' ? 1 : -1}</bass-alter>` : ''}</bass>` : ''}${addedNinth}<offset>${Math.round(offset * divisions)}</offset></harmony>`;
 }
