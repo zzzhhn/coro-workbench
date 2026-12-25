@@ -1,6 +1,6 @@
 import { assignGroupResponse, groupMelody } from './groupResponse';
 import { writtenChoirAnswer } from './writtenChoir';
-import { applySectionUnison, arrangeIndependentParts, inspectArrangement, recommendLeadPart } from './arrange';
+import { arrangeIndependentParts, finishVocalDraft, inspectArrangement, recommendLeadPart } from './arrange';
 import { applyFormCuts, remapFormSections, sourceMeasureNumbers } from './arrangementForm';
 import { analyzeSong, explainDraft, listeningWindow, sounding, upperMelody } from './arrangementAdvisor';
 import { fitRanges, reviseInPlace } from './arrangementFeedback';
@@ -206,7 +206,7 @@ export function generateArrangementVersion(source: ScoreProject, options: Arrang
   }
   fitRanges(next);
   // Replay explicit revisions last so a requested rest stays a rest.
-  next = applySectionUnison(next, options);
+  next = finishVocalDraft(next, options);
   const meta = next.arrangement!;
   if (current && previous && JSON.stringify(sourceMeasureNumbers(current)) === JSON.stringify(sourceMeasureNumbers(next))
     && settingsKey(previous.options) === settingsKey(meta.options)) {

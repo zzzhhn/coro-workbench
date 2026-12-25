@@ -3,7 +3,7 @@ import { arrangementMethods } from './arrangementEngines';
 import { arrangeWrittenChoir } from './writtenChoir';
 import { arrangeGroove } from './arrangeGroove';
 import { arrangeJazzBallad } from './arrangeJazzBallad';
-import { arrangeLyrical } from './arrangeLyrical';
+import { arrangeLyrical, lyricalSectionChanges } from './arrangeLyrical';
 import { arrangeDivisi } from './arrangeDivisi';
 import { fillSectionUnisons } from './sectionUnison';
 import { relayLead } from './leadRelay';
@@ -503,7 +503,7 @@ function endAfterBar(draft: ScoreProject, last: number, context?: InterludeConte
 }
 
 export function arrangeForVoices(source: ScoreProject, options: ArrangementOptions, interludeContext?: InterludeContext): ScoreProject {
-  return applySectionUnison(arrangeIndependentParts(source, options, interludeContext), options);
+  return finishVocalDraft(arrangeIndependentParts(source, options, interludeContext), options);
 }
 
 /** Versioned drafts still need their locked phrases and singer ranges restored
@@ -580,6 +580,15 @@ export function arrangeIndependentParts(source: ScoreProject, options: Arrangeme
       warnings:[...report.warnings.filter(w=>!prior.has(w)), ...next.warnings]});
   }
   return shortened;
+}
+
+/** Both entry points reach this after form edits and any locked bars. */
+export function finishVocalDraft(draft: ScoreProject, options: ArrangementOptions) {
+  const meta = draft.arrangement;
+  if (meta?.options.engine === 'lyrical' && meta.plan) {
+    meta.report.changes.push(...lyricalSectionChanges(meta.plan.sections, meta.measureMap));
+  }
+  return applySectionUnison(draft, options);
 }
 
 export function applySectionUnison(draft: ScoreProject, options: ArrangementOptions) {

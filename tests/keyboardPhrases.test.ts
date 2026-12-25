@@ -297,8 +297,26 @@ it('offers the two ends of a measured keyboard break, and a reversible full take
   expect(short.originalAudio).toBeUndefined();
   expect(mapArrangementBeat(kept, short, 40)).toBe(24);
   expect(short.arrangement!.measureMap!.slice(-3)).toEqual([10, 11, 12]);
+  expect(kept.arrangement!.report.changes).toContain('间奏（3–10 小节）');
+  expect(short.arrangement!.report.changes).not.toContain('间奏（3–10 小节）');
+  const text = short.arrangement!.report.changes;
+  expect(text.filter((line) => line.startsWith('间奏（'))).toEqual(['间奏（成谱 3–6 小节，原谱 3–4、9–10 小节）']);
+  expect(text).toContainEqual(expect.stringContaining('（成谱 7–8 小节，原谱 11–12 小节）'));
   expect(validateProject(short)).toEqual([]);
   expect(source).toEqual(before);
+});
+
+it('reports the final rehearsal bars when shortening both the opening and the piano break', () => {
+  const source = ballad();
+  const lead = source.parts[0];
+  lead.notes = lead.notes.filter((note) => note.start >= 4);
+  const options = { ...recommendDraft(source, lead, group), trimIntroBars: 1 };
+  const short = generateArrangementVersion(source, options).project;
+  const text = short.arrangement!.report.changes;
+  expect(short.measures).toBe(7);
+  expect(text.some((line) => line.startsWith('前奏（'))).toBe(false);
+  expect(text.filter((line) => line.startsWith('间奏（'))).toEqual(['间奏（成谱 2–5 小节，原谱 3–4、9–10 小节）']);
+  expect(text).toContainEqual(expect.stringContaining('（成谱 6–7 小节，原谱 11–12 小节）'));
 });
 
 it.each([0, 3, 7])(

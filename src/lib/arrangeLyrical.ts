@@ -264,6 +264,28 @@ function sustainCommonTone(notes: NoteEvent[], next: NoteEvent, reattack = false
   } else notes.push(next);
 }
 
+/** Write the rehearsal ranges after all cuts. A single printed phrase can
+ * contain more than one run of source measures across a piano splice. */
+export function lyricalSectionChanges(sections: ArrangementSectionPlan[], measureMap?: (number | null)[]) {
+  const range = (first: number, last: number) => first === last ? String(first) : `${first}–${last}`;
+  return sections.map(({ label, startBar, bars }) => {
+    const last = startBar + bars - 1;
+    const source = measureMap?.slice(startBar - 1, last);
+    const printed = range(startBar, last);
+    if (!source || (source.length === bars && source.every((n, i) => n === startBar + i)))
+      return `${label}（${printed} 小节）`;
+    const runs: { first: number; last: number }[] = [];
+    for (const n of source) {
+      if (n == null) continue;
+      const previous = runs.at(-1);
+      if (previous && n === previous.last + 1) previous.last = n;
+      else runs.push({ first: n, last: n });
+    }
+    const original = runs.map(({ first, last }) => range(first, last)).join('、');
+    return original ? `${label}（成谱 ${printed} 小节，原谱 ${original} 小节）` : `${label}（成谱 ${printed} 小节）`;
+  });
+}
+
 /** A wordless Solo + SATB arrangement built from the source form, chords and breaths. */
 export function arrangeLyrical(source: ScoreProject, options: ArrangementOptions): ScoreProject {
   const writtenForm = source.source.arrangementSections;
@@ -460,7 +482,6 @@ export function arrangeLyrical(source: ScoreProject, options: ArrangementOptions
       '独唱保持源谱，和声沿用源谱和弦及可确认的低音。',
       sourcePhrasing ? '钢琴低音先行，内声延续共同音；上声部在词尾或留白回应，转段时四部留同一气口再进入。'
         : '低声先立，女高随乐句进入。相邻和弦的共同音延留，背景声部独立安排换气。',
-      ...form.map((s) => `${s.label}（${s.startBar}–${s.startBar + s.bars - 1} 小节）`),
     ],
     breathing: report.breathing?.map((item) => {
       const planned = breathing.get(item.partId);
