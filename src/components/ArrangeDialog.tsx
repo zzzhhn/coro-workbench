@@ -236,7 +236,10 @@ export default function ArrangeDialog({
     (quality.foregroundStatus === 'unavailable' || quality.independentVocalStatus === 'unavailable');
   const confirmMaterial = !keeping && !!analysis?.uncertain && (!previous || previous.leadPartId !== lead?.id);
   const sourceMap = current && sourceMeasureNumbers(current);
-  const lockedTail = locks.some(l => (sourceMap?.[l.last-1] ?? l.last) > (analysis?.tailEnd ?? project.measures));
+  const lockedTail = locks.some(l => (sourceMap?.[l.last-1] ?? l.last) >
+    (recommendation?.omitNarrationAfter ?? analysis?.tailEnd ?? project.measures));
+  const narration = !lockedTail && options.vocalWriting === 'ensemble-2' && !options.grooveEndBar
+    ? recommendation?.omitNarrationAfter : undefined;
   const possibleIntro = useMemo(() => lead && recommendation?.vocalWriting === 'ensemble-2'
     ? recordingIntro(project, lead, 'compact') : undefined, [project,lead,recommendation]);
   const repeat = possibleIntro?.repeat;
@@ -264,6 +267,8 @@ export default function ArrangeDialog({
     const chosen = sameLead && (lengthChoice === 'compact' || repeatLocked) ? opening :
       sameLead && lengthChoice === 'count' && opening?.empty ? {empty:opening.empty} : next.recordingIntro;
     setOptions({ ...next, grooveEndBar: lockedTail || keepFull ? undefined : next.grooveEndBar,
+      omitNarrationAfter: lockedTail || (sameLead && followRecommendation && narration && !options.omitNarrationAfter)
+        ? undefined : next.omitNarrationAfter,
       trimIntroBars:lockedIntro || keepFull ? undefined : next.trimIntroBars,
       recordingIntro:lockedIntro || keepFull ? undefined : chosen,
       sourceInterludes:keepFull && next.sourceInterludes ? 'preserve' : next.sourceInterludes,
@@ -421,7 +426,7 @@ export default function ArrangeDialog({
       balladPhrasing: undefined, percussion: preset !== 'solo-satb' && !soloChoir && options.percussion,
       harmonyTexture: undefined, bassContinuity: undefined, sopranoEnsemble: undefined, grooveHarmony: undefined,
       harmonyColours: undefined, bassDevelopment: undefined, vocalSplit: undefined,
-      sopranoRelay: undefined, grooveEndBar: undefined,
+      sopranoRelay: undefined, grooveEndBar: undefined, omitNarrationAfter: undefined,
     };
     setFollowRecommendation(false);
     setOptions(next);
@@ -520,8 +525,14 @@ export default function ArrangeDialog({
             <label className="choir-form"><input type="radio" name="length" checked={compact && !keepIntro}
               onChange={()=>chooseLength('compact')}/>{cuts.join('，')}</label>
             <label className="choir-form"><input type="radio" name="length" checked={!compact}
-              onChange={()=>chooseLength('full')}/>保留全曲（{project.measures} 小节{countOnly ? '，含空拍' : ''}）</label>
+              onChange={()=>chooseLength('full')}/>{narration ? (opening?.empty ? '保留原始开头（含空拍）' : '保留原始前奏与间奏')
+                : `保留全曲（${project.measures} 小节${countOnly ? '，含空拍' : ''}）`}</label>
           </div>}
+          {narration && <label className="choir-form">
+            <SettingSwitch checked={!!options.omitNarrationAfter}
+              onChange={checked => setOptions({ ...options, omitNarrationAfter: checked ? narration : undefined })} />
+            略去片尾旁白
+          </label>}
         </section>}
         {leadChoices.length > 0 ? (
           <div className="arrange-lead-controls">
@@ -771,12 +782,12 @@ export default function ArrangeDialog({
                       onChange={checked => customizeMethod({ bassDevelopment: checked ? 'phrase' : undefined })} />
                     保留前奏，重复低音随乐句变化
                   </label>}
-                  <label className="chant-bass">
+                  {!options.omitNarrationAfter && <label className="chant-bass">
                     编配结束小节
                     <input type="number" min={1} max={project.measures} placeholder={`全曲（${project.measures}）`}
                       value={options.grooveEndBar ?? ''}
                       onChange={e => customizeMethod({ grooveEndBar: e.target.value ? Number(e.target.value) : undefined })} />
-                  </label>
+                  </label>}
                   <label className="chant-bass">
                     低音取自
                     <FieldSelect

@@ -510,6 +510,8 @@ export interface ArrangementOptions {
   trimIntroBars?: number;
   /** Whole bars on the recording clock, chosen before generating any voices. */
   recordingIntro?: RecordingIntro;
+  /** Last source bar before a verified spoken-only coda. Absent keeps all speech. */
+  omitNarrationAfter?: number;
   /** Additional singers within each SATB section. */
   divisi?: Array<'S' | 'A' | 'T' | 'B'>;
   /** When split voices reunite, sing the active line for whole resting bars. */

@@ -300,7 +300,9 @@ function verifyDraft(source: ScoreProject, project: ScoreProject, current?: Scor
     }
   }
   const line = o.vocalSplit || o.upperMelody ? upperMelody(material) : material.notes;
-  let expected: NoteEvent[] = line.filter(sounding).map(n => {
+  const keep = (n: NoteEvent) => !(o.omitNarrationAfter !== undefined && n.start >= o.omitNarrationAfter * bar &&
+    n.vocalDelivery === 'spoken' && n.origin === 'transcribed');
+  let expected: NoteEvent[] = line.filter(keep).filter(sounding).map(n => {
     const i = Math.floor(n.start/bar);
     const slot = map.indexOf(i+1);
     if (slot < 0) throw Error('缩短段落会删去主唱，请保留原谱长度。');

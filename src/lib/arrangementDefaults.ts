@@ -176,7 +176,7 @@ export function changeArrangementMethod(
 export function changeArrangementLead(
   project: ScoreProject, options: ArrangementOptions, lead: ScorePart, followRecommendation: boolean,
 ): ArrangementOptions {
-  const next = { ...options, formPlan: undefined, recordingIntro: undefined, leadPartId: lead.id };
+  const next = { ...options, formPlan: undefined, recordingIntro: undefined, omitNarrationAfter: undefined, leadPartId: lead.id };
   // Solo-specific options can be kept while previewing another ensemble preset.
   if (options.preset !== 'solo-satb') return next;
   if (followRecommendation) {

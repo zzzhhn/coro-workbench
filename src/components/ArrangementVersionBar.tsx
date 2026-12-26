@@ -73,6 +73,7 @@ export default function ArrangementVersionBar({
     groove && options.bassDevelopment === 'phrase' && '重复低音随乐句变化',
     groove && options.sopranoRelay && options.divisi?.includes('S') && 'S2 接唱伴奏动机',
     groove && options.grooveEndBar && `唱至第 ${options.grooveEndBar} 小节`,
+    options.omitNarrationAfter && '已省略片尾旁白',
     groove && options.vocalSplit === 'upper' && options.divisi?.includes('S') && 'Solo 上声线，S2 与合唱接叠唱',
     options.balladPhrasing === 'vocal-layers' && '错拍低音与分层和声',
     options.balladPhrasing === 'phrase-groups' && '按乐句分组伴唱',

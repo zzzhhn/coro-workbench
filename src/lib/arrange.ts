@@ -18,6 +18,7 @@ import { sketchHarmony, vocalSketch } from './vocalSketch';
 import { ensembleVP, vocalPercussionPart } from './arrangeVocalPercussion';
 import { addBaritone } from './baritone';
 import { shortenOpening } from './recordingIntro';
+import { narrationBoundary } from './recordingOutro';
 import type {
   ArrangementOptions,
   ArrangementReport,
@@ -499,7 +500,9 @@ function endAfterBar(draft: ScoreProject, last: number, context?: InterludeConte
   const report = inspectArrangement(project);
   const before = new Set(inspectArrangement(draft).warnings);
   report.warnings.push(...meta.report.warnings.filter(w => !before.has(w)));
-  report.changes = [...meta.report.changes, `第 ${last} 小节末收音，原曲总谱保留 ${draft.measures} 小节。`];
+  report.changes = [...meta.report.changes, meta.options.omitNarrationAfter
+    ? `省略片尾旁白。原曲总谱保留全部 ${draft.measures} 小节。`
+    : `第 ${last} 小节末收音，原曲总谱保留 ${draft.measures} 小节。`];
   meta.report = report;
   return project;
 }
@@ -543,8 +546,23 @@ export function arrangeIndependentParts(source: ScoreProject, options: Arrangeme
     ...interludeContext, protectedSpans: [...(interludeContext?.protectedSpans ?? []), ...protectedSpans],
   } : interludeContext;
   const pads=new Set<string>();
-  const draft = arrangeMaterial(material, leadPartId === options.leadPartId ? options : { ...options, leadPartId },
+  let draft = arrangeMaterial(material, leadPartId === options.leadPartId ? options : { ...options, leadPartId },
     context, protectedSpans.length ? source : material, protectedSpans, pads);
+  if (options.omitNarrationAfter !== undefined) {
+    const last = options.omitNarrationAfter;
+    if (!part || options.preset !== 'solo-satb' || options.vocalWriting !== 'ensemble-2' ||
+        options.grooveEndBar !== undefined || draft.measures !== source.measures ||
+        narrationBoundary(source, part) !== last)
+      throw Error('片尾或主唱已变化，请重新选择编配长度。');
+    // Only the corroborated speaking events may cross the normal Solo
+    // protection. A new pitched line, locked span or tie must still veto it.
+    const seam = last * beatsPerBar(source);
+    const narration = new Set(part.notes.filter(n => n.start >= seam && n.vocalDelivery === 'spoken').map(n => n.id));
+    const parts = draft.parts.map(p => p.role !== 'lead' ? p : {
+      ...p, notes: p.notes.filter(n => n.start < seam || n.vocalDelivery !== 'spoken' || !narration.has(n.id)),
+    });
+    draft = endAfterBar({ ...draft, parts }, last, context);
+  }
   if (options.ensemble?.Solo === 2 && options.preset === 'solo-satb' && options.engine !== 'written-choir') {
     const prior = new Set(inspectArrangement(draft).warnings);
     relayLead(draft);

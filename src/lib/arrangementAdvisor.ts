@@ -15,6 +15,7 @@ import { sectionsSATB, validEnsemble } from './arrangementEngines';
 import { vpSources } from './arrangeVocalPercussion';
 import { recordingChoir } from './recordingChoir';
 import { recordingIntro } from './recordingIntro';
+import { narrationBoundary } from './recordingOutro';
 import { beatsPerBar } from './music';
 import type {
   ArrangementOptions,
@@ -312,7 +313,11 @@ export function recommendDraft(
     o.vpSourceId = a.drums.id;
   } else if (ensemble.VP && sketch) o.percussion = true;
   if (reliable && a.intro) o.trimIntroBars = a.intro;
-  if (o.vocalWriting === 'ensemble-2') o.recordingIntro = recordingIntro(project, lead);
+  if (o.vocalWriting === 'ensemble-2') {
+    o.recordingIntro = recordingIntro(project, lead);
+    const last = narrationBoundary(project, lead);
+    if (last && !o.grooveEndBar) o.omitNarrationAfter = last;
+  }
   return { ...o, ensemble, policy: 'local-1' as const };
 }
 

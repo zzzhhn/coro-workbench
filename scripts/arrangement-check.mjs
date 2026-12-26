@@ -119,6 +119,7 @@ try {
   if (values['full-length']) {
     delete options.trimIntroBars;
     delete options.recordingIntro;
+    delete options.omitNarrationAfter;
     delete options.grooveEndBar;
     if (options.sourceInterludes) options.sourceInterludes = 'preserve';
   }

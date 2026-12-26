@@ -585,6 +585,9 @@ export function validateProject(project: ScoreProject): string[] {
       (options.sectionUnison !== undefined && typeof options.sectionUnison !== 'boolean') ||
       (options.trimIntroBars !== undefined && (!Number.isSafeInteger(options.trimIntroBars) || options.trimIntroBars < 1 || options.trimIntroBars > 2048)) ||
       (options.recordingIntro !== undefined && (!validRecordingIntro(options.recordingIntro) || !!options.trimIntroBars)) ||
+      (options.omitNarrationAfter !== undefined && (!Number.isSafeInteger(options.omitNarrationAfter) ||
+        options.omitNarrationAfter < 1 || options.omitNarrationAfter > 2048 || options.grooveEndBar !== undefined ||
+        options.vocalWriting !== 'ensemble-2' || options.preset !== 'solo-satb')) ||
       (options.divisi !== undefined && (!Array.isArray(options.divisi) || options.divisi.length > 4 ||
         options.divisi.some(voice => !['S', 'A', 'T', 'B'].includes(voice)) || new Set(options.divisi).size !== options.divisi.length)) ||
       (options.balladPhrasing !== undefined && options.balladPhrasing !== 'source-phrases' &&
