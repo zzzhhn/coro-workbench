@@ -143,3 +143,52 @@ def test_native_clone_has_independent_writes(tmp_path, monkeypatch):
     assert source.read_bytes() == b"fresh" * 15000
     source.unlink()
     assert target.read_bytes() == b"changed"
+
+
+def mp3_job(root, digit, state):
+    path = job(root, digit, state)
+    atomic_json(path / "request.json", {"id": path.name, "input": "source.mp3"})
+    for name in storage.JOB_COPIES:
+        target = path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"synthetic")
+    return path
+
+
+def test_local_mp3_copies_and_snapshot(tmp_path):
+    old = mp3_job(tmp_path, "a", "complete")
+    new = mp3_job(tmp_path, "b", "running")
+    changed = new / "multi-source-models/source-energy.npz"
+    changed.write_bytes(b"different")
+    before = {new / n: (new / n).stat().st_ino for n in storage.JOB_COPIES}
+    JobStatus(new).finish({"id": new.name})
+    for path, inode in before.items():
+        assert (path.stat().st_ino != inode) == (path != changed)
+        assert path.read_bytes() == (b"different" if path == changed else b"synthetic")
+    (new / "source.mp3").write_bytes(b"test")
+    assert (old / "source.mp3").read_bytes() == b"synthetic"
+    report = read_json(new / "storage-usage.json")
+    assert report["clonedLogicalBytes"] == 3 * 75000 + (len(storage.JOB_COPIES) - 1) * 9
+    assert report["categories"]["features"]["files"] == len(storage.JOB_COPIES) - 2
+
+
+def test_never_share_mp3_across_roots_or_through_directory_links(tmp_path, monkeypatch):
+    old = mp3_job(tmp_path / "elsewhere", "a", "complete")
+    new = mp3_job(tmp_path / "local", "b", "running")
+    monkeypatch.setenv("CORO_WAV_REFERENCE_DIR", str(old.parent))
+    assert storage.share_generated_wavs(new) == 3 * 75000
+    old.rename(new.parent / old.name)
+    models = new / "multi-source-models"
+    outside = models.rename(tmp_path / "outside")
+    models.symlink_to(outside, target_is_directory=True)
+    assert storage.share_generated_wavs(new) == 3 * 75000 + 3 * 9
+
+
+def test_storage_failure_keeps_completed_results(tmp_path, monkeypatch):
+    from server import experiment_storage
+    new = mp3_job(tmp_path, "a", "running")
+    def fail(_):
+        raise OSError("report unavailable")
+    monkeypatch.setattr(experiment_storage, "usage", fail)
+    JobStatus(new).finish({"id": new.name})
+    assert read_json(new / "status.json")["status"] == "complete"

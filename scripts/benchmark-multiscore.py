@@ -185,10 +185,14 @@ def prepare():
 
 
 def infer():
+    from server.experiment_storage import require_space
     from server.pipeline import analyze_audio
     from server.storage import JobStatus, atomic_json
     if read(DATA / 'protocol.json') != json.loads(json.dumps(protocol())):
         raise ValueError('Protocol changed')
+    pending = sum(not (DATA / track / 'frozen-prediction.json').exists() for track in MEMBERS)
+    if pending:
+        require_space(DATA, 600 * pending, pending)
     for track in MEMBERS:
         directory = DATA / track
         frozen = directory / 'frozen-prediction.json'
@@ -197,6 +201,7 @@ def infer():
             continue
         if any(directory.rglob('*.mid')):
             raise ValueError('Labels already present before prediction freeze')
+        require_space(directory, 600)
         job_id = '000000000000000000000000000000' + track[-4:] if DATASET == 'babyslakh' else hashlib.sha256(track.encode()).hexdigest()[:32]
         request = {'id': job_id, 'filename': track + '.wav',
                    'input': 'mix.wav', 'mode': 'multi', 'tempo': None, 'max_seconds': 600,

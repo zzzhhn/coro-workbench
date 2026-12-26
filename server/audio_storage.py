@@ -1,4 +1,4 @@
-"""Space sharing, never inference reuse. Only the worker's new WAVs may change inode."""
+"""Share storage after inference, never reuse predictions or modify reference jobs."""
 from __future__ import annotations
 
 import ctypes
@@ -13,6 +13,11 @@ from pathlib import Path
 from .storage import JOB_ID, read_json
 
 STEMS = ("bass", "drums", "guitar", "other", "piano", "vocals")
+JOB_COPIES = (
+    "source.mp3", "original.wav", "quality-models/piano-activations.npz",
+    "multi-source-models/source-energy.npz", "multi-source-models/piano-activations.npz",
+    "multi-source-models/piano-mixture/piano-activations.npz",
+)
 
 
 def _mac_clone(source: Path, target: Path) -> None:
@@ -84,6 +89,18 @@ def _recent(root: Path, current: Path) -> Iterator[Path]:
         yield path
 
 
+def _mp3_job(directory: Path) -> bool:
+    try:
+        path = directory / "request.json"
+        if _regular(path).st_size > 64 * 1024:
+            return False
+        request = read_json(path)
+        return (isinstance(request, dict) and request.get("id") == directory.name
+                and request.get("input") == "source.mp3")
+    except (OSError, ValueError):
+        return False
+
+
 def share_generated_wavs(directory: Path) -> int:
     """Return logical bytes cloned, not an estimate of free disk space."""
     if _clone is None or os.environ.get("CORO_WAV_DEDUP", "").lower() == "off":
@@ -122,10 +139,15 @@ def share_generated_wavs(directory: Path) -> int:
                 shared = _share(previous, analysis, temp)
                 if not shared:
                     continue
-                for stem in STEMS:
-                    name = f"stem-{stem}.wav"
+                names = [f"stem-{stem}.wav" for stem in STEMS]
+                if root == directory.parent and _mp3_job(job) and _mp3_job(directory):
+                    names.extend(JOB_COPIES)
+                for name in names:
                     try:
-                        shared += _share(job / name, directory / name, temp)
+                        source, fresh = job / name, directory / name
+                        if any(p.parent.resolve() != p.parent.absolute() for p in (source, fresh)):
+                            continue
+                        shared += _share(source, fresh, temp)
                     except (OSError, ValueError):
                         continue
                 return shared

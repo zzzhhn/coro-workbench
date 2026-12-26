@@ -336,9 +336,11 @@ an identical `analysis.wav` among the 32 most recently modified job directories.
 It uses a completed job only. That track and each matching Demucs stem (bass,
 drums, guitar, other, piano, vocals) can share APFS blocks. Each clone is compared
 byte for byte with the fresh result before replacement. Files remain individually
-writable and deletable. It never replaces the upload, `original.wav`, scores,
-evidence, linked files or earlier jobs. This reduces **retained** space, not the
-peak space or compute required during inference.
+writable and deletable. For two matching local jobs whose requests identify
+their own `source.mp3`, the same check also covers the job's MP3 copy,
+`original.wav` and selected piano/energy NPZ files. There is no change to
+outside originals, scores, evidence, linked files or earlier jobs. This reduces
+**retained** space, not the peak space or compute required during inference.
 
 The default search stays inside this checkout's data directory. For a new
 experiment you can also point at one trusted, same-volume data directory as a
@@ -351,9 +353,39 @@ CORO_WAV_REFERENCE_DIR=/absolute/path/to/previous/data npm start
 Keep the new checkout's own `CORO_DATA_DIR` separate. Set `CORO_WAV_DEDUP=off`
 to disable sharing for a baseline. Unsupported volumes or a failed match keep
 the fresh files. There is no cache server, history rewrite or cleanup timer.
-Ad hoc rendering outside the worker is not covered: use a temporary directory
-for intermediate PCM, keep the lossless master and verify it before discarding
-scratch data. Keep all referenced auditions, original recordings and evidence.
+For a new local experiment, preflight the **output volume** before creating jobs:
+
+```sh
+python3 -m server.experiment_storage data --check 3 --seconds 300
+python3 -m server.experiment_storage output/auditions
+```
+
+`validate_real_songs` and the multiscore inference benchmark check before the
+batch and each job. Estimate without assuming deduplication: 5 GiB reserve,
+1 GiB scratch, 256 MiB per job and 2 MiB per second of analysis. This is not
+a quota. Ordinary interactive jobs do not use this batch gate. A completed
+worker job records a best-effort `storage-usage.json` (before any later edits).
+Logical bytes include shared content. Private bytes are a point-in-time APFS
+measurement, **not** a free-space delta; unknown values are null. Links are
+not traversed. Re-run the report on a job or experiment folder when needed.
+
+For new offline audition scripts, replace only the final exclusive file write;
+keep the normal serializer, versioned file names, hashes and import checks:
+
+```js
+import { writeExperimentBundle } from './scripts/experiment-storage.mjs';
+writeExperimentBundle(path, bytes); // same output directory as earlier .coro versions
+// For a separate delivery file: writeExperimentBundle(otherPath, bytes, { delivery: true });
+```
+
+The writer uses Python 3 and checks up to 32 recent similarly sized sibling
+packages. A matching sample only selects a private clone. Changed blocks are
+written from the new serialized bytes; length and SHA-256 must match before
+exclusive publication. The package remains self-contained if the reference
+is moved or deleted. Delivery and unsupported volumes use a full write. No
+existing frozen script, package, browser export or score format is changed.
+Use a temporary directory for intermediate PCM, keep and verify the lossless
+master. Keep all referenced auditions, original recordings and evidence.
 
 ## Local tests and evidence
 
