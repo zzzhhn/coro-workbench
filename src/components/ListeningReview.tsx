@@ -207,7 +207,7 @@ export default function ListeningReview({
     const key = (
       event.code.startsWith('Key') ? event.code.slice(3) : event.key.toUpperCase()
     ) as ListeningKey;
-    if (sections.includes(key)) {
+    if (sections.includes(key) && available.has(key)) {
       if (!event.repeat) flag(key, event.timeStamp);
     } else if (event.code === 'Space') {
       if (!event.repeat) toggle();
@@ -503,7 +503,7 @@ export default function ListeningReview({
           <strong>按键打标</strong>
           <span>可同时按</span>
         </div>
-        {sections.map((key) => (
+        {sections.filter(key => key !== 'M' || available.has(key)).map((key) => (
           <button
             key={key}
             data-section={key}

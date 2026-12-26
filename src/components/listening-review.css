@@ -8,6 +8,7 @@
 .listening-review [data-section=S] {--voice: #bd3f37}
 .listening-review [data-section=A] {--voice: #a66413}
 .listening-review [data-section=T] {--voice: #107963}
+.listening-review [data-section=M] {--voice: #765139}
 .listening-review [data-section=B] {--voice: #265faa}
 .listening-review [data-section=O] {--voice: #7542a4}
 .listening-review [data-section=V] {--voice: #a73870}
@@ -15,6 +16,7 @@
   .listening-review [data-section=S] {--voice: #ffa296}
   .listening-review [data-section=A] {--voice: #efc471}
   .listening-review [data-section=T] {--voice: #7fd9c6}
+  .listening-review [data-section=M] {--voice: #e7bc95}
   .listening-review [data-section=B] {--voice: #9fc8ff}
   .listening-review [data-section=O] {--voice: #d5b3ff}
   .listening-review [data-section=V] {--voice: #ffa8d2}

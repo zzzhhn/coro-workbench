@@ -21,7 +21,7 @@ def press(section='A'):
 
 def test_chord_across_tabs_is_durable_and_stale_edits_cannot_undo_deletion(tmp_path):
     with TestClient(create_app(tmp_path)) as client:
-        notes = [press(section) for section in 'SATBOV']
+        notes = [press(section) for section in 'SATMBOV']
         with ThreadPoolExecutor(6) as pool:
             records = list(pool.map(lambda n: client.post(URL, json=n).json(), notes))
         assert records == notes
@@ -35,7 +35,7 @@ def test_chord_across_tabs_is_durable_and_stale_edits_cannot_undo_deletion(tmp_p
     with TestClient(create_app(tmp_path)) as other:
         result = other.get(URL).json()
         assert result == json.loads((tmp_path / 'listening' / (KEY + '.json')).read_text())
-        assert len(result['changes']) == 6 and removed in result['changes']
+        assert len(result['changes']) == 7 and removed in result['changes']
         assert other.get('/api/projects').json()['projects'] == []
 
 

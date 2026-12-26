@@ -25,6 +25,15 @@ function score() {
   return { source, project };
 }
 
+it('can flag the baritone separately from either the bass or tenor, even on a legacy score', () => {
+  const { source, project } = score();
+  project.parts.push({ ...project.parts[2], id: 'voice-b2', role: 'harmony', name: 'Baritone · 男中', shortName: 'Bar.' });
+  const { point } = listeningTimeline(project, source);
+  expect(point('M', 2, true, project.parts)?.partIds).toEqual(['voice-b2']);
+  expect(point('T', 2, true, project.parts)?.partIds).toEqual(['voice-t']);
+  expect(point('B', 2, true, project.parts)?.partIds).toEqual(['voice-b']);
+});
+
 it('keeps the score, reference and audio clocks distinct across cuts, inserts and an unaligned coda', () => {
   const { source, project } = score();
   project.tempo = 90;
