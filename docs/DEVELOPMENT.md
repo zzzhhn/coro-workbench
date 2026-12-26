@@ -53,6 +53,20 @@
 
 这些指标衡量与一份参考谱的接近度。前奏写法、换气和听感仍要复听。合成谱回归检查见 `tests/test_ensemble_agreement.py`。
 
+### 单独核对原谱的主唱
+
+如果有另一份同曲原谱，可以单独做一版对照。工作台只导入录音时不会调用这一步。请分别准备单主唱录音底稿和由 PDF、MusicXML 或 MIDI 导入的原谱，两者都是未经编配的 `ScoreProject` JSON。`--part` 填原谱的人声谱表 ID。先确认这个谱表的上声部确实是主唱。
+
+```sh
+node scripts/recording-guide.mjs --recording work/recording.json --score work/sheet.json \
+  --part "$VOICE_PART_ID" --out work/guided.json
+node scripts/arrangement-check.mjs --source work/guided.json
+```
+
+工具只尝试整小节偏移和统一的八度调整。它核对起音、音名和各段匹配情况，再将原谱上声部写到新的底稿，保留范围外的歌声和原录音的伴奏证据。反复段无法区分、会截断长音或覆盖念白、检测到手改时会停止。输出路径必须是新文件。保存命令输出中的来源摘要和对齐记录。
+
+底稿会标明「原谱辅助」，核验报告中有 `scoreGuided: true`。这份结果不计入纯录音评测。若校准稿也来自这份原谱，两者吻合只能验证转换和对齐。
+
 ### 不同编制、同一录音的排练骨架
 
 编制、编曲或删节不同时，在本机分别导出两份**编配谱** JSON。预先核对录音来源，固定校准谱与原音的映射，例如 `[[0,16,1,9],[16,32,13,21]]`（校准谱前 16 个四分拍对应原唱 1–9 秒，略去 4 秒后继续）。每段按整小节切，区间左闭右开。候选读自身 originalAudio 和 measureMap；缺段照扣，不搜最优偏移、速度、移调或子区间。映射之外（如另写的渐慢尾奏）不参与；同时看 mappedSeconds、duration 和 referenceBars。

@@ -170,6 +170,7 @@ try {
         voice,
         live,
         input: input ? digest(input) : 'Blue Hour',
+        ...(source.source.analysis?.quality?.scoreGuided ? { scoreGuided: true } : {}),
         sourceScore: fingerprint(source),
         ensemble,
         method: project.arrangement.options.engine,
