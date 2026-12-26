@@ -15,9 +15,28 @@ function kitSyllable(n: NoteEvent) {
   return n.lyric === ([35, 36].includes(n.midi) ? 'dum' : [37, 38, 39, 40].includes(n.midi) ? 'ka' : 'ts');
 }
 
+// Repeated harmony can carry a developing bass figure or a new drum pickup.
+// Pair attacks once, in order within each pitch or drum family. Allow an eighth of a beat of timing drift.
+function repeatsFigure(notes: NoteEvent[], start: number, period: number, label: (m: number) => number) {
+  const first = notes.filter((n) => sound(n) && n.start >= start && n.start < start + period);
+  const second = notes.filter((n) => sound(n) && n.start >= start + period && n.start < start + 2 * period);
+  const rest = second.sort((a, b) => a.start - b.start);
+  const longest = Math.max(first.length, second.length);
+  let hits = 0;
+  for (const n of first.sort((a, b) => a.start - b.start)) {
+    const i = rest.findIndex(
+      (m) => label(m.midi!) === label(n.midi!) && Math.abs(m.start - n.start - period) <= 0.125,
+    );
+    if (i < 0) continue;
+    rest.splice(i, 1);
+    hits++;
+  }
+  return hits >= longest * 0.8;
+}
+
 // Compare the changes and the low downbeats, not chord names. A newly
 // audible ninth on the second pass doesn't change the harmonic journey.
-function loop(p: ScoreProject, lead: ScorePart, empty: number, bar: number) {
+function loop(p: ScoreProject, lead: ScorePart, empty: number, bar: number, compact: boolean) {
   const line = lead.notes.filter(sound);
   const entrance = line.find((n) => {
     const beat = Math.floor(n.start / bar) * bar;
@@ -64,6 +83,13 @@ function loop(p: ScoreProject, lead: ScorePart, empty: number, bar: number) {
       right = downbeat(t + period);
     if (left == null || right == null || pc(left - right)) return;
   }
+  if (!compact) {
+    const kit = p.parts
+      .filter((v) => v.role === 'percussion')
+      .flatMap((v) => v.notes.filter((n) => n.midi != null && n.midi >= 35 && n.midi <= 40));
+    if (!repeatsFigure(low, start, period, pc) || !repeatsFigure(kit, start, period, (m) => Number(m >= 37)))
+      return;
+  }
   const keep = p.parts.flatMap((v) =>
     v.role !== 'percussion' && v !== band.bass
       ? v.notes
@@ -86,7 +112,11 @@ function loop(p: ScoreProject, lead: ScorePart, empty: number, bar: number) {
   }
 }
 
-export function recordingIntro(p: ScoreProject, lead: ScorePart): RecordingIntro | undefined {
+export function recordingIntro(
+  p: ScoreProject,
+  lead: ScorePart,
+  mode: 'recommend' | 'compact' = 'recommend',
+): RecordingIntro | undefined {
   if (
     p.source.kind !== 'audio' ||
     !p.source.analysis?.quality?.arrangementDraftVersion ||
@@ -101,7 +131,7 @@ export function recordingIntro(p: ScoreProject, lead: ScorePart): RecordingIntro
   if (p.parts.some((v) => v.notes.some((n) => sound(n) && n.start < first))) return;
   const bar = beatsPerBar(p);
   const empty = Math.floor(first / bar);
-  const repeat = loop(p, lead, empty, bar);
+  const repeat = loop(p, lead, empty, bar, mode === 'compact');
   if (empty || repeat) return { empty, ...(repeat && { repeat }) };
 }
 
@@ -119,13 +149,13 @@ export function shortenOpening(source: ScoreProject, draft: ScoreProject, reserv
   const plan = meta.options.recordingIntro;
   if (!plan) return draft;
   const part = source.parts.find((v) => v.id === meta.options.leadPartId);
-  const proposal = part && recordingIntro(source, part);
+  const proposal = part && recordingIntro(source, part, 'compact');
   const { empty, repeat } = plan;
   if (
     !proposal ||
     proposal.empty !== empty ||
-    proposal.repeat?.first !== repeat?.first ||
-    proposal.repeat?.last !== repeat?.last ||
+    (!empty && !repeat) ||
+    (repeat && (proposal.repeat?.first !== repeat.first || proposal.repeat?.last !== repeat.last)) ||
     meta.options.trimIntroBars
   )
     throw Error('原谱的前奏已变化，请重新选择编配长度。');
@@ -167,8 +197,8 @@ export function shortenOpening(source: ScoreProject, draft: ScoreProject, reserv
     updated.plan.sections = sections;
     // A brief ad-lib in the opening vamp can look like a whole verse to
     // the phrase classifier. Leave the verse label at the full entrance.
-    if (repeat && updated.plan.planner === 'rule' && sections.length) {
-      const bars = repeat.last - repeat.first + 1;
+    if (proposal.repeat && updated.plan.planner === 'rule' && sections.length) {
+      const bars = (proposal.repeat.last - proposal.repeat.first + 1) * (repeat ? 1 : 2);
       const rest = sections.flatMap((s) => {
         const kept = Math.max(bars + 1, s.startBar);
         const length = s.startBar + s.bars - kept;

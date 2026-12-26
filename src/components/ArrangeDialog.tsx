@@ -9,7 +9,7 @@ import Modal from './Modal';
 import type { ArrangementOptions, EnsembleProfile, MeasureLock, ScorePart, ScoreProject } from '../lib/types';
 import { analyzeSong, choirFor, explainDraft, recommendDraft, savedChoir, smallChoir, upperMelody } from '../lib/arrangementAdvisor';
 import { choirSize, recordingChoir, sameChoir } from '../lib/recordingChoir';
-import { introChanges } from '../lib/recordingIntro';
+import { introChanges, recordingIntro } from '../lib/recordingIntro';
 import { pairedStrums } from '../lib/sectionUnison';
 import { sourceMeasureNumbers, proposeInterludeCuts } from '../lib/arrangementForm';
 import { keyboardBreaks } from '../lib/keyboardInterludes';
@@ -137,7 +137,8 @@ export default function ArrangeDialog({
     // A missing legacy switch was off when this version was made.
     return { ...previous, leadPartId: restored.leadPartId };
   });
-  const [keepFull, setKeepFull] = useState(false);
+  const [lengthChoice, setLengthChoice] = useState<'full'|'count'|'compact'>();
+  const keepFull = lengthChoice === 'full';
   const [followRecommendation, setFollowRecommendation] = useState(!previous);
   const [confirmed, setConfirmed] = useState(false);
   const [busy,setBusy] = useState(false);
@@ -236,12 +237,16 @@ export default function ArrangeDialog({
   const confirmMaterial = !keeping && !!analysis?.uncertain && (!previous || previous.leadPartId !== lead?.id);
   const sourceMap = current && sourceMeasureNumbers(current);
   const lockedTail = locks.some(l => (sourceMap?.[l.last-1] ?? l.last) > (analysis?.tailEnd ?? project.measures));
-  const opening = recommendation?.recordingIntro;
-  const lockedIntro = locks.some(l => {
+  const possibleIntro = useMemo(() => lead && recommendation?.vocalWriting === 'ensemble-2'
+    ? recordingIntro(project, lead, 'compact') : undefined, [project,lead,recommendation]);
+  const repeat = possibleIntro?.repeat;
+  const repeatLocked = repeat && locks.some(l => {
     const left = sourceMap?.[l.first-1] ?? l.first, right = sourceMap?.[l.last-1] ?? l.last;
-    return left <= (opening?.empty ?? analysis?.intro ?? 0) ||
-      (opening?.repeat && left <= opening.repeat.last && right >= opening.repeat.first);
+    return left <= repeat.last && right >= repeat.first;
   });
+  const opening = repeatLocked && possibleIntro?.empty ? {empty: possibleIntro.empty} : possibleIntro;
+  const lockedIntro = (repeatLocked && !possibleIntro?.empty) || locks.some(l =>
+    (sourceMap?.[l.first-1] ?? l.first) <= (opening?.empty ?? analysis?.intro ?? 0));
   const internal = useMemo(() => {
     if (!lead) return [];
     if (options.engine==='lyrical' && options.recordingFeel==='flowing' && options.balladPhrasing==='source-phrases')
@@ -255,9 +260,12 @@ export default function ArrangeDialog({
   },[project,lead,options.engine,options.recordingFeel,options.balladPhrasing]);
   const useSuggested = (next: ArrangementOptions) => {
     setFollowRecommendation(true);
+    const sameLead = next.leadPartId === lead?.id && next.vocalWriting === 'ensemble-2';
+    const chosen = sameLead && (lengthChoice === 'compact' || repeatLocked) ? opening :
+      sameLead && lengthChoice === 'count' && opening?.empty ? {empty:opening.empty} : next.recordingIntro;
     setOptions({ ...next, grooveEndBar: lockedTail || keepFull ? undefined : next.grooveEndBar,
       trimIntroBars:lockedIntro || keepFull ? undefined : next.trimIntroBars,
-      recordingIntro:lockedIntro || keepFull ? undefined : next.recordingIntro,
+      recordingIntro:lockedIntro || keepFull ? undefined : chosen,
       sourceInterludes:keepFull && next.sourceInterludes ? 'preserve' : next.sourceInterludes,
       ...(locked ? { divisi:options.divisi, vpSourceId:options.vpSourceId, percussion:options.percussion,
         transpose:options.transpose, vocalSplit:options.vocalSplit, upperMelody:options.upperMelody,
@@ -346,14 +354,18 @@ export default function ArrangeDialog({
   // Use only the actual cut offered by the recommendation on this source.
   const tail = engine==='groove' && !lockedTail ? options.grooveEndBar ?? recommendation?.grooveEndBar : undefined;
   const intro = !lockedIntro && !opening ? options.trimIntroBars ?? recommendation?.trimIntroBars : undefined;
+  const repeatBars = !lockedIntro && opening?.repeat ? opening.repeat.last - opening.repeat.first + 1 : 0;
+  const countOnly = !!(repeatBars && opening?.empty);
   const cuts = [intro && `省略重复前奏第 1 至 ${intro} 小节`,
-    ...(!lockedIntro && opening ? introChanges(opening) : []),
+    ...(!lockedIntro && opening ? repeatBars ? [`前奏缩至 ${repeatBars} 小节`] : introChanges(opening) : []),
     ...internal.map(span=>'精简'+span), tail && `唱至第 ${tail} 小节`].filter(Boolean);
   const compact = !!(options.grooveEndBar || options.trimIntroBars || options.recordingIntro || (internal.length && options.sourceInterludes==='compact'));
-  const chooseLength = (shorten:boolean) => {
-    setKeepFull(!shorten);
+  const keepIntro = countOnly && !!options.recordingIntro && !options.recordingIntro.repeat;
+  const chooseLength = (value:'full'|'count'|'compact') => {
+    setLengthChoice(value);
+    const shorten = value !== 'full';
     setOptions({ ...options, grooveEndBar:shorten ? tail : undefined, trimIntroBars:shorten ? intro : undefined,
-      recordingIntro:shorten && !lockedIntro ? opening : undefined,
+      recordingIntro:shorten && !lockedIntro && opening ? value === 'count' ? {empty:opening.empty} : opening : undefined,
       sourceInterludes:sourceChant || internal.length ? (shorten ? 'compact':'preserve') : undefined });
   };
   const grooveParts = leadChoices.filter((part) => part.id !== lead?.id);
@@ -503,10 +515,12 @@ export default function ArrangeDialog({
                   : `${options.divisi.join('、')} 适合时分成两线，其余团员齐唱。`
               : '同声部团员齐唱。'}</p>}
           {cuts.length > 0 && <div role="radiogroup" aria-label="编配长度">
-            <label className="choir-form"><input type="radio" name="length" checked={compact}
-              onChange={()=>chooseLength(true)}/>{cuts.join('，')}</label>
+            {countOnly && <label className="choir-form"><input type="radio" name="length" checked={keepIntro}
+              onChange={()=>chooseLength('count')}/>保留 {repeatBars * 2} 小节前奏，跳过开头空拍</label>}
+            <label className="choir-form"><input type="radio" name="length" checked={compact && !keepIntro}
+              onChange={()=>chooseLength('compact')}/>{cuts.join('，')}</label>
             <label className="choir-form"><input type="radio" name="length" checked={!compact}
-              onChange={()=>chooseLength(false)}/>保留全曲（{project.measures} 小节）</label>
+              onChange={()=>chooseLength('full')}/>保留全曲（{project.measures} 小节{countOnly ? '，含空拍' : ''}）</label>
           </div>}
         </section>}
         {leadChoices.length > 0 ? (

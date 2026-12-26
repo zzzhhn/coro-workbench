@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { recommendDraft } from '../src/lib/arrangementAdvisor';
 import { generateRecommendedVersion } from '../src/lib/arrangementVersions';
 import { validateProject } from '../src/lib/music';
+import { recordingIntro } from '../src/lib/recordingIntro';
 import { recording } from './fixtures/vocalRecording';
 
 // A silent count, a four-bar vamp played twice, then the verse. Two isolated
@@ -63,4 +64,35 @@ it('does not cut a count with a real pickup or prescribe a vamp for a different 
   p.parts[3].notes.shift();
   p.timeSignature = [6, 8];
   expect(recommendDraft(p, p.parts[0]).recordingIntro?.repeat).toBeUndefined();
+});
+
+it.each(['bass', 'percussion'])('keeps a developing %s figure, but still offers the safe join', (role) => {
+  const p = vamp();
+  const line = p.parts.find((v) => v.role === role)!;
+  for (const n of line.notes) {
+    if (n.start >= 20 && n.start < 36 && n.start % 4 === 1.5) n.start += 0.25;
+  }
+  const options = recommendDraft(p, p.parts[0]);
+  expect(options.recordingIntro).toEqual({ empty: 1 });
+  const { project } = generateRecommendedVersion(p, options);
+  expect(project.arrangement!.measureMap).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  expect(project.arrangement!.plan!.sections[0]).toMatchObject({ startBar: 1, kind: 'intro', bars: 8 });
+  expect(project.arrangement!.plan!.sections[1].startBar).toBe(9);
+  expect(project.parts[0].notes.map((n) => n.start)).toEqual(p.parts[0].notes.map((n) => n.start - 4));
+  expect(validateProject(project)).toEqual([]);
+  const compact = recordingIntro(p, p.parts[0], 'compact');
+  expect(compact?.repeat).toEqual({ first: 5, last: 8 });
+  const short = generateRecommendedVersion(p, { ...options, recordingIntro: compact }).project;
+  expect(short.arrangement!.measureMap).toEqual([2, 3, 4, 9, 10, 11, 12]);
+  expect(validateProject(short)).toEqual([]);
+});
+
+it('tolerates small timing drift, and lets singers keep both passes of an identical vamp', () => {
+  const p = vamp();
+  for (const n of p.parts[2].notes) if (n.start >= 20 && n.start < 36) n.start += 0.125;
+  const options = recommendDraft(p, p.parts[0]);
+  expect(options.recordingIntro?.repeat).toBeDefined();
+  const longer = generateRecommendedVersion(p, { ...options, recordingIntro: { empty: 1 } }).project;
+  expect(longer.measures).toBe(11);
+  expect(validateProject(longer)).toEqual([]);
 });
