@@ -703,12 +703,24 @@ export default function App({
     };
   }, [source.id, arrangement?.id, pendingAssetSignature]);
   useEffect(() => {
-    if (audition || source.source.kind !== 'demo' || source.originalAudio || generatedDemo.current === source.id) return;
+    if (audition || workspaceSwitching || source.source.kind !== 'demo' || source.originalAudio || generatedDemo.current === source.id) return;
     generatedDemo.current = source.id;
     const original = createDemoProject();
     void renderProjectAudio(original)
       .then(async (rendered) => {
         const blob = new Blob([Uint8Array.from(rendered.bytes)], { type: 'audio/wav' });
+        try {
+          await saveLocalAudio(source.id, blob);
+        } catch {
+          notify('示例音频已生成，但浏览器未允许离线缓存。', true);
+        }
+        // Finishing the demo is not an edit. Don't change the outgoing
+        // snapshot during archival, or attach its recording to a new score.
+        // If the switch fails, the effect can run again on the same demo.
+        if (switchingWorkspace.current || workspaceRef.current.source.id !== source.id) {
+          if (generatedDemo.current === source.id) generatedDemo.current = undefined;
+          return;
+        }
         const url = URL.createObjectURL(blob);
         localAudioUrls.current.set(source.id, url);
         const audio = {
@@ -718,11 +730,6 @@ export default function App({
           offsetSeconds: 0,
           tempo: original.tempo,
         };
-        try {
-          await saveLocalAudio(source.id, blob);
-        } catch {
-          notify('示例音频已生成，但浏览器未允许离线缓存。', true);
-        }
         setSource((previous) =>
           previous.id === source.id ? { ...previous, originalAudio: audio } : previous,
         );
@@ -735,7 +742,7 @@ export default function App({
         generatedDemo.current = undefined;
         notify(`示例音频生成失败：${cleanError(error)}`, true);
       });
-  }, [audition, source.id, source.source.kind, source.originalAudio, notify]);
+  }, [audition, workspaceSwitching, source.id, source.source.kind, source.originalAudio, notify]);
 
   const updateProject = useCallback((next: ScoreProject, record = true, stop = true) => {
     const current =
