@@ -16,7 +16,7 @@ import numpy as np
 from . import vocal_grid
 from .lead_recovery import _rows
 
-VERSION = 'sung-phrasing-2'
+VERSION = 'sung-phrasing-3'
 
 
 def _end(n):
@@ -112,6 +112,75 @@ def _landing(notes, timing, moves, field=None):
         moves.append(dict(kind='landing', notes=[a, b], times=[x, y], after=n))
         result[-1] = n
     return result
+
+
+def _closing_vowel(field, i, midi, before, current):
+    """Distinguish a closing diphthong from a second sung attack.
+
+    A vowel can change colour dramatically near the end of a phrase.
+    Require progressive loss of upper harmonics relative to its own
+    fundamental on both tracks, through an uninterrupted, stable pitch.
+    A consonant at either the decoded time or the score time vetoes it.
+    """
+    if (not hasattr(field, 'vowel') or not hasattr(field, 'transients')
+            or i < 1 or i+1 >= len(field.t) or field.step < .08
+            or not 45 <= midi <= 81 or current['sourceStartSeconds']-before['sourceEndSeconds'] > .01
+            or current['sourceStartSeconds']-before['sourceStartSeconds'] < .18
+            or current['sourceEndSeconds']-current['sourceStartSeconds'] < 1.5*field.step):
+        return False
+    boundary = current['sourceStartSeconds']
+    if abs(boundary-field.t[i]) > .1:
+        return False
+    a = round((min(boundary, field.t[i])-.055)*vocal_grid.FPS)
+    b = round((max(boundary, field.t[i])+.055)*vocal_grid.FPS)+1
+    if (a < 0 or any(b > len(row) or not np.all(row[a:b] < 6) for row in field.transients[:2])
+            or not np.all(field.curve[:2, i, 1] < 3.5)
+            or not np.all(abs(field.voiced[:2, i-1:i+1]-midi) < .55)
+            or not np.all(abs(field.core[:2, i+1]-midi) < .55)):
+        return False
+    centres = vocal_grid.BAND_EDGES[1:-1]
+    profile = field.vowel[:2, i-1:i+2]
+    if profile.shape != (2, 3, len(centres)):
+        return False
+    hz = 440*2**((midi-69)/12)
+
+    def band(f):
+        return profile[:, :, abs(centres-f) < .16*f+30].max(axis=2)
+
+    upper = np.maximum.reduce([band(hz*k) for k in range(2, 6)])
+    ratio = (10/math.log(10)) * (upper - band(hz))
+    return bool(np.all(np.diff(ratio, axis=1) < -3) and np.all(ratio[:, -1] < -6))
+
+
+def _close_tails(field, notes, timing, locked, moves):
+    """Check once ordinary coalescing has revealed the actual phrase end."""
+    out = []
+    for j, n in enumerate(notes):
+        prev = out[-1] if out else None
+        if (not prev or prev['midi'] != n['midi'] or _end(prev) != n['start']
+                or prev['id'] in locked or n['id'] in locked or min(prev['duration'], n['duration']) < .5
+                or j+1 == len(notes) or notes[j+1]['start']-_end(n) < .5
+                or n['start']*4 % 1 or _repeated_pulse(out, n)):
+            out.append(n)
+            continue
+        x, y = timing[prev['id']], timing[n['id']]
+        if not _closing_vowel(field, int(n['start']*4), n['midi'], x, y):
+            out.append(n)
+            continue
+        tail = dict(prev, duration=_end(n)-prev['start'])
+        moves.append(dict(kind='held', notes=[prev, n], times=[x, y], after=tail))
+        out[-1] = tail
+        timing[prev['id']] = dict(x, sourceEndSeconds=y['sourceEndSeconds'],
+                                  scoreEndSeconds=y['scoreEndSeconds'],
+                                  sourceIds=list(dict.fromkeys(x['sourceIds']+y['sourceIds'])))
+    return out
+
+
+def _repeated_pulse(out, n):
+    return len(out) >= 3 and all(
+        h['midi'] == n['midi'] and h['duration'] == .5 and _end(h) == n['start'] - r*.5
+        for r, h in enumerate(reversed(out[-3:]))
+    )
 
 
 def _one_vowel(field, first, second):
@@ -1073,10 +1142,7 @@ def articulate(field, notes, clock, report, isolated):
             and max(field.curve[:2, i, 1]) < 4
             and min(field.curve[:2, i - 1, 5] - field.curve[:2, i, 5]) >= 4
         )
-        pulse = len(out) >= 3 and all(
-            h['midi'] == m and h['duration'] == 0.5 and _end(h) == t - r * 0.5
-            for r, h in enumerate(reversed(out[-3:]))
-        )
+        pulse = _repeated_pulse(out, n)
         micro = min(n['duration'], prev['duration']) < 0.25
         quiet = attack < 8 and (
             novelty < 4
@@ -1132,9 +1198,10 @@ def articulate(field, notes, clock, report, isolated):
             moves.append(dict(kind='center', notes=[n], times=[y], after=candidate))
             n = candidate
         out.append(n)
-    times = [timing[n['id']] for n in out]
     locked = _linked(out) | {n['id'] for n in out if n.get('vocalDelivery')}
     locked.update(e['noteId'] for e in report.get('phraseRecovery', {}).get('events', []))
+    out = _close_tails(field, out, timing, locked, moves)
+    times = [timing[n['id']] for n in out]
     out, times = _inside(field, out, times, locked, moves, steady=True)
     out, times = _echo_turns(field, out, times, moves)
     _turns(field, out, times, moves)

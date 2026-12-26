@@ -420,3 +420,47 @@ def test_stressed_vowel_rescues_pitch_but_keeps_its_measured_gate():
     f.core[1, 3] = 62
     out, times, _ = articulate(f, ns, ts, {}, ([], []))
     assert (out, times) == (ns, ts)
+
+
+@pytest.mark.parametrize('issue', ['', 'different vowel', 'breath', 'consonant', 'lower voice',
+                                   'silence', 'pitch drift', 'same pulse', 'linked', 'continuous text'])
+def test_closing_diphthong_protects_reattacks_and_retains_the_written_release(issue):
+    from server.vocal_grid import BAND_EDGES, FPS
+
+    line = [(60, .5, .5), (60, 1, .5), (64, 2, 1)]
+    if issue == 'same pulse':
+        line = [(60, i/2, .5) for i in range(4)] + [(64, 3, 1)]
+    if issue == 'continuous text':
+        line[-1] = (64, 1.5, 1)
+    f, notes, clock = single_voice(line)
+    i = round(4*notes[-2]['start'])
+    f.transients = np.zeros((3, round(FPS * f.t[-1])))
+    f.vowel = -5 * np.ones((3, len(f.t), len(BAND_EDGES)-2))
+    bins = BAND_EDGES[1:-1]
+    f.vowel[:, :, np.argmin(abs(bins-262))] = 0
+    second = np.argmin(abs(bins-524))
+    f.vowel[:2, i-1:i+2, second] = [1.2, -.4, -2.1]
+    f.activity[:2, i] = 5
+    f.novel[:2, i] = 8
+    if issue == 'different vowel':
+        f.vowel[0, i+1, second] = .5
+    if issue == 'breath':
+        clock[-3]['sourceEndSeconds'] -= .03
+    if issue == 'consonant':
+        f.transients[1, round(FPS*f.t[i])] = 8
+    if issue == 'lower voice':
+        f.core[1, i+1] = 48
+    if issue == 'silence':
+        f.voiced[1, i, 0] = 0
+    if issue == 'pitch drift':
+        f.voiced[0, i, 1:3] = 61
+    if issue == 'linked':
+        notes[0]['slurTo'] = notes[1]['id']
+    out, times, audit = articulate(f, notes, clock, {}, ([], []))
+    if issue:
+        assert (out, times) == (notes, clock)
+    else:
+        assert out == [dict(notes[0], duration=1), notes[-1]]
+        assert times[0]['sourceIds'] == ['n-0', 'n-1']
+        assert times[0]['sourceEndSeconds'] == clock[1]['sourceEndSeconds']
+        assert audit['moves'][0]['times'] == clock[:2]

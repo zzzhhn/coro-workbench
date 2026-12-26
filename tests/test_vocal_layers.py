@@ -804,3 +804,23 @@ def test_measured_shared_consonant_can_precede_the_first_clear_stereo_frame(miss
     assert note['start'] + note['duration'] == 4
     assert (note['pairedFrames'], layer['register']['distinctFrames']) == (27, 12)
     assert main['duration'] == 4 and pad['duration'] == 6
+
+
+@pytest.mark.parametrize('issue', ['', 'moved', 'archived', 'empty'])
+def test_pickup_over_a_held_vowel_uses_the_current_foreground_only(issue):
+    from server.vocal_registers import VERSION as register_version
+
+    held = line('held', 0, 3, 70)
+    project, pair, tracks, contours = example([held], [])
+    layer = dict(id='pick', start=2, duration=.5, midi=61, supportFrames=6, pairedFrames=5,
+                 sourceStartMs=1000, sourceEndMs=1250)
+    take = dict(held=deepcopy(held), notes=[layer] if issue != 'empty' else [])
+    if issue == 'moved':
+        take['held']['duration'] += .25
+    result = decode(project, pair, tracks, contours,
+                    registers=dict(version=register_version if issue != 'archived' else "unknown", pairs=[], pickups=[take]))
+    if issue:
+        assert not result['phrases']
+    else:
+        added, = result['phrases']
+        assert added['kind'] == 'duet' and added['notes'] == [layer]

@@ -241,7 +241,7 @@ def _pads(registers, melody, backing, pair):
     # Earlier sealed evidence uses the same per-note anchors. Reopening
     # that analysis should not silently erase its recorded backing line.
     if not registers or registers.get('version') not in (
-            register_version, 'stereo-registers-5', 'stereo-registers-4', 'stereo-registers-3', 'stereo-registers-2'):
+            register_version, 'stereo-registers-6', 'stereo-registers-5', 'stereo-registers-4', 'stereo-registers-3', 'stereo-registers-2'):
         return []
     raw = {n['id']: n for n in pair['backing']}
     result = []
@@ -318,7 +318,7 @@ def _holds(registers, melody, backing, pair, contours, tracks, floor, origin, be
     lead is a *separate* event only if both measured fundamentals coexist
     in the isolated signals and the original also contains them."""
     from .vocal_registers import VERSION as register_version
-    if not registers or registers.get('version') not in (register_version, 'stereo-registers-5', 'stereo-registers-4'):
+    if not registers or registers.get('version') not in (register_version, 'stereo-registers-6', 'stereo-registers-5', 'stereo-registers-4'):
         return []
     candidates = {}
     raw = {n['id']: n for n in pair['backing']}
@@ -589,7 +589,7 @@ def decode(project, pair, tracks, contours, check=lambda: None, *, registers=Non
             group.append(note)
         finish()
     from .vocal_registers import VERSION as register_version
-    if directory is not None and registers and registers.get('version') == register_version:
+    if directory is not None and registers and registers.get('version') in (register_version, 'stereo-registers-6'):
         # An old or partially archived job can lack the stereo files or
         # detailed attack clock. Preserve the independently measured lines.
         try:
@@ -621,6 +621,20 @@ def decode(project, pair, tracks, contours, check=lambda: None, *, registers=Non
                 phrases.append(dict(kind='duet', branch='paired', notes=line,
                                     anchors=_anchors(melody, a, b),
                                     backingAnchors=_anchors(backing['notes'], a, b)))
+    # The mixed decode may have followed the ad lib and stopped a held
+    # lead too soon. Keep its measured clocks, only over the unchanged
+    # sustained vowel. Do not double an attack already assigned here.
+    pickups = registers.get('pickups', []) if registers and registers.get('version') == register_version else []
+    for pickup in pickups:
+        line = pickup.get('notes')
+        if not line:
+            continue
+        a, b = line[0]['start'], _end(line[-1])
+        if (_overlaps(melody, a, b) == [pickup.get('held')]
+                and pickup['held']['start'] < a < b <= _end(pickup['held']) + EPS
+                and not any(_overlaps(p['notes'], a, b) for p in phrases)):
+            phrases.append(dict(kind='duet', branch='lead', notes=line,
+                                anchors=_anchors(melody, a, b), backingAnchors=_anchors(backing['notes'], a, b)))
     phrases.sort(key=lambda p: p['notes'][0]['start'])
     result = dict(version=VERSION, partId=lead['id'], backingPartId=backing['id'],
                   bpm=grid['bpm'], offsetSeconds=origin, phrases=phrases)

@@ -265,7 +265,7 @@ def refine(directory, notes, clock, grid, meter, mixed, lead, report, pair, chec
     if independent and not opening and isolated is not None:
         # Keep the two paths separate: a second singer on the same pitch
         # can be a genuine answer. Reuse this measurement before anchors.
-        from . import sung_phrasing
+        from . import sung_phrasing, short_vowels
         check()
         stage = {**report, **updates, 'syllables': extra}
         after, times, proof = sung_phrasing.articulate(field, output, timeline, stage, isolated)
@@ -278,6 +278,12 @@ def refine(directory, notes, clock, grid, meter, mixed, lead, report, pair, chec
             proof.update(mixedContourSha256=extra['mixedContourSha256'], incoming=len(output), outgoing=len(after))
             updates.update(carried, sungPhrasing=proof)
             output, timeline = after, times
+        reserved = {e['noteId'] for e in stage.get('phraseRecovery', {}).get('events', [])}
+        output, timeline, vowels = short_vowels.recover(directory, field, output, timeline, check,
+                                                       protected=reserved)
+        if vowels:
+            extra['detachedVowels'] = vowels
+            extra['added'] += len(vowels)
     selected = {n['id'] for n in output}
     updates.update(scoreNotes=len(output), syllables=extra,
                    foregroundUsed=sum(n['id'] in selected for n in pair['lead']))

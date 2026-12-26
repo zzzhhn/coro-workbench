@@ -21,7 +21,7 @@ from .refrain import reconcile_refrain
 from .stem_signal import samples
 from .storage import Cancelled, atomic_json, read_json
 
-VERSION = 'foreground-path-9'
+VERSION = 'foreground-path-10'
 
 
 def _events(line):
@@ -639,14 +639,25 @@ def resolve_foreground(directory, project, request, status):
                                                   contour=contour)
                 notes, clock, registers = vocal_registers.align_entrances(
                     notes, clock, info['rhythm'], regions, backing, (lead['notes'], score['details']['timing']), report)
+                if (mixed_contour and report.get('manualNoteEdits') == 0 and report.get('referenceNotesUsed') is False
+                        and report.get('syllables', {}).get('path') == 'foreground'):
+                    try:
+                        notes = vocal_registers.short_replies(
+                            directory, notes, clock, mixed_contour, registers, status.check_cancelled,
+                            report.get('refrainSwitches', ()))
+                    except Cancelled:
+                        raise
+                    except (OSError, ValueError, RuntimeError):
+                        logging.exception('No short-answer evidence, keeping the prior register')
                 vocal_registers.record(report, registers)
                 analysis['quality']['stereoRegisterVersion'] = registers['version']
                 if registers.get('entrances'):
                     analysis['transforms'].append(
                         f"根据总人声、伴唱起点与原唱连续的主声，找回 {len(registers['entrances'])} 处被截掉的主唱字头。")
-                if registers['pairs']:
+                candidates = len(registers['pairs']) + len(registers.get('shortReplies', []))
+                if candidates:
                     analysis['transforms'].append(
-                        f"从立体声人声和伴唱分轨核对到 {len(registers['pairs'])} 处八度叠唱候选，"
+                        f"从原唱和立体声人声核对到 {candidates} 处八度叠唱候选，"
                         f"重新判定 {len(registers['changes'])} 个主唱音的音区。请对照原唱确认主次。")
             except Cancelled:
                 raise
@@ -671,6 +682,35 @@ def resolve_foreground(directory, project, request, status):
                     analysis['quality'].update(sungPhrasingVersion=sung_phrasing.VERSION,
                                                sungPhraseChanges=len(decisions['moves']))
                     analysis['transforms'].append('按人声的起音、元音落点和同段节拍核对连音，保留原始识别与两套时钟。')
+            if report.get('stereoRegisters', {}).get('shortReplies'):
+                from .vocal_retake import split_pickups, split_unisons
+                try:
+                    unisons = split_unisons(directory, notes, clock, report, backing, status.check_cancelled)
+                except Cancelled:
+                    raise
+                except (ValueError, OSError, RuntimeError, KeyError, TypeError, IndexError):
+                    logging.exception('Repeated consonant evidence unavailable')
+                else:
+                    if unisons:
+                        notes, clock, edges, carried = unisons
+                        report['stereoRegisters']['unisonAttacks'] = edges
+                        report.update(carried, scoreNotes=len(notes))
+                        analysis['transforms'].append('结合原唱和分轨，在持续同音里分出重复歌词的起音。')
+                try:
+                    split = split_pickups(directory, notes, clock, report, mixed_contour, contour, status.check_cancelled)
+                except Cancelled:
+                    raise
+                except (ValueError, OSError, RuntimeError, KeyError, TypeError, IndexError):
+                    logging.exception('Concurrent pickup evidence unavailable')
+                else:
+                    if split:
+                        notes, clock, pickups, carried = split
+                        report['stereoRegisters']['pickups'] = pickups
+                        report.update(carried, scoreNotes=len(notes))
+                        if 'phraseRecovery' in carried:
+                            analysis['quality'].update(leadRecoveredNotes=len(carried['phraseRecovery']['events']),
+                                                       leadRecoveredPhrases=len(carried['phraseRecovery']['phrases']))
+                        analysis['transforms'].append('原唱长音下还有另一条接唱，分开保留两条线供听校。')
             status.check_cancelled()
             try:
                 # Never fill a withheld attack. Check both decodes, including
