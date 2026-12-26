@@ -14,6 +14,10 @@ export type SectionChord = {
   downstroke?: number[];
   dynamic?: number;
   treble?: number;
+  /** Adjacent desks can sing one quiet chord attack together. */
+  paired?: boolean;
+  /** Leave space under the tenors for a separate low pulse. */
+  baritone?: number;
   release?: number;
 };
 
@@ -45,8 +49,16 @@ const bit = (m: number) => 1 << pc(m);
 
 // Search a vertical slice together. A divisi chair may rest or sing a missing
 // colour. Prefer small steps and one of each pitch class to a louder unison.
-function choose(slot: SectionChord, voices: Voice[], lead: Pitch[], bass: Pitch[]) {
+function choose(slot: SectionChord, voices: Voice[], lead: Pitch[], bass: Pitch[], oneLead: boolean) {
   const melody = lead.filter((n) => inside(n, slot));
+  // A sustained pad has to sit behind a single lead for the whole vowel.
+  // A heard treble line may leave the middle register to carry the tune.
+  const pad = oneLead && !slot.rhythm;
+  const support = pad && slot.treble == null;
+  const register = slot.paired ? 1 : support ? 0.6 : 0.16;
+  const masking = slot.paired ? 24 : pad ? 9 : 3;
+  const leap = pad || slot.paired ? 0.75 : 0.4;
+  const restCost = slot.paired ? 12 : pad ? 8 : 6;
   const low = Math.max(0, ...bass.filter((n) => inside(n, slot)).map((n) => n.midi));
   const present = voices.map((s) => s.events.filter((n) => inside(n, slot)));
   const taken = present.flat().reduce((a, n) => a | bit(n.midi), 0);
@@ -54,9 +66,10 @@ function choose(slot: SectionChord, voices: Voice[], lead: Pitch[], bass: Pitch[
   for (const [i, { v, prev }] of voices.entries()) {
     const [lo, hi] = v.range!;
     const extra = v.id.endsWith('2');
-    const centre = (lo + hi) / 2 + (extra ? -1 : 1);
+    const centre = (lo + hi) / 2 + (extra ? -1 : 1) - (slot.paired ? 3 : support && slot.dynamic ? 2 : 0);
     const floor = Math.max(
       low,
+      slot.baritone == null ? 0 : slot.baritone + 2,
       ...present
         .slice(i + 1)
         .flat()
@@ -69,25 +82,28 @@ function choose(slot: SectionChord, voices: Voice[], lead: Pitch[], bass: Pitch[
         if (!slot.tones.includes(pc(m)) || m === low + 1 || melody.some((n) => Math.abs(m - n.midi) === 1))
           continue;
         const step = prev && slot.start - ends(prev) < 4 ? Math.abs(prev.midi - m) : 0;
-        if (step > 12 || (prev && step > 9 && slot.start - ends(prev) < 0.75)) continue;
+        if (step > 12 || (prev && step > (support ? 7 : 9) && slot.start - ends(prev) < 0.75)) continue;
         const shadow = melody.reduce(
           (s, n) =>
             s +
             Math.max(0, Math.min(slot.end, ends(n)) - Math.max(slot.start, n.start)) *
-              (m === n.midi ? 3 : Math.abs(m - n.midi) === 13 ? 1 : 0),
+              (m === n.midi ? masking : Math.abs(m - n.midi) === 13 ? (pad || slot.paired ? 2 : 1) : 0),
           0,
         );
         const topLine = !i && slot.treble != null ? Math.min(10, Math.abs(slot.treble - m)) : 0;
         choices.push({
           midi: m,
           cost:
-            0.16 * Math.abs(m - centre) + 0.33 * step + 0.4 * Math.max(0, step - 5) ** 2 + shadow + topLine,
+            register * Math.abs(m - centre) + 0.33 * step + leap * Math.max(0, step - 5) ** 2 + shadow + topLine,
         });
       }
     const next: Shape[] = [];
     for (const s of states) {
       const top = Math.min(s.top, ...pinned.map((n) => n.midi));
-      const rest = pinned.length || extra ? 0 : i === 0 && slot.treble != null ? 20 : 6;
+      // In paired writing prefer one pitch per section before spending
+      // two singers on two notes in the same section. A half beat on the
+      // lead's exact pitch costs as much as leaving this desk out.
+      const rest = pinned.length || extra ? 0 : i === 0 && slot.treble != null ? 20 : restCost;
       next.push({ cost: s.cost + rest, top, pitches: [...s.pitches, null], heard: s.heard });
       for (const { midi, cost } of choices) {
         const gap = top - midi;
@@ -95,7 +111,7 @@ function choose(slot: SectionChord, voices: Voice[], lead: Pitch[], bass: Pitch[
         const repeat = s.heard & bit(midi);
         const add = repeat ? 6 : -12 + slot.tones.indexOf(pc(midi));
         next.push({
-          cost: s.cost + cost + add + (top === 128 ? 0 : 0.3 * Math.max(0, gap - 9)),
+          cost: s.cost + cost + add + (top === 128 ? 0 : pad ? 0.65 * Math.max(0, gap - 7) : 0.3 * Math.max(0, gap - 9)),
           top: midi,
           pitches: [...s.pitches, midi],
           heard: s.heard | bit(midi),
@@ -280,7 +296,9 @@ export function singChords(p: ScoreProject, slots: SectionChord[], deferredPads?
       (v) =>
         !v.range ||
         v.symbols?.length ||
-        v.notes.some((n) => !hasPitch(n) || n.tieTo || n.slurTo || n.sourceTuplet),
+        // A recorded tuplet is fixed by leaveRooms and the breath planner.
+        // Its singer stays occupied while the other desks keep the pulse.
+        v.notes.some((n) => !hasPitch(n) || n.tieTo || n.slurTo),
     )
   )
     return 0;
@@ -292,7 +310,8 @@ export function singChords(p: ScoreProject, slots: SectionChord[], deferredPads?
   }
   const voices: Voice[] = choir.map((v) => ({ v, events: leaveRooms(v.notes.filter(hasPitch), runs) }));
   const bass = p.parts.filter((v) => v.role === 'bass').flatMap((v) => v.notes.filter(hasPitch));
-  const lead = p.parts.filter((v) => v.role === 'lead').flatMap((v) => v.notes.filter(hasPitch));
+  const soloists = p.parts.filter((v) => v.role === 'lead');
+  const lead = soloists.flatMap((v) => v.notes.filter(hasPitch));
   const added = new Set<string>();
   for (const slot of slots) {
     const accents = slot.rhythm ?? [slot.start];
@@ -303,7 +322,7 @@ export function singChords(p: ScoreProject, slots: SectionChord[], deferredPads?
           .filter((n) => ends(n) <= s.start)
           .sort(byStart)
           .at(-1);
-      const pitches = choose(s, voices, lead, bass);
+      const pitches = choose(s, voices, lead, bass, soloists.length === 1);
       const entry =
         at === 0 && slot.downstroke?.length ? downstrokeVoices(slot, pitches, voices, lead, bass) : undefined;
       for (const [i, m] of pitches.entries()) {
@@ -337,7 +356,7 @@ export function singChords(p: ScoreProject, slots: SectionChord[], deferredPads?
         added.add(id);
       }
     }
-    passStrokes(voices, slot, added);
+    if (!slot.paired || p.arrangement?.options.sectionUnison === false) passStrokes(voices, slot, added);
   }
   for (const { v, events } of voices) {
     let serial = 0;

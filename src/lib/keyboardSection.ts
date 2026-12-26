@@ -33,8 +33,7 @@ export function keyboardChoir(
     opts.recordingFeel !== 'flowing' ||
     opts.vocalSplit ||
     opts.balladPhrasing !== 'source-phrases' ||
-    opts.accompanimentIds?.length ||
-    !opts.divisi?.length
+    opts.accompanimentIds?.length
   )
     return;
   const bars = movingLine(source);

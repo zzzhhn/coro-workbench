@@ -7,7 +7,10 @@ import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, LockSimple, MusicNotes, Play, Sparkle, Stop, X } from '@phosphor-icons/react';
 import Modal from './Modal';
 import type { ArrangementOptions, EnsembleProfile, MeasureLock, ScorePart, ScoreProject } from '../lib/types';
-import { analyzeSong, choirFor, explainDraft, recommendDraft, upperMelody } from '../lib/arrangementAdvisor';
+import { analyzeSong, choirFor, explainDraft, recommendDraft, savedChoir, smallChoir, upperMelody } from '../lib/arrangementAdvisor';
+import { choirSize, recordingChoir, sameChoir } from '../lib/recordingChoir';
+import { introChanges } from '../lib/recordingIntro';
+import { pairedStrums } from '../lib/sectionUnison';
 import { sourceMeasureNumbers, proposeInterludeCuts } from '../lib/arrangementForm';
 import { keyboardBreaks } from '../lib/keyboardInterludes';
 import { ChoirSetup, ChoirRanges } from './ChoirSetup';
@@ -121,7 +124,9 @@ export default function ArrangeDialog({
     }
     return ranked;
   },[leadChoices,project]);
-  const [profile,setProfile] = useState(() => choirFor(previous));
+  const [lastChoir] = useState(savedChoir);
+  const [profile,setProfile] = useState(() => previous ? choirFor(previous)
+    : (recommended && recordingChoir(project,recommended)?.profile) ?? lastChoir ?? { ...smallChoir });
   const written = useMemo(() => writtenChoirOptions(project), [project]);
   const answer = useMemo(() => written && writtenChoirAnswer(project), [project, written]);
   const [options, setOptions] = useState<ArrangementOptions>(() => {
@@ -201,6 +206,7 @@ export default function ArrangeDialog({
         options.transpose !== currentOptions.transpose ||
         options.leadPartId !== currentOptions.leadPartId ||
         (profile.Solo !== (currentOptions.ensemble?.Solo ?? 1)) ||
+        !!profile.Bar !== !!currentOptions.ensemble?.Bar ||
         String(options.divisi ?? []) !== String(currentOptions.divisi ?? []) ||
         Boolean(options.vpSourceId) !== Boolean(currentOptions.vpSourceId))
     ) {
@@ -216,10 +222,11 @@ export default function ArrangeDialog({
   const assignedLead = useMemo(() => lead && ownership ? { ...lead, notes:ownership.eligibleNotes } : lead, [lead,ownership]);
   const analysis = useMemo(() => lead && analyzeSong(project,lead), [project,lead]);
   const recommendation = useMemo(() => lead && recommendDraft(project,lead,profile,analysis), [project,lead,profile,analysis]);
+  const cast = useMemo(() => lead && recordingChoir(project,lead), [project,lead]);
   const duets = useMemo(() => assignedLead && options.vocalWriting === 'ensemble-2' && !options.vocalSplit
     ? currentVocalLayers(project,assignedLead).filter(phrase => phrase.kind === 'duet').length : 0,
     [project, assignedLead, options.vocalWriting, options.vocalSplit]);
-  const expanded = duets > 0 && !locked && followRecommendation && profile.Solo === 1 &&
+  const expanded = duets > 0 && !locked && followRecommendation && !!profile.VP && profile.Solo === 1 &&
     profile.S === 1 && profile.A === 1
     ? { ...profile, Solo:2 as const, S:2, A:2, VP:drums.length ? 1 as const : profile.VP } : undefined;
   const quality = project.source.analysis?.quality;
@@ -229,7 +236,12 @@ export default function ArrangeDialog({
   const confirmMaterial = !keeping && !!analysis?.uncertain && (!previous || previous.leadPartId !== lead?.id);
   const sourceMap = current && sourceMeasureNumbers(current);
   const lockedTail = locks.some(l => (sourceMap?.[l.last-1] ?? l.last) > (analysis?.tailEnd ?? project.measures));
-  const lockedIntro = locks.some(l => (sourceMap?.[l.first-1] ?? l.first) <= (analysis?.intro ?? 0));
+  const opening = recommendation?.recordingIntro;
+  const lockedIntro = locks.some(l => {
+    const left = sourceMap?.[l.first-1] ?? l.first, right = sourceMap?.[l.last-1] ?? l.last;
+    return left <= (opening?.empty ?? analysis?.intro ?? 0) ||
+      (opening?.repeat && left <= opening.repeat.last && right >= opening.repeat.first);
+  });
   const internal = useMemo(() => {
     if (!lead) return [];
     if (options.engine==='lyrical' && options.recordingFeel==='flowing' && options.balladPhrasing==='source-phrases')
@@ -245,6 +257,7 @@ export default function ArrangeDialog({
     setFollowRecommendation(true);
     setOptions({ ...next, grooveEndBar: lockedTail || keepFull ? undefined : next.grooveEndBar,
       trimIntroBars:lockedIntro || keepFull ? undefined : next.trimIntroBars,
+      recordingIntro:lockedIntro || keepFull ? undefined : next.recordingIntro,
       sourceInterludes:keepFull && next.sourceInterludes ? 'preserve' : next.sourceInterludes,
       ...(locked ? { divisi:options.divisi, vpSourceId:options.vpSourceId, percussion:options.percussion,
         transpose:options.transpose, vocalSplit:options.vocalSplit, upperMelody:options.upperMelody,
@@ -261,6 +274,12 @@ export default function ArrangeDialog({
         vocalSplit:divisi?.includes('S') ? options.vocalSplit : undefined,
         sopranoRelay:divisi?.includes('S') ? options.sopranoRelay : undefined });
     }
+  };
+  const useChoir = (value: EnsembleProfile) => {
+    if (!lead || locked) return;
+    const chosen = { ...value, ranges: profile.ranges };
+    setProfile(chosen);
+    useSuggested(recommendDraft(project,lead,chosen,analysis));
   };
   const previewAvailable = assignedLead?.notes.some((note) => note.midi !== null && note.velocity > 0) ?? false;
   const togglePreview = async (withBand = false) => {
@@ -323,14 +342,18 @@ export default function ArrangeDialog({
     : chantOptions.filter((option) => selectedSources.includes(option.id)).at(-1)?.id;
   const engine = options.engine ?? 'v2';
   const sourceChant = soloChoir && isSourceChant(engine);
-  const tail = engine==='groove' && !lockedTail ? options.grooveEndBar ?? analysis?.tailEnd : undefined;
-  const intro = !lockedIntro ? options.trimIntroBars ?? analysis?.intro : undefined;
+  // A drum fade isn't an instruction to discard the rest of a recording.
+  // Use only the actual cut offered by the recommendation on this source.
+  const tail = engine==='groove' && !lockedTail ? options.grooveEndBar ?? recommendation?.grooveEndBar : undefined;
+  const intro = !lockedIntro && !opening ? options.trimIntroBars ?? recommendation?.trimIntroBars : undefined;
   const cuts = [intro && `省略重复前奏第 1 至 ${intro} 小节`,
+    ...(!lockedIntro && opening ? introChanges(opening) : []),
     ...internal.map(span=>'精简'+span), tail && `唱至第 ${tail} 小节`].filter(Boolean);
-  const compact = !!(options.grooveEndBar || options.trimIntroBars || (internal.length && options.sourceInterludes==='compact'));
+  const compact = !!(options.grooveEndBar || options.trimIntroBars || options.recordingIntro || (internal.length && options.sourceInterludes==='compact'));
   const chooseLength = (shorten:boolean) => {
     setKeepFull(!shorten);
     setOptions({ ...options, grooveEndBar:shorten ? tail : undefined, trimIntroBars:shorten ? intro : undefined,
+      recordingIntro:shorten && !lockedIntro ? opening : undefined,
       sourceInterludes:sourceChant || internal.length ? (shorten ? 'compact':'preserve') : undefined });
   };
   const grooveParts = leadChoices.filter((part) => part.id !== lead?.id);
@@ -371,14 +394,18 @@ export default function ArrangeDialog({
     setPreviewError('');
     const nextLead = leadChoices.find(part => part.id === leadPartId);
     setConfirmed(false);
-    if (nextLead && followRecommendation && soloChoir) useSuggested(recommendDraft(project,nextLead,profile));
-    else if (nextLead) setOptions(changeArrangementLead(project, options, nextLead, false));
+    if (nextLead && followRecommendation && soloChoir) {
+      const nextCast = cast && !locked && sameChoir(profile,cast.profile) ? recordingChoir(project,nextLead) : undefined;
+      const value = nextCast ? { ...nextCast.profile, ranges:profile.ranges } : profile;
+      setProfile(value);
+      useSuggested(recommendDraft(project,nextLead,value));
+    } else if (nextLead) setOptions(changeArrangementLead(project, options, nextLead, false));
   };
   const updatePreset = (preset: ArrangementOptions['preset']) => {
     if (preset==='solo-satb' && lead) { useSuggested(recommendDraft(project,lead,profile)); return; }
     const next = {
       ...options, preset, formPlan: undefined, divisi: undefined, vpSourceId: undefined,
-      policy:undefined,ensemble:undefined,upperMelody:undefined,trimIntroBars:undefined,
+      policy:undefined,ensemble:undefined,upperMelody:undefined,trimIntroBars:undefined,recordingIntro:undefined,
       balladPhrasing: undefined, percussion: preset !== 'solo-satb' && !soloChoir && options.percussion,
       harmonyTexture: undefined, bassContinuity: undefined, sopranoEnsemble: undefined, grooveHarmony: undefined,
       harmonyColours: undefined, bassDevelopment: undefined, vocalSplit: undefined,
@@ -428,7 +455,7 @@ export default function ArrangeDialog({
           <div><strong>{project.title}</strong><small>{project.measures} 小节 · {project.timeSignature.join('/')} · {Math.round(project.tempo)} BPM</small></div>
           <FieldSelect aria-label="合唱编制" disabled={locked} value={options.preset}
             onChange={e=>updatePreset(e.target.value as ArrangementOptions['preset'])}>
-            {presets.map(p=><option key={p.id} value={p.id}>{p.label}</option>)}
+            {presets.map(p=><option key={p.id} value={p.id}>{cast && p.id === 'solo-satb' ? '主唱与合唱' : p.label}</option>)}
           </FieldSelect>
         </div>
         {soloChoir && <ChoirSetup profile={profile} onChange={changeProfile} disabled={locked}/>}
@@ -439,13 +466,27 @@ export default function ArrangeDialog({
         {soloChoir && analysis && recommendation && <section className="choir-advice" aria-live="polite">
           <div><strong>{followRecommendation ? '推荐' : previous ? '当前设置' : '自选'} · {arrangementMethods[engine]}</strong>
             {!followRecommendation && <button className="text-button" onClick={()=>useSuggested(recommendation)}>采用推荐方式</button>}</div>
-          <p>{explainDraft(options,analysis)}</p>
+          <p>{!followRecommendation ? explainDraft(options, analysis)
+            : cast && sameChoir(profile, cast.profile) ? cast.reason
+            : cast?.rhythm && sameChoir(profile, cast.rhythm) ? '男高接弱拍，男中音留在正拍，VP 接鼓点。'
+            : explainDraft(options, analysis)}</p>
+          {cast && !locked && <div className="choir-rosters">
+            {!sameChoir(profile,cast.profile) && <button className="text-button" type="button" onClick={()=>useChoir(cast.profile)}>
+              按这首歌推荐（{choirSize(cast.profile)} 人{cast.rhythm ? ' · T1/T2' : ''}）
+            </button>}
+            {cast.rhythm && !sameChoir(profile,cast.rhythm) && <button className="text-button" type="button" onClick={()=>useChoir(cast.rhythm!)}>
+              {sameChoir(profile,cast.profile) ? 'T2 改唱 VP' : '男中音和 VP'}（{choirSize(cast.rhythm)} 人）
+            </button>}
+            {lastChoir && !sameChoir(profile,lastChoir) && !sameChoir(lastChoir,cast.profile) &&
+             !(cast.rhythm && sameChoir(lastChoir,cast.rhythm)) &&
+              <button className="text-button" type="button" onClick={()=>useChoir(lastChoir)}>用上次的编制（{choirSize(lastChoir)} 人）</button>}
+          </div>}
           {!!missedVocalCheck && <p role="status">这份底稿未完成叠唱核对。请先试听主旋律，或重新导入录音。</p>}
           {expanded && <div><span>录音中有 {duets} 处可能的叠唱。</span>
             <button type="button" className="text-button" onClick={()=>changeProfile(expanded)}>
-              试用双主唱和分部（{expanded.Solo+expanded.S+expanded.A+expanded.T+expanded.B+expanded.VP} 人）
+              试用双主唱和分部（{choirSize(expanded)} 人）
             </button></div>}
-          {profile.Solo === 2 && <p>{duets
+          {profile.Solo === 2 && !(cast && followRecommendation && sameChoir(profile,cast.profile)) && <p>{duets
             ? '两位主唱按句接唱，能听出独立声线且音域合适时叠唱。'
             : 'Solo A、B 在换气处接唱同一条主旋律。没有合适的交接处时保留独唱。'}</p>}
           {!!profile.VP && !drums.length && <p>{options.percussion && options.vocalWriting
@@ -455,6 +496,8 @@ export default function ArrangeDialog({
             <p>{options.divisi?.length
               ? options.sectionUnison === false
                 ? `${options.divisi.join('、')} 分部演唱，保留各自的休止。`
+                : pairedStrums(options)
+                  ? '同部一起唱扫弦，遇到独立答句再分开。'
                 : options.vocalWriting === 'ensemble-2'
                   ? `${options.divisi.join('、')} 分部演唱，主唱整小节休止时可同部齐唱。`
                   : `${options.divisi.join('、')} 适合时分成两线，其余团员齐唱。`
@@ -851,7 +894,8 @@ export default function ArrangeDialog({
               {!!options.divisi?.length && <label title="只跟唱同声部的完整空小节，保留弱起、长音和独立分句。领唱和 VP 不参与。">
                 <SettingSwitch checked={options.sectionUnison !== false}
                   onChange={checked => customizeMethod({ sectionUnison: checked })} />
-                {options.vocalWriting === 'ensemble-2' ? '主唱休止整小节时同部齐唱' : '整小节休止时同部齐唱'}
+                {pairedStrums(options) ? '同部齐唱扫弦与间奏'
+                  : options.vocalWriting === 'ensemble-2' ? '主唱休止整小节时同部齐唱' : '整小节休止时同部齐唱'}
               </label>}
               {options.engine === 'groove' && options.divisi?.includes('S') && (
                 <label>

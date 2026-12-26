@@ -52,7 +52,8 @@
 .choir-setup, .choir-feedback { padding: 0; margin: 0; border: none; min-width: 0; }
 .choir-setup legend, .choir-feedback legend { font-size: 14px; font-weight: 600; margin-bottom: 8px; }
 .choir-setup legend span { margin-left: 8px; }
-.choir-counts { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); gap: 10px; }
+.choir-counts { display: grid; grid-template-columns: repeat(7,minmax(0,1fr)); gap: 10px; }
+.choir-advice .choir-rosters { justify-content: flex-start; flex-wrap: wrap; column-gap: 14px; }
 .choir-counts label { display: grid; gap: 5px; font-size: 13px; align-content: end; font-weight: 600; }
 .choir-counts input { width: 100%; font-variant-numeric: tabular-nums; min-width: 0; }
 .choir-counts input:read-only { color: var(--muted); background: var(--soft); }
@@ -84,7 +85,7 @@
   border-radius: 5px; background-color: var(--panel); color:var(--ink); min-height: 36px;
 }
 @media(max-width:680px) {
-  .choir-counts { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .choir-counts { grid-template-columns: repeat(4,minmax(0,1fr)); }
   .choir-counts small { font-size: 11px; }
   .workflow-arrange .arrange-fields { grid-template-columns: 1fr; }
   .workflow-arrange .chant-bass { flex-wrap:wrap; min-width:0; }

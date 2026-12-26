@@ -481,14 +481,21 @@ export interface EnsembleProfile {
   S: number;
   A: number;
   T: number;
+  /** A low harmony singer, independent of bass divisi. */
+  Bar?: 0 | 1;
   B: number;
   VP: 0 | 1;
-  ranges?: Partial<Record<ChoirVoice | 'Solo', [number, number]>>;
+  ranges?: Partial<Record<ChoirVoice | 'Solo' | 'Bar', [number, number]>>;
 }
 
 export interface ArrangementFeedback extends MeasureLock {
   kind: 'busy' | 'empty' | 'fragmented' | 'repeated' | 'harmony' | 'difficult';
   partId?: string;
+}
+
+export interface RecordingIntro {
+  empty: number;
+  repeat?: MeasureLock;
 }
 
 export interface ArrangementOptions {
@@ -501,6 +508,8 @@ export interface ArrangementOptions {
   recordingFeel?: 'strummed' | 'flowing' | 'pedal';
   upperMelody?: boolean;
   trimIntroBars?: number;
+  /** Whole bars on the recording clock, chosen before generating any voices. */
+  recordingIntro?: RecordingIntro;
   /** Additional singers within each SATB section. */
   divisi?: Array<'S' | 'A' | 'T' | 'B'>;
   /** When split voices reunite, sing the active line for whole resting bars. */

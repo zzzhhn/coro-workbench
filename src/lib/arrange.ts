@@ -5,7 +5,7 @@ import { arrangeGroove } from './arrangeGroove';
 import { arrangeJazzBallad } from './arrangeJazzBallad';
 import { arrangeLyrical, lyricalSectionChanges } from './arrangeLyrical';
 import { arrangeDivisi } from './arrangeDivisi';
-import { fillSectionUnisons } from './sectionUnison';
+import { fillSectionUnisons, isBaritone } from './sectionUnison';
 import { relayLead } from './leadRelay';
 import { assignDuets } from './independentVocals';
 import { voiceDividedVowels, writeRecordingParts } from './recordingParts';
@@ -16,6 +16,8 @@ import { sharePads } from './sectionChords';
 import { compactKeyboardBreaks } from './keyboardInterludes';
 import { sketchHarmony, vocalSketch } from './vocalSketch';
 import { ensembleVP, vocalPercussionPart } from './arrangeVocalPercussion';
+import { addBaritone } from './baritone';
+import { shortenOpening } from './recordingIntro';
 import type {
   ArrangementOptions,
   ArrangementReport,
@@ -555,7 +557,7 @@ export function arrangeIndependentParts(source: ScoreProject, options: Arrangeme
       (options.vocalWriting || options.ensemble?.Solo === 2)) {
     const lead = draft.parts.filter(p => p.role === 'lead').length > 1 ? 'Solo A/B' : 'Solo';
     const choir = draft.parts.filter(p => p.role === 'harmony' || p.role === 'bass')
-      .map(p => p.shortName[0]).join('');
+      .map(p => isBaritone(p) ? 'Bar' : p.shortName[0]).join('');
     const kit = draft.parts.some(p => p.role === 'percussion') ? '+VP' : '';
     draft.title = draft.title.replace(/ · Solo\+[SATB]+(\+VP)?$/, ` · ${lead}+${choir}${kit}`);
   }
@@ -568,7 +570,7 @@ export function arrangeIndependentParts(source: ScoreProject, options: Arrangeme
     };
     report.warnings.push(leadOwnershipWarning(report.leadOwnership));
   }
-  const shortened=compactKeyboardBreaks(source,draft,context);
+  const shortened=shortenOpening(source, compactKeyboardBreaks(source,draft,context), context?.protectedSpans);
   if (shortened!==draft || pads.size) {
     const {report}=shortened.arrangement!;
     const prior=new Set(inspectArrangement(draft).warnings);
@@ -637,7 +639,8 @@ function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, inte
     }
     // Preserve engine notices but replace the inspection of a single
     // continuous Solo once its phrases have been given to actual singers.
-    const prior = options.vocalWriting === 'ensemble-2' ? new Set(inspectArrangement(base).warnings) : undefined;
+    const prior = options.vocalWriting === 'ensemble-2' || options.ensemble?.Bar
+      ? new Set(inspectArrangement(base).warnings) : undefined;
     assignDuets(source,base,interludeContext?.protectedSpans);
     const project = arrangeDivisi(base, options.divisi ?? [], source, interludeContext?.protectedSpans);
     const vp = options.vocalWriting ? ensembleVP(source,project,options,sketch)
@@ -659,11 +662,14 @@ function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, inte
       for (const warning of inspectArrangement(project).warnings) prior.add(warning);
       // A version lock is restored per singer after voicing. Removing it
       // here changes the chord choices on either side of an accepted bar.
-      voiceDividedVowels(project, withheldLead);
-      writeRecordingParts(source, project, interludeContext?.protectedSpans);
-      riffChords(source,project);
-      strumChoir(source,project);
-      keyboardChoir(source, project, withheldLead, pads);
+      if (options.vocalWriting === 'ensemble-2') {
+        voiceDividedVowels(project, withheldLead);
+        writeRecordingParts(source, project, interludeContext?.protectedSpans);
+        riffChords(source,project);
+        strumChoir(source,project);
+        keyboardChoir(source, project, withheldLead, pads);
+      }
+      addBaritone(project);
       const { report } = project.arrangement!;
       const inspection = inspectArrangement(project);
       const notices = report.warnings.filter(w => !prior.has(w));

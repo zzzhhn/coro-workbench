@@ -13,6 +13,8 @@ import { mapArrangementBeat } from './arrangementForm';
 import { initialArrangementOptions, isSourceChant } from './arrangementDefaults';
 import { sectionsSATB, validEnsemble } from './arrangementEngines';
 import { vpSources } from './arrangeVocalPercussion';
+import { recordingChoir } from './recordingChoir';
+import { recordingIntro } from './recordingIntro';
 import { beatsPerBar } from './music';
 import type {
   ArrangementOptions,
@@ -33,19 +35,21 @@ export function choirFor(previous?: ArrangementOptions): EnsembleProfile {
     if (previous.vpSourceId) p.VP = 1;
     return p;
   }
+  return savedChoir() ?? { ...smallChoir };
+}
+export function savedChoir(): EnsembleProfile | undefined {
   try {
     const saved = JSON.parse(localStorage.getItem(key) ?? 'null');
     if (validEnsemble(saved))
-      return { Solo: saved.Solo, S: saved.S, A: saved.A, T: saved.T, B: saved.B, VP: saved.VP };
+      return { Solo: saved.Solo, S: saved.S, A: saved.A, T: saved.T, ...(saved.Bar && { Bar: saved.Bar }), B: saved.B, VP: saved.VP };
   } catch {
     /* Local preferences are optional. */
   }
-  return { ...smallChoir };
 }
 export function rememberChoir(profile: EnsembleProfile) {
-  const { Solo, S, A, T, B, VP } = profile;
+  const { Solo, S, A, T, Bar, B, VP } = profile;
   try {
-    localStorage.setItem(key, JSON.stringify({ Solo, S, A, T, B, VP }));
+    localStorage.setItem(key, JSON.stringify({ Solo, S, A, T, Bar, B, VP }));
   } catch {
     /* private browsing */
   }
@@ -221,7 +225,7 @@ function layeredPulse(project: ScoreProject, lead: ScorePart) {
 export function recommendDraft(
   project: ScoreProject,
   lead: ScorePart,
-  ensemble: EnsembleProfile,
+  ensemble: EnsembleProfile = recordingChoir(project, lead)?.profile ?? { ...smallChoir },
   a = analyzeSong(project, lead),
 ) {
   let o = initialArrangementOptions(project, lead);
@@ -308,6 +312,7 @@ export function recommendDraft(
     o.vpSourceId = a.drums.id;
   } else if (ensemble.VP && sketch) o.percussion = true;
   if (reliable && a.intro) o.trimIntroBars = a.intro;
+  if (o.vocalWriting === 'ensemble-2') o.recordingIntro = recordingIntro(project, lead);
   return { ...o, ensemble, policy: 'local-1' as const };
 }
 

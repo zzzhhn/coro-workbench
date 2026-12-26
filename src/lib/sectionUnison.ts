@@ -4,7 +4,7 @@ import { scoreClock } from './scoreClock';
 import { awkwardVocalLeap, MIN_BREATH_SECONDS, phraseLimitSeconds } from './vocalBreathing';
 import { hasPitch } from './vocalDelivery';
 import { octaveLeads } from './independentVocals';
-import type { NoteEvent, ScorePart, ScoreProject } from './types';
+import type { ArrangementOptions, NoteEvent, ScorePart, ScoreProject } from './types';
 
 const EPS = 1e-6;
 type Singer = { part: ScorePart; rank: number };
@@ -12,9 +12,16 @@ type Run = { from: number; to: number; donor: ScorePart };
 type Edge = { note: NoteEvent; start: number; end: number };
 type Timing = { seconds: (beat: number) => number; length: number; limit: number };
 
+// Earlier vocal-layer scores used the second bass identifier for a baritone.
+export function isBaritone(part: ScorePart) {
+  return part.role === 'harmony' && (part.id === 'voice-bar' || [part.name, part.shortName].some(label =>
+    /^(bar(?:itone)?[.]?|男中音?)(?:$|[ ·])/i.test(label.trim())));
+}
+
 // Never infer membership from a storage ID. A lead taken from an old S2
 // track can still be called "voice-s2" internally.
 export function sectionOf(part: ScorePart) {
+  if (isBaritone(part)) return;
   if (part.role !== 'harmony' && part.role !== 'bass') return;
   if (/solo|lead|主唱|领唱|独唱|主音|^vp\b/i.test(part.name + ' ' + part.shortName)) return;
   let primary: { group: string; rank: number } | undefined;
@@ -165,6 +172,13 @@ function copyRun(run: Run, nextId: () => string, source: NoteEvent[], written: N
   });
 }
 
+// With three paired desks above a separate baritone, an observed strum
+// can be a section gesture. A lone tenor or a sparse pad still needs relays.
+export function pairedStrums(o?: ArrangementOptions) {
+  return o?.vocalWriting === 'ensemble-2' && o.engine === 'groove' && o.recordingFeel === 'strummed' &&
+    !!o.ensemble?.Bar && (['S', 'A', 'T'] as const).every(v => o.divisi?.includes(v));
+}
+
 /** A materialised, undoable score edit: playback, printed parts and rehearsal
  * hear/see the same events. Read every donor from the unmodified snapshot. */
 export function fillSectionUnisons(project: ScoreProject, betweenLeads = false) {
@@ -176,10 +190,13 @@ export function fillSectionUnisons(project: ScoreProject, betweenLeads = false) 
     for (let bar = first - 1; bar < last; bar++) locked.add(bar);
   // In a recording draft a rest in the second desk can leave room for the
   // text or a reply. Protect both edges of a pickup across the barline.
+  const paired = betweenLeads && pairedStrums(project.arrangement?.options);
+  const melody = paired ? project.parts.filter(p => p.role === 'lead').flatMap(v => v.notes.filter(hasPitch)) : [];
+  const soundingLead = new Set<number>();
   if (betweenLeads) for (const part of project.parts) {
     if (part.role !== 'lead') continue;
     byBar(part, length, project.measures).forEach((notes, i) => {
-      if (notes.some(n => n.midi !== null && n.velocity > 0)) locked.add(i);
+      if (notes.some(n => n.midi !== null && n.velocity > 0)) soundingLead.add(i);
     });
   }
   const additions: { partId: string; donorId: string; first: number; last: number; notes: number }[] = [];
@@ -215,7 +232,11 @@ export function fillSectionUnisons(project: ScoreProject, betweenLeads = false) 
           // An exposed lead already has its recorded partner. Preserve the
           // other singer's rest instead of adding another copy of the pad.
           const source = bars.get(donor)![i];
-          if (source.some(n => n.vocalTask || (betweenLeads && n.id.startsWith('section-chord-')) || leads.some(l =>
+          const together = paired && source.length >= 2 && source.every(n =>
+            n.origin === 'arranged' && !n.sourceRef && n.id.startsWith('section-chord-') &&
+            !melody.some(m => m.midi === n.midi && m.start < n.start + n.duration && m.start + m.duration > n.start));
+          if (soundingLead.has(i) && !together) continue;
+          if (source.some(n => n.vocalTask || (betweenLeads && !together && n.id.startsWith('section-chord-')) || leads.some(l =>
             Math.min(to, n.start + n.duration, l.start + l.duration) > Math.max(from, n.start, l.start) + EPS))) continue;
           const fit = fitBar(source, starts.get(donor)!, part, timing, from, previous,
             heads[cursor], prior?.donor === donor && prior.to === from);

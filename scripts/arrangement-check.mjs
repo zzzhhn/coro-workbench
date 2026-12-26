@@ -12,11 +12,13 @@ import { frontendIdentity, frontendMismatch, frontendRuntimePath } from './front
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const { values } = parseArgs({
-  options: { live: { type: 'boolean' }, source: { type: 'string' }, 'verify-export': { type: 'string' } },
+  options: {
+    live: { type: 'boolean' }, source: { type: 'string' }, 'verify-export': { type: 'string' },
+    ensemble: { type: 'string' }, 'with-vp': { type: 'boolean' }, 'full-length': { type: 'boolean' },
+  },
 });
 const ports = corePorts();
 const digest = (value) => createHash('sha256').update(value).digest('hex');
-const ensemble = { Solo: 2, S: 2, A: 2, T: 1, B: 1, VP: 1 };
 const frontend = frontendIdentity(root, ports.backend);
 const backend = runtimeIdentity(root);
 const bank = 'soundfonts/pop_voice.json';
@@ -75,7 +77,7 @@ const live = values.live ? await liveCheck() : undefined;
 const vite = await createServer({
   root,
   configFile: false,
-  server: { middlewareMode: true, hmr: false, watch: null },
+  server: { middlewareMode: true, ws: false, watch: null },
   optimizeDeps: { noDiscovery: true, include: [] },
   logLevel: 'error',
 });
@@ -101,7 +103,25 @@ try {
   const original = JSON.stringify(source);
   const lead = preferredArrangementLead(source);
   if (!lead) throw new Error('没有可用主旋律。');
-  const options = recommendDraft(source, lead, ensemble);
+  const { recordingChoir, sameChoir } = await vite.ssrLoadModule('/src/lib/recordingChoir.ts');
+  const { validEnsemble } = await vite.ssrLoadModule('/src/lib/arrangementEngines.ts');
+  // Keep the public demo stable for the checkout test. Any input recording
+  // takes the exact same first-draft path as the workbench.
+  const plan = recordingChoir(source, lead);
+  if (values['with-vp'] && (!plan?.rhythm || values.ensemble !== undefined))
+    throw Error('此录音没有同人数的 VP 备选编制，或已经指定编制。');
+  const explicit = values.ensemble === undefined ? undefined : JSON.parse(values.ensemble);
+  if (values.ensemble !== undefined && !validEnsemble(explicit)) throw Error('请提供有效的编制 JSON。');
+  const requested = explicit ?? (values['with-vp'] ? plan.rhythm : input ? plan?.profile :
+    { Solo: 2, S: 2, A: 2, T: 1, B: 1, VP: 1 });
+  const options = recommendDraft(source, lead, requested);
+  const ensemble = options.ensemble;
+  if (values['full-length']) {
+    delete options.trimIntroBars;
+    delete options.recordingIntro;
+    delete options.grooveEndBar;
+    if (options.sourceInterludes) options.sourceInterludes = 'preserve';
+  }
   const { project } = generateRecommendedVersion(source, options);
   if (JSON.stringify(source) !== original || validateProject(project).length)
     throw new Error('原谱改变或编配校验失败。');
@@ -133,9 +153,11 @@ try {
     if (!actual?.arrangement?.options || 'workspace' in actual || validateProject(actual).length)
       throw new Error('请提供工作台单独导出的阿卡贝拉工程 JSON。');
     exportMatches = fingerprint(actual) === score
+      && validEnsemble(actual.arrangement.options.ensemble) && sameChoir(actual.arrangement.options.ensemble,ensemble)
       && actual.arrangement.options.engine === project.arrangement.options.engine
       && actual.arrangement.options.vocalWriting === project.arrangement.options.vocalWriting
-      && actual.parts.every((p, i) => p.role === parts[i].role);
+      && actual.parts.length === parts.length && actual.parts.every((p, i) =>
+        p.role === parts[i].role && p.id === parts[i].id && p.shortName === parts[i].shortName);
     if (!exportMatches) process.exitCode = 1;
   }
   console.log(

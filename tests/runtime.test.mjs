@@ -28,7 +28,7 @@ test('check the same recorded material across jobs, and reject a changed exporte
   const input = path.join(folder, 'source.json');
   const output = path.join(folder, 'arrangement.json');
   const vite = await createServer({
-    configFile: false, server: { middlewareMode: true, hmr: false, watch: null },
+    configFile: false, server: { middlewareMode: true, ws: false, watch: null },
     optimizeDeps: { noDiscovery: true, include: [] },
   });
   t.after(() => vite.close());
@@ -42,13 +42,17 @@ test('check the same recorded material across jobs, and reject a changed exporte
     writeFileSync(input, JSON.stringify(source));
     writeFileSync(output, JSON.stringify(project));
     const run = spawnSync(process.execPath, [
-      'scripts/arrangement-check.mjs', '--source', input, '--verify-export', output,
+      'scripts/arrangement-check.mjs', '--source', input, '--ensemble', JSON.stringify(seats), '--verify-export', output,
     ], { encoding: 'utf8' });
     assert.equal(run.status, expectedStatus, run.stderr);
     return JSON.parse(run.stdout);
   }
   const first = check(0);
   assert.equal(first.exportMatches, true);
+  const automatic = JSON.parse(execFileSync(process.execPath, ['scripts/arrangement-check.mjs', '--source', input], { encoding:'utf8' }));
+  assert.equal(automatic.ensemble.Solo, 1);
+  assert.equal(automatic.ensemble.VP, 1);
+  assert.notEqual(automatic.score, first.score);
   assert.match(first.vocals.observations, /^[a-f0-9]{64}$/);
   source.id = 'second-local-job';
   source.source.filename = 'other-name.wav';

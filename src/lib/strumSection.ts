@@ -1,6 +1,7 @@
 import type { NoteEvent, ScorePart, ScoreProject } from './types';
 import { currentColours, ends, pc, includesTone, near, type Colour } from './recordingColours';
 import { singChords, type SectionChord } from './sectionChords';
+import { pairedStrums } from './sectionUnison';
 
 type Gesture = Colour & { strum: NonNullable<Colour['strum']> };
 type Pitch = NoteEvent & { midi: number };
@@ -25,7 +26,7 @@ function playable(b: Colour): b is Gesture {
   );
 }
 
-function strokes(p: ScoreProject, bass: ScorePart) {
+export function recurringStrums(p: ScoreProject, bass: ScorePart) {
   const bars = [...currentColours(p, bass).values()].filter(playable);
   return bars.filter((b) =>
     bars.some(
@@ -48,7 +49,7 @@ export function strumBass(
   [lo, hi]: readonly [number, number],
   strums: Map<number, number>,
 ) {
-  const bars = strokes(p, bass);
+  const bars = recurringStrums(p, bass);
   const kit = p.parts
     .filter((v) => v.role === 'percussion' && v.roleSource !== 'manual' && !v.muted && v.volume > 0)
     .flatMap((v) => v.notes.filter((n) => n.midi === 36 && n.origin === 'transcribed' && n.velocity >= 0.45));
@@ -149,14 +150,34 @@ function shell(b: Gesture, bars: Gesture[], root: number, pitches: number[]) {
   return [...tones].sort((x, y) => weight(y - root) - weight(x - root));
 }
 
+// Make space for the lower harmony one connected figure at a time. A
+// pickup belongs to the same register as the pulses on either side of it.
+function lowerStrums(bass: ScorePart, floor: number) {
+  const notes = bass.notes.filter((n): n is Pitch => n.midi != null && n.velocity > 0);
+  const movable = (n: Pitch) => n.origin === 'arranged' && n.id.startsWith('pluck-b-') &&
+    !n.sourceRef && !n.tieTo && !n.slurTo && !n.sourceTuplet && n.midi - 12 >= floor;
+  for (let i = 0; i < notes.length; i++) {
+    if (!movable(notes[i])) continue;
+    const first = i;
+    while (i + 1 < notes.length && movable(notes[i + 1]) && notes[i + 1].start - ends(notes[i]) < 1) i++;
+    const before = notes[first - 1], after = notes[i + 1];
+    if (before && (before.tieTo || before.slurTo ||
+      (notes[first].start - ends(before) < 1 && Math.abs(before.midi - (notes[first].midi - 12)) > 7))) continue;
+    if (after && after.start - ends(notes[i]) < 1 && Math.abs(after.midi - (notes[i].midi - 12)) > 7) continue;
+    for (let j = first; j <= i; j++) notes[j].midi -= 12;
+  }
+}
+
 export function strumChoir(source: ScoreProject, p: ScoreProject) {
   const options = p.arrangement!.options;
   if (options.recordingFeel !== 'strummed' || options.vocalSplit || options.engine !== 'groove') return;
   const original = source.parts.find((v) => v.id === options.bassPartId);
   const bass = p.parts.find((v) => v.id === 'voice-b');
   if (!original || !bass?.notes.some((n) => n.id.startsWith('pluck-b-'))) return;
-  const bars = strokes(source, original),
+  const bars = recurringStrums(source, original),
     slots: SectionChord[] = [];
+  const paired = pairedStrums(options);
+  if (options.ensemble?.Bar) lowerStrums(bass, options.ensemble.ranges?.B?.[0] ?? bass.range![0]);
   for (const b of bars) {
     const t = b.start;
     if (b.strum.offsets.length < 4) continue;
@@ -172,14 +193,25 @@ export function strumChoir(source: ScoreProject, p: ScoreProject) {
       if (!rhythm.length) continue;
       const tones = shell(b, bars, c.pitches[0], c.pitches).map((m) => pc(m + options.transpose));
       const floor = notes.find((n) => Math.abs(n.start - start) <= 0.25);
-      const others = tones.filter((m) => floor?.midi == null || m !== pc(floor.midi));
+      // In an extended chord the colour tones can share three
+      // desks. Leave a quiet perfect fifth to the bass only when that
+      // singer already has it. Never omit an altered or prominent fifth.
+      const shellTones = tones.filter((m) => floor?.midi == null || m !== pc(floor.midi));
+      const base = c.pitches[0];
+      const omitFifth = paired && c.pitches.length >= 5 && shellTones.length > 3 &&
+        notes.some(n => pc(n.midi! - base - options.transpose) === 7) && b.strum.chroma[pc(base + 7)] < 10;
+      const others = omitFifth ? shellTones.filter(m => pc(m - options.transpose - base) !== 7) : shellTones;
       const downstroke =
         start === t && floor?.start === t && b.strum.offsets.includes(0)
           ? others.filter((m) =>
               b.pitches.slice(0, 2).every((row) => includesTone(row, m - options.transpose)),
             )
           : undefined;
-      slots.push({ start, end, tones: others, rhythm, downstroke });
+      const [lo, hi] = options.ensemble?.ranges?.Bar ?? [43, 60];
+      const root = near(pc(c.pitches[0] + options.transpose), 52);
+      const bottom = Math.max(lo, ...notes.map(n => n.midi! + 3));
+      const baritone = options.ensemble?.Bar && root >= bottom && root <= hi ? root : undefined;
+      slots.push({ start, end, tones: others, rhythm, downstroke, baritone, paired });
     }
   }
   if (singChords(p, slots))

@@ -33,6 +33,56 @@ function strumming(tempo = 84) {
   return p;
 }
 
+it('shares the third, seventh and ninth on light strums when bass already has the fifth', () => {
+  const p = strumming(78);
+  const bars = p.source.analysis!.ensembleColours!.bars;
+  const lead = p.parts[0];
+  for (const n of lead.notes) n.midi = 60;
+  for (const [i, bar] of bars.entries()) {
+    p.chords[i] = { start: bar.start, duration: 4, symbol: 'Cm9', pitches: [48, 51, 55, 58, 62] };
+    bar.chords = [structuredClone(p.chords[i])];
+    bar.pitches = Array.from({ length: 8 }, () => [48, 51, 58, 62]);
+    bar.strum = { version: 'strum-attacks-1', chroma: [100, 0, 32, 73, 0, 0, 0, 4, 0, 0, 63, 0],
+      offsets: [0.5, 1.25, 1.75, 2.25, 2.75, 3.5] };
+  }
+  const options = recommendDraft(p, lead);
+  const input = structuredClone(p);
+  const render = (sectionUnison: boolean) => generateArrangementVersion(p, { ...options, sectionUnison }).project;
+  const page = render(true);
+  const row = (name: string) => page.parts.find(v => v.shortName === name)!.notes;
+  const motif = (name: string) => row(name).filter(n => n.start >= 4 && n.start < 8).map(n => [n.start, n.midi]);
+  expect(p).toEqual(input);
+  expect(motif('S1').length).toBeGreaterThanOrEqual(3);
+  expect(motif('S2')).toEqual(motif('S1'));
+  expect(motif('B').some(n => n[1]! % 12 === 7)).toBe(true);
+  const tones = new Set(page.parts.filter(v => ['S1', 'A', 'A1', 'T1'].includes(v.shortName))
+    .flatMap(v => motif(v.shortName).map(n => n[1]! % 12)));
+  expect(tones).toEqual(new Set([2, 3, 10]));
+  expect(render(false).parts.flatMap(v => v.notes).some(n => n.id.startsWith('unison-'))).toBe(false);
+});
+
+it('keeps repeated bass pickups in the same register when making room for a baritone', () => {
+  const source = strumming();
+  for (const [i, bar] of source.source.analysis!.ensembleColours!.bars.entries()) {
+    // No fifth: all four strokes are the same bass tone, including the anticipation.
+    const root = i % 3 === 0 ? 47 : 48;
+    source.chords[i].pitches = [root, root + 4, root + 9, root + 11];
+    source.chords[i].symbol = root === 47 ? 'Bmaj13' : 'Cmaj13';
+    bar.bass = source.parts[2].notes.filter(n => n.start >= bar.start && n.start < bar.start + 4);
+    for (const n of bar.bass) n.midi = root;
+    bar.chords = [structuredClone(source.chords[i])];
+    bar.strum = { version: 'strum-attacks-1', chroma: [100, 0, 0, 0, 61, 0, 0, 0, 0, 38, 0, 41],
+      offsets: [0, 0.75, 1.75, 2.5, 3.5] };
+  }
+  const options = recommendDraft(source, source.parts[0]);
+  expect(options.ensemble).toMatchObject({ Solo: 1, S: 2, A: 2, T: 2, Bar: 1, B: 1, VP: 0 });
+  const { project } = generateArrangementVersion(source, { ...options, transpose: 4 });
+  expect(project.parts.find(p => p.shortName === 'Bar.')?.notes.length).toBeGreaterThan(0);
+  const bass = project.parts.find(v => v.role === 'bass')!.notes.filter(n => n.start >= 3 && n.start < 8);
+  expect(bass.map(n => n.start)).toEqual([3, 4, 5, 5.75, 7]);
+  expect(bass.map(n => n.midi)).toEqual([51, 52, 52, 52, 52]);
+});
+
 it.each([
   [82, -2],
   [109, 3],

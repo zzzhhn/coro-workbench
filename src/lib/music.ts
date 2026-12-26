@@ -2,7 +2,7 @@ import { lookupSymbol, signatureAt, validStaffSymbol } from './symbolTools';
 import { canSpeak } from './vocalDelivery';
 import { canReadLyrics, lyricReadings } from './lyricReadings';
 import { frozenFormPlan } from './auditionPlan';
-import { arrangementMethods, validEnsemble, validWrittenSections } from './arrangementEngines';
+import { arrangementMethods, validEnsemble, validRecordingIntro, validWrittenSections } from './arrangementEngines';
 import * as ToneMidi from '@tonejs/midi';
 import { normalizeMidiNotation, projectArrangementNotation } from './midiNotation';
 import { musicXmlKind, parseChord, withoutSlashBass } from './chordSymbols';
@@ -584,6 +584,7 @@ export function validateProject(project: ScoreProject): string[] {
       (options.upperMelody !== undefined && typeof options.upperMelody !== 'boolean') ||
       (options.sectionUnison !== undefined && typeof options.sectionUnison !== 'boolean') ||
       (options.trimIntroBars !== undefined && (!Number.isSafeInteger(options.trimIntroBars) || options.trimIntroBars < 1 || options.trimIntroBars > 2048)) ||
+      (options.recordingIntro !== undefined && (!validRecordingIntro(options.recordingIntro) || !!options.trimIntroBars)) ||
       (options.divisi !== undefined && (!Array.isArray(options.divisi) || options.divisi.length > 4 ||
         options.divisi.some(voice => !['S', 'A', 'T', 'B'].includes(voice)) || new Set(options.divisi).size !== options.divisi.length)) ||
       (options.balladPhrasing !== undefined && options.balladPhrasing !== 'source-phrases' &&

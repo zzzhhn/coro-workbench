@@ -8,6 +8,22 @@ import { recording } from './fixtures/vocalRecording';
 import { pedalVoicing } from '../src/lib/recordingRiff';
 import type { ScorePart } from '../src/lib/types';
 
+it('seats a sustained seventh below a solo vowel instead of outlining the same octave again at the top', () => {
+  const p = createBlankProject();
+  const part = (id: string, range: [number, number]): ScorePart => ({
+    ...p.parts[0], role: 'harmony', id, shortName: id, range, notes: [],
+  });
+  // The solo already has D. F, A and C complete Dm7 and fit three singers.
+  const line = [{ id: 'word', midi: 62, velocity: 0.7, duration: 1.5, start: 0 }];
+  p.parts = [{ ...part('solo', [50, 80]), role: 'lead', notes: structuredClone(line) },
+    part('S', [60, 77]), part('A', [55, 69]), part('T', [50, 66])];
+  singChords(p, [{ start: 0, end: 2, tones: [2, 5, 9, 0] }]);
+  expect(p.parts[0].notes).toEqual(line);
+  const sung = p.parts.slice(1).map(v => v.notes[0].midi!);
+  expect(new Set(sung.map(m => m % 12))).toEqual(new Set([0, 5, 9]));
+  expect(Math.max(...sung) - Math.min(...sung)).toBeLessThanOrEqual(12);
+});
+
 it.each([0, 2, 7])(
   'leaves room against a long ninth, then opens back to the recorded chord (+%s)',
   (shift) => {
