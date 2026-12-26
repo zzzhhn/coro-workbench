@@ -387,3 +387,36 @@ def test_a_fast_turn_can_share_a_vowel_without_erasing_either_pitch(change, mode
     assert 'slurTo' not in ns[1]
     assert [n['midi'] for n in out] == [60, 65, 67, 63]
     assert times == ts
+
+
+@pytest.mark.parametrize('case', ['slides', 'held', 'linked', 'no voice', 'protected'])
+def test_separated_low_glides_need_two_unsettled_voices_to_count_as_spoken(case):
+    f, ns, ts = single_voice([(50, 0, .25), (51, 1, .25)] + [(62+i%2, 3+i, .5) for i in range(20)])
+    for i in [0, 4]:
+        f.voiced[:2, i] = np.linspace(54, 48, 14)
+    report = {}
+    if case == 'held':
+        f.voiced[0, 4, :9] = 51
+    if case == 'no voice':
+        f.voiced[1, 4] = 0
+    if case == 'linked':
+        ns[0]['slurTo'] = ns[1]['id']
+    if case == 'protected':
+        report['phraseRecovery'] = {'events': [{'noteId': ns[0]['id']}]}
+    out, times, _ = articulate(f, ns, ts, report, ([], []))
+    expected = [dict(n, vocalDelivery='spoken') for n in ns[:2]] if case == 'slides' else ns[:2]
+    assert out[:2] == expected and times[:2] == ts[:2]
+    assert all('vocalDelivery' not in n for n in ns)
+
+
+def test_stressed_vowel_rescues_pitch_but_keeps_its_measured_gate():
+    f, ns, ts = single_voice([(62, 0, .5), (62, .5, .5), (64, 1, .5)])
+    f.voiced[:2, 3] = 64
+    f.core[:2, 3] = 64
+    f.curve[:2, 3, 1] = 8
+    f.activity[:2, 2] = 4
+    out, times, _ = articulate(f, ns, ts, {}, ([], []))
+    assert out == [ns[0], dict(ns[1], midi=64), ns[2]] and times == ts
+    f.core[1, 3] = 62
+    out, times, _ = articulate(f, ns, ts, {}, ([], []))
+    assert (out, times) == (ns, ts)

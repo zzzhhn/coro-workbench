@@ -21,7 +21,7 @@ from .refrain import reconcile_refrain
 from .stem_signal import samples
 from .storage import Cancelled, atomic_json, read_json
 
-VERSION = 'foreground-path-8'
+VERSION = 'foreground-path-9'
 
 
 def _events(line):
@@ -461,7 +461,8 @@ def _restore_line(directory, status, meter, mixed, before, isolated, report, ana
             notes, clock, passages = reconcile_refrain(
                 mixed, (notes, clock), isolated, read_json(directory/'backing/raw.json')['events'],
                 contour, *levels, protected={e['noteId'] for e in recovery['events']},
-                isolated_contour=isolated_contour, backing_contour=partner)
+                isolated_contour=isolated_contour, backing_contour=partner,
+                stereo_path=directory/'stem-vocals.wav')
         except (ValueError, KeyError, TypeError, IndexError, OSError):
             logging.exception('Unable to corroborate repeated vocal passages')
     if passages:

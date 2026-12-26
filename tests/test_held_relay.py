@@ -160,3 +160,82 @@ def test_foreground_can_be_missing_without_any_other_replacement(tmp_path, monke
     evidence = dict(timing=timing, phraseRecovery=report['phraseRecovery'])
     assert lead_ownership._recovered(dict(source=dict(analysis=analysis)), dict(notes=notes), evidence) == {
         w['noteId'] for w in held}
+
+
+def covered_pickup(beat=.5, shift=0):
+    """An exposed lead sings through three attacks of a repeated answer."""
+    args, kw = voices(beat, shift)
+    for (notes, clocks), length in zip(args[:2], (.5, 2), strict=True):
+        notes[2]['duration'] -= .5
+        clocks[2]['sourceEndSeconds'] = 7.5 * beat
+        notes.insert(3, dict(id=f'fill{length}', start=7.5, duration=length, midi=74+shift,
+                             origin='transcribed', velocity=.7))
+        clocks.insert(3, dict(noteId=notes[3]['id'], sourceStartSeconds=7.5*beat,
+                              sourceEndSeconds=(7.5+length)*beat, sourceIds=['own'], fallback=False))
+        for c in clocks:
+            c.update(scoreStartSeconds=c['sourceStartSeconds'], scoreEndSeconds=c['sourceEndSeconds'])
+    return args, kw
+
+
+@pytest.mark.parametrize('beat,shift', [(.45, -3), (.61, 1)])
+def test_under_a_foreground_fill_restore_only_locally_attested_attacks(beat, shift):
+    args, kw = covered_pickup(beat, shift)
+    before = deepcopy(args[:4])
+    notes, clocks, changes = reconcile_refrain(*args, **kw)
+    assert args[:4] == before
+    assert notes[3] == args[0][0][3]
+    assert [n['midi'] for n in notes[4:7]] == [r['midi'] for r in args[3][:3]]
+    assert [c['sourceStartSeconds'] for c in clocks[4:7]] == pytest.approx([r['start'] for r in args[3][:3]])
+    assert all(f'backing-{i}' in c['sourceIds'] for i, c in enumerate(clocks[4:7]))
+    assert all(n['id'] == c['noteId'] for n, c in zip(notes, clocks, strict=True))
+    assert [e['noteId'] for p in changes for e in p['events'] if e.get('pairedAttack')] == [
+        n['id'] for n in notes[4:7]]
+    assert changes[0]['displaced'][0]['note'] == before[1][0][3]
+
+
+@pytest.mark.parametrize('reason', ['missing pitch', 'no witness', 'hole', 'protected', 'locked'])
+def test_a_suspected_hidden_answer_needs_all_evidence_and_edit_permission(reason):
+    args, kw = covered_pickup()
+    if reason == 'missing pitch':
+        args[4]['f0'][400:425] = 0
+    if reason == 'no witness':
+        args[0][0][-15]['midi'] -= 1
+    if reason == 'hole':
+        args[3][1]['end'] -= .08
+    if reason == 'protected':
+        kw['protected'] = {args[1][0][3]['id']}
+    if reason == 'locked':
+        args[1][0][3]['locked'] = True
+    notes, timing, _ = reconcile_refrain(*args, **kw)
+    assert notes[:4] == args[1][0][:4] and timing[:4] == args[1][1][:4]
+    assert all(not n['id'].startswith('relay-') for n in notes)
+
+
+def test_refrain_crossing_needs_two_channels_and_a_separate_witness(tmp_path):
+    from server.refrain import _relay_crossings, _wide_pitch
+    from server.lead_recovery import _rows
+    import soundfile as sf
+
+    path = tmp_path / 'gate.wav'
+    rate = 12000
+    t = np.arange(6*rate) / rate
+    wave = .15 * np.sin(2*np.pi*440*2**((67-69)/12)*t)
+    sf.write(path, np.column_stack((wave, wave)), rate)
+    assert not _wide_pitch(path, 4.25, 4.5, 67)
+    sf.write(path, np.column_stack((wave, wave*.45)), rate)
+    assert _wide_pitch(path, 4.25, 4.5, 67)
+    assert not _wide_pitch(path, 4.25, 4.5, 55)
+    args, kw = voices(.5)
+    rows = _rows(args[0])
+    line = deepcopy(rows[3:6])
+    line[2]['midi'] = line[2]['note']['midi'] = 67
+    line[1]['midi'] = line[1]['note']['midi'] = 70
+    def recover():
+        return _relay_crossings(line, rows, 20, 4, [], kw['isolated_contour'], kw['backing_contour'], .5, path)
+    assert recover() == line
+    kw['isolated_contour'] = args[4]
+    revised = recover()
+    assert revised[1]['midi'] == 67 and revised[1]['beforeCrossingMidi'] == 70
+    assert revised[1]['clock'] == line[1]['clock'] and line[1]['note']['midi'] == 70
+    rows[-14]['midi'] = 70
+    assert recover() == line

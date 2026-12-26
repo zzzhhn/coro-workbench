@@ -16,7 +16,7 @@ import numpy as np
 from . import vocal_grid
 from .lead_recovery import _rows
 
-VERSION = 'sung-phrasing-1'
+VERSION = 'sung-phrasing-2'
 
 
 def _end(n):
@@ -862,6 +862,65 @@ def _echo_turns(field, notes, clock, moves):
     return out, times
 
 
+def _low_asides(field, notes, linked):
+    """Isolated low interjections can map to one nominal note on a slide.
+
+    Keep the pitch for undo. Require more than one unsettled gesture,
+    separated by air and well outside the sustained singing register.
+    """
+    body = [n['midi'] for n in notes if not n.get('vocalDelivery') and n['duration'] >= .5]
+    if len(body) < 20:
+        return set()
+    floor = np.percentile(body, 10) - 6
+    marked = set()
+    for i, (a, b) in enumerate(zip(notes, notes[1:])):
+        if (max(a['midi'], b['midi']) > floor or abs(a['midi']-b['midi']) > 2
+                or not .5 <= b['start']-_end(a) <= 3
+                or (i and a['start']-_end(notes[i-1]) < 1)
+                or (i+2 < len(notes) and notes[i+2]['start']-_end(b) < 1)):
+            continue
+        for n in (a, b):
+            start, stop = round(n['start']*4), round(_end(n)*4)
+            if (n['id'] in linked or n.get('vocalDelivery') or n['duration'] > .5
+                    or stop > len(field.t) or start >= stop):
+                break
+            curve = field.voiced[:2, start:stop].reshape(2, -1)
+            if np.min(np.sum(curve > 0, axis=1)) < 4:
+                break
+            # A short measurement on its own can just be an unvoiced consonant.
+            # Require a coherent slide in the same direction on both tracks.
+            changes = [row[row > 0][-1] - row[row > 0][0] for row in curve]
+            if curve.shape[1] < 8 or np.prod(changes) <= 0 or max(map(abs, changes)) < 1.5:
+                break
+            windows = np.lib.stride_tricks.sliding_window_view(curve, 8, axis=1)
+            if np.any((windows.min(axis=-1) > 0) & (np.ptp(windows, axis=-1) <= 1.0)):
+                break
+        else:
+            marked.update((a['id'], b['id']))
+    return marked
+
+
+def _stressed_pitch(field, i, left, n, right, row):
+    """A decoder may carry an unaccented repetition into a new consonant.
+
+    Measure the pitch after the actual attack, inside this gate. Do not
+    move its onset or predict an attack just because the next word repeats.
+    """
+    j = i + 1
+    target = right['midi']
+    if (j >= len(field.t) or n['start']*4 != i or n['duration'] != .5
+            or left['midi'] != n['midi'] or not 1 <= abs(n['midi']-target) <= 4
+            or _end(left) != n['start'] or _end(n) != right['start']
+            or max(field.activity[:2, i]) >= 7 or min(field.activity[:2, j]) < 10
+            or min(field.curve[:2, j, 1]) < 6 or np.ptp(field.peak[:2, j]) > .035
+            or max(abs(field.core[:2, j]-target)) > .5):
+        return
+    onset = field.peak[0, j]
+    if (row['sourceStartSeconds']+.08 <= onset <= row['sourceEndSeconds']-.08
+            and (abs(field.voiced[:2, j]-target) <= .6).sum(axis=1).min() >= 5):
+        return target
+
+
 def articulate(field, notes, clock, report, isolated):
     """Articulate the steady solo path without using the other singer as a vote."""
     if (
@@ -875,6 +934,11 @@ def articulate(field, notes, clock, report, isolated):
     line = _held_return(field, _rows((notes, clock)), isolated, moves)
     timing.update({r['note']['id']: r['clock'] for r in line})
     linked = _linked(notes)
+    # A certified overlap has two simultaneously sung pitches. The
+    # foreground-only vote below would follow the ad lib back again.
+    recovered = report.get('phraseRecovery', {}).get('events', [])
+    linked.update(e['noteId'] for e in recovered if e.get('pairedAttack'))
+    asides = _low_asides(field, notes, linked | {e['noteId'] for e in recovered})
     scale = _common(notes)
     revised = _landing([r['note'] for r in line], timing, moves)
     out = []
@@ -882,6 +946,11 @@ def articulate(field, notes, clock, report, isolated):
         prev = out[-1] if out else None
         after = revised[j + 1] if j + 1 < len(revised) else None
         key = n['id']
+        if key in asides:
+            spoken = dict(n, vocalDelivery='spoken')
+            moves.append(dict(kind='unpitched-aside', notes=[n], times=[timing[key]], after=spoken))
+            out.append(spoken)
+            continue
         if not prev or n.get('vocalDelivery') or prev.get('vocalDelivery'):
             out.append(n)
             continue
@@ -1020,6 +1089,13 @@ def articulate(field, notes, clock, report, isolated):
             and t % 1
             and n['duration'] <= 0.5
         )
+        # A shallow gain ripple at a phrase end need not be a syllable.
+        # Protect articulated runs, fresh changes of vowel and real gaps.
+        if (not pulse and connected and prev['midi'] == m and after
+                and after['start']-_end(n) >= .5 and n['duration'] >= .5 and i > 0
+                and max(field.novel[:2, i]) < 5 and max(field.activity[:2, i]) < 8
+                and np.all(abs(field.voiced[:2, i-1:i+1]-m) <= .65)):
+            quiet = True
         if fade or (
             connected and m == prev['midi'] and not pulse and (_one_vowel(field, x, y) if micro else quiet)
         ):
@@ -1033,7 +1109,9 @@ def articulate(field, notes, clock, report, isolated):
                 sourceIds=list(dict.fromkeys(x['sourceIds'] + y['sourceIds'])),
             )
             continue
-        arrival = _arriving_pitch(field, out, n, after, scale)
+        arrival = (_stressed_pitch(field, i, prev, n, after, y) if run and after['id'] not in linked else None)
+        if arrival is None:
+            arrival = _arriving_pitch(field, out, n, after, scale)
         if arrival is not None:
             candidate = dict(n, midi=arrival)
             moves.append(dict(kind='arrival', notes=[n], times=[y], after=candidate))
