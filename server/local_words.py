@@ -46,6 +46,59 @@ def local_model() -> Path | None:
     )
 
 
+def _consensus(samples):
+    """Only a clear winner across the song can overrule a misleading intro."""
+    from collections import Counter
+
+    votes = Counter()
+    for row in samples:
+        if not row:
+            continue
+        lang = max(row, key=row.get)
+        if row[lang] >= 0.65:
+            votes[lang] += 1
+    if votes:
+        choice, count = votes.most_common(1)[0]
+        if count >= 3 and count > len(samples) / 2:
+            return choice
+
+
+def _vocal_language(wave, model):
+    # Mixed-language songs may open with an instrumental, a sample, or
+    # a short phrase in another language. Inspect four spaced vocal
+    # windows without a text prompt. Keep native auto detection on a tie.
+    if len(wave) < 90 * 16000:
+        return None
+    try:
+        import mlx.core as mx
+        from mlx_whisper.transcribe import (
+            ModelHolder,
+            log_mel_spectrogram,
+            N_SAMPLES,
+            N_FRAMES,
+            pad_or_trim,
+        )
+
+        loaded = ModelHolder.get_model(str(model), mx.float16)
+        if not loaded.is_multilingual:
+            return None
+        results = []
+        for fraction in (0.10, 0.35, 0.60, 0.85):
+            start = round((len(wave) - N_SAMPLES) * fraction)
+            span = wave[start : start + N_SAMPLES]
+            if abs(span).max() < 0.01:
+                results.append({})
+                continue
+            mel = log_mel_spectrogram(span, n_mels=loaded.dims.n_mels, padding=N_SAMPLES)
+            _, p = loaded.detect_language(pad_or_trim(mel, N_FRAMES, axis=-2).astype(mx.float16))
+            results.append({k: float(v) for k, v in p.items()})
+            mx.clear_cache()
+        return _consensus(results)
+    except (ImportError, AttributeError, TypeError, KeyError, ValueError, RuntimeError):
+        logging.info('Language sampling unavailable, using per-stream detection', exc_info=True)
+        return None
+
+
 def _recognize(directory: Path, model: Path):
     os.environ.update(HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1', HF_HUB_DISABLE_TELEMETRY='1')
     import mlx.core as mx
@@ -54,7 +107,9 @@ def _recognize(directory: Path, model: Path):
 
     mx.set_cache_limit(240 * 1024**2)
     streams = {}
-    for name, filename in FILES.items():
+    language = None
+    for name in ('vocals', 'analysis', 'lead'):
+        filename = FILES[name]
         wav = directory / filename
         if not wav.is_file() or wav.is_symlink():
             continue
@@ -82,9 +137,12 @@ def _recognize(directory: Path, model: Path):
         if not len(samples) or not np.isfinite(samples).all() or abs(samples).max() < 0.001:
             continue
         samples *= 0.85 / abs(samples).max()
+        if name == 'vocals':
+            language = _vocal_language(samples, model)
         result = mlx_whisper.transcribe(
             samples,
             path_or_hf_repo=str(model),
+            language=language,
             temperature=0.0,
             condition_on_previous_text=False,
             word_timestamps=True,

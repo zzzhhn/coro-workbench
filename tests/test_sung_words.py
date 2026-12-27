@@ -191,3 +191,15 @@ def test_keep_a_syllable_on_one_attested_vowel_across_the_slide():
         assert not vowel_links(notes, [clock[0], dict(clock[1], **altered), *clock[2:]])
     notes[1]['lyric'] = 'oh'
     assert not vowel_links(notes, clock)
+
+
+def test_language_needs_the_middle_of_the_recording_too():
+    confident = {'ko': 0.78, 'en': 0.19}
+    intro = {'en': 0.96}
+    assert local._consensus([intro, confident, confident, confident]) == 'ko'
+    assert local._consensus([intro, confident, intro, confident]) is None
+    assert local._consensus([{}, {}, confident, confident]) is None
+    assert local._consensus([{'en': 0.35, 'ja': 0.4}] * 4) is None
+    assert local._consensus([{}] * 4) is None
+    assert local._consensus([{'zh': 0.92}] * 4) == 'zh'
+    assert local._vocal_language([], None) is None
