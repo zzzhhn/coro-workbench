@@ -5,9 +5,12 @@ with the short-time contours in both the foreground and vocal mix. Never
 use the accompaniment's key or nearest chord to infer a singer's pitch.
 """
 
+from bisect import bisect_left
+
 import numpy as np
 
 from .sung_phrasing import _linked, _plain_take
+from .vocal_grid import FPS
 
 
 def _run(track, pitch, tol=0.57):
@@ -138,6 +141,114 @@ def _fall(f, row, j, a, n, curve):
         if len(slide) < 5 or slide[0] < n['midi'] - 0.1 or slide[-1] >= n['midi'] - 0.8:
             return False
     return True
+
+
+def _rearticulated(events, start, edge, end, pitch):
+    i = bisect_left(events, edge - 0.02, key=lambda e: e['start'])
+    if 0 < i < len(events):
+        a, b = events[i - 1 : i + 1]
+        if (
+            abs(a['start'] - start) <= 0.04
+            and abs(a['midiFloat'] - pitch) < 0.35
+            and abs(a['end'] - b['start']) <= 0.03
+            and abs(b['end'] - end) < 0.04
+        ):
+            return b
+
+
+def _settles_back(track, start, attack, end, pitch, written):
+    # Both pitch tracks were validated at 100 Hz in vocal_grid. Use the
+    # unshifted frames including the attack, not the beat-centred windows.
+    lo, split, hi = np.searchsorted(track['time'], [start - 0.001, attack - 0.001, end - 0.001])
+    hz = track['f0'][lo:hi]
+    if len(hz) < 12:
+        return False
+    f = 69 + 12 * np.log2(np.maximum(hz, 1) / 440)
+    f[track['activation'][lo:hi] < 0.48] = 0
+    return (
+        np.mean(abs(f - pitch) < 0.5) >= 0.6
+        and _run(f, written, 0.4) < 6
+        and _run(f[split - lo :], pitch, 0.45) >= 6
+    )
+
+
+def _repeat(f, contours, a, n, prev, row, j):
+    # A short scoop can bias one decoder across a semitone. Keep both
+    # attacks. Only move the shared boundary when the isolated re-attack
+    # and both recorded transients agree with a neighbouring grid point.
+    m, p = a['midi'], n['midi']
+    t, end = row['sourceStartSeconds'], row['sourceEndSeconds']
+    if (
+        abs(p - m) != 1
+        or a['start'] + a['duration'] != n['start']
+        or abs(prev['sourceEndSeconds'] - t) > 0.02
+        or not 0.12 <= end - t <= 0.5
+        or any(x.get('onsetEvidence') or len(x['sourceIds']) != 1 for x in (prev, row))
+    ):
+        return
+    full, front = (_rearticulated(events, prev['sourceStartSeconds'], t, end, m) for events in f.events[:2])
+    if (
+        not full
+        or not front
+        or abs(full['start'] - t) > 0.02
+        or abs(front['midiFloat'] - m) > 0.35
+        or not 0.5 <= (full['midiFloat'] - m) * (p - m) < 0.85
+    ):
+        return
+    attack = front['start']
+    k = min((j, j + 1), key=lambda i: abs(f.t[i] - attack))
+    if (
+        not t + 0.05 <= attack <= end - 0.1
+        or abs(f.t[k] - attack) > 0.05
+        or n['start'] + n['duration'] - k / 4 < 0.125
+        or row['scoreEndSeconds'] - f.t[k] < 0.095
+    ):
+        return
+    center, margin = round(attack * FPS), round(0.04 * FPS)
+    if any(max(c[max(0, center - margin) : center + margin + 1], default=0) < 7 for c in f.transients[:2]):
+        return
+    if all(_settles_back(track, t, attack, end, m, p) for track in contours):
+        return k / 4, float(f.t[k]), attack
+
+
+def reattacks(field, notes, rows, contours):
+    """Check the shared edge after the fast or elastic phrase path, before lyrics."""
+    if len(notes) < 2 or len(contours) != 2 or not _plain_take(field, notes, rows):
+        return notes, rows, []
+    locked = _linked(notes) | {n['id'] for n in notes if n.get('vocalDelivery')}
+    result, clocks, moves = list(notes), list(rows), []
+    for i in range(1, len(notes)):
+        a, n = notes[i - 1 : i + 1]
+        j = round(n['start'] * 4)
+        if (
+            a['id'] in locked
+            or n['id'] in locked
+            or result[i - 1] is not a
+            or n['start'] % 0.25
+            or j + 1 >= len(field.t)
+        ):
+            continue
+        prev, row = rows[i - 1 : i + 1]
+        repeat = _repeat(field, contours, a, n, prev, row, j)
+        if repeat is None:
+            continue
+        beat, at, attack = repeat
+        result[i - 1] = dict(a, duration=beat - a['start'])
+        result[i] = dict(n, midi=a['midi'], start=beat, duration=n['start'] + n['duration'] - beat)
+        clocks[i - 1] = dict(prev, scoreEndSeconds=at)
+        clocks[i] = dict(row, scoreStartSeconds=at)
+        moves.append(
+            dict(
+                kind='scooped-repeat',
+                notes=[a, n],
+                times=[prev, row],
+                after=result[i - 1 : i + 1],
+                foregroundAttack=attack,
+            )
+        )
+    if not moves or not _plain_take(field, result, clocks):
+        return notes, rows, []
+    return result, clocks, moves
 
 
 def resolve(field, notes, rows, curve):

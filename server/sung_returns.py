@@ -214,8 +214,10 @@ def review(directory, notes, clock, grid, mixed, lead, report, pair, check):
     curve, status = measure_boundary(directory, pair['stemSha256']['vocals'], check)
     updated, times, syllables = resolve(f, revised, timing, curve, changes)
     updated, times, landings = voice_landings.resolve(f, updated, times, curve)
+    updated, times, repeats = voice_landings.reattacks(f, updated, times, (mixed, lead))
+    landings.extend(repeats)
     decisions = {
-        'version': 'sung-returns-2',
+        'version': 'sung-returns-3',
         'landings': landings,
         'responses': responses,
         'syllables': syllables,

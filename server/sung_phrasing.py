@@ -16,7 +16,7 @@ import numpy as np
 from . import sung_edges, vocal_grid
 from .lead_recovery import _rows
 
-VERSION = 'sung-phrasing-5'
+VERSION = 'sung-phrasing-6'
 
 
 def _end(n):
@@ -767,10 +767,10 @@ def _held_return(field, line, isolated, moves):
             r['note']['start'] < n['start'] - 4
             and (r['note']['start'] - n['start']) % 4 == 0
             and r['midi'] == c['midi']
-            and l['midi'] == b['midi']
-            and l['stop'] == r['note']['start']
+            and previous['midi'] == b['midi']
+            and previous['stop'] == r['note']['start']
             and not r['note'].get('vocalDelivery')
-            for l, r in zip(line, line[1:])
+            for previous, r in zip(line, line[1:])
         ):
             continue
         moves.append(dict(kind='sustained-return', notes=[], times=[c['clock']], after=n))
@@ -1308,6 +1308,10 @@ def refine(directory, notes, clock, grid, meter, mixed, lead, report, pair, chec
         if extra and _plain_take(field, edges, times):
             revised, timing = edges, times
             proof['moves'].extend(extra)
+        from .voice_landings import reattacks
+
+        revised, timing, repeats = reattacks(field, revised, timing, (mixed, lead))
+        proof['moves'].extend(repeats)
         proof['textFreeBoundary'] = boundary
     if proof.get('moves'):
         proof.update(

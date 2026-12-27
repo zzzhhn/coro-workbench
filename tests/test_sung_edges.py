@@ -303,3 +303,114 @@ def test_a_fading_tail_preserves_the_source_ids_and_cannot_erase_a_second_conson
         {'vocalDelivery': 'spoken'},
     ]:
         assert not land(f, [n[0], dict(n[1], **protected)], r, curve)[-1]
+
+
+def _scoop(p, sign):
+    from server.vocal_grid import FPS
+
+    f, notes, rows = _decode((p, 1, 0.5), (p + sign, 1.5, 0.5))
+    rows[0].update(sourceEndSeconds=1.30)
+    rows[1].update(sourceStartSeconds=1.30)
+    for stream, at, pitch in zip(f.events, (1.30, 1.40), (p + sign * 0.7, p)):
+        stream.extend([dict(start=0.8, end=at, midiFloat=p), dict(start=at, end=1.6, midiFloat=pitch)])
+    f.transients = np.zeros((3, 2 * FPS))
+    f.transients[:2, round(1.39 * FPS)] = 10
+    mid = np.full(200, float(p))
+    mid[139:143] += sign * 0.85
+    contour = dict(time=np.arange(200) / 100, f0=440 * 2 ** ((mid - 69) / 12), activation=np.ones(200))
+    return f, notes, rows, [contour, deepcopy(contour)]
+
+
+@pytest.mark.parametrize('p, sign', [(56, 1), (71, -1), (64, 1)])
+def test_repeated_vowel_keeps_two_attacks_and_the_raw_clock(p, sign):
+    from server.voice_landings import reattacks
+
+    f, n, r, tracks = _scoop(p, sign)
+    original = deepcopy((n, r, f.events))
+    after, timing, moves = reattacks(f, n, r, tracks)
+    assert (n, r, f.events) == original
+    assert after == [dict(n[0], duration=0.75), dict(n[1], start=1.75, duration=0.25, midi=p)]
+    assert timing == [dict(r[0], scoreEndSeconds=f.t[7]), dict(r[1], scoreStartSeconds=f.t[7])]
+    assert moves[0]['kind'] == 'scooped-repeat' and moves[0]['notes'] == n and moves[0]['times'] == r
+    assert moves[0]['foregroundAttack'] == 1.4
+    assert _plain_take(f, after, timing)
+    assert reattacks(f, after, timing, tracks) == (after, timing, [])
+
+
+@pytest.mark.parametrize(
+    'guard',
+    [
+        'real-step',
+        'no-vowel',
+        'no-attack',
+        'different-release',
+        'locked',
+        'word',
+        'slur',
+        'spoken',
+        'no-foreground',
+        'different-pitch',
+        'spectral',
+        'no-frames',
+        'short',
+        'stale',
+    ],
+)
+def test_keep_neighbour_when_a_repeat_is_not_corroborated(guard):
+    from server.voice_landings import reattacks
+
+    f, n, r, tracks = _scoop(64, 1)
+    if guard == 'real-step':
+        tracks[0]['f0'][139:146] = 440 * 2 ** (-4 / 12)
+    if guard == 'no-vowel':
+        tracks[1]['activation'][143:160] = 0.1
+    if guard == 'no-attack':
+        f.transients[0] = 0
+    if guard == 'different-release':
+        f.events[1][-1]['end'] = 1.5
+    if guard == 'locked':
+        n[0]['locked'] = True
+    if guard == 'word':
+        n[1]['lyric'] = 'wa'
+    if guard == 'slur':
+        n[0]['slurTo'] = n[1]['id']
+    if guard == 'spoken':
+        n[1]['vocalDelivery'] = 'spoken'
+    if guard == 'no-foreground':
+        f.events[1] = []
+    if guard == 'different-pitch':
+        f.events[1][-1]['midiFloat'] = 65
+    if guard == 'spectral':
+        r[1]['onsetEvidence'] = 'spectral'
+    if guard == 'no-frames':
+        tracks.pop()
+    if guard == 'short':
+        n[1]['duration'] = 0.25
+        r[1]['scoreEndSeconds'] = 1.4
+    if guard == 'stale':
+        r[0]['scoreEndSeconds'] += 0.15
+    assert reattacks(f, n, r, tracks) == (n, r, [])
+
+
+def test_elastic_phrasing_reaches_reattacks_without_a_syllable_report(monkeypatch):
+    from server import sung_phrasing, vocal_grid
+
+    f, n, r, tracks = _scoop(64, 1)
+    _, tail, rows = _decode(*[(64, 2 + i / 4, 0.25) for i in range(30)])
+    for i, (note, row) in enumerate(zip(tail, rows)):
+        note['id'] = row['noteId'] = f'tail-{i}'
+        row['sourceIds'] = [note['id']]
+    f.core[:2] = 64
+    f.voiced[:2] = 64
+    f.raw[:2] = 64
+    f.curve = np.zeros((3, len(f.t), 6))
+    monkeypatch.setattr(vocal_grid, 'measure', lambda *a, **kw: f)
+    monkeypatch.setattr(edges, 'measure_boundary', lambda *a: (None, {}))
+    grid = dict(bpm=75, timeSignature=[4, 4], offsetSeconds=0, beatInlierFraction=1, beatResidualMedianSeconds=0)
+    report = dict(phaseSeconds=0, manualNoteEdits=0, referenceNotesUsed=False)
+    out, times, proof = sung_phrasing.refine(
+        None, n + tail, r + rows, grid, [4, 4], *tracks, report, {'stemSha256': {'vocals': ''}}, lambda: None
+    )
+    assert proof['moves'][-1]['kind'] == 'scooped-repeat'
+    assert out[1]['midi'] == 64 and out[1]['start'] == 1.75
+    assert _plain_take(f, out, times)
