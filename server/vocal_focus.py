@@ -711,6 +711,25 @@ def resolve_foreground(directory, project, request, status):
                             analysis['quality'].update(leadRecoveredNotes=len(carried['phraseRecovery']['events']),
                                                        leadRecoveredPhrases=len(carried['phraseRecovery']['phrases']))
                         analysis['transforms'].append('原唱长音下还有另一条接唱，分开保留两条线供听校。')
+            from . import sung_returns
+            try:
+                checked = sung_returns.review(directory, notes, clock, info['rhythm'], mixed_contour, contour,
+                                              report, decoded['source']['analysis'][branch.FIELD],
+                                              status.check_cancelled)
+            except Cancelled:
+                raise
+            except (OSError, ValueError, RuntimeError, TypeError, KeyError, IndexError):
+                logging.exception('No return evidence, keeping the current lead line')
+                report['sungReturns'] = {'status': 'unavailable'}
+            else:
+                if checked:
+                    notes, clock, receipt = checked
+                    report.update(receipt)
+                    revisions = receipt['sungReturns']
+                    changes = len(revisions['responses']) + len(revisions['syllables'])
+                    if changes:
+                        analysis['quality'].update(sungReturnChanges=changes)
+                        analysis['transforms'].append('结合原唱字头与重复乐句核对连唱和接唱，保留每处修改前的识别结果。')
             status.check_cancelled()
             try:
                 # Never fill a withheld attack. Check both decodes, including

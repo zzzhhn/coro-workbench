@@ -127,3 +127,98 @@ def test_boundary_rejects_foreign_stem_missing_model_and_honors_cancel(tmp_path,
 
     with pytest.raises(Cancelled):
         edges.measure_boundary(tmp_path, 'v', cancel)
+
+
+def test_only_real_contiguous_vowels_can_restore_an_inner_repeated_syllable():
+    from server.sung_returns import resolve
+
+    f, notes, c = voice((65, 0, 0.5), (61, 0.5, 0.5), (63, 1, 1.5))
+    curve = (np.array([0.6, 1.0]), np.array([0.11, 0.08]))
+    out, t, dec = resolve(f, notes, c, curve, [])
+    assert [q['midi'] for q in out] == [65, 61, 61, 63, 63] and len(dec) == 2
+    assert _plain_take(f, out, t)
+    assert resolve(f, notes, c, (curve[0], np.array([0.1, 0.002])), [])[:2] == (notes, c)
+    f.novel[1, 3] = 1.0
+    assert resolve(f, notes, c, curve, [])[:2] == (notes, c)
+
+
+@pytest.mark.parametrize('protected', ['tieTo', 'slurTo', 'locked', 'wordId', 'lyric', 'spoken'])
+def test_never_split_a_manual_or_anchored_vowel(protected):
+    from server.sung_returns import resolve
+
+    f, notes, c = voice((64, 0, 0.5), (61, 0.5, 0.5), (63, 1, 1.5))
+    curve = (np.array([0.6, 1.0]), np.array([0.10, 0.10]))
+    if protected == 'wordId':
+        c[1]['wordId'] = 'x'
+    elif protected == 'spoken':
+        notes[1]['vocalDelivery'] = 'spoken'
+    else:
+        notes[1][protected] = notes[2]['id']
+    assert resolve(f, notes, c, curve, [])[:2] == (notes, c)
+
+
+def test_correct_a_swallowed_answer_only_if_the_solo_has_released():
+    from server.sung_answers import _restore
+
+    f, n, clock = voice((58, 1, 1), (62, 2, 0.5))
+    slots = [4, 6, 8]
+    events = [
+        dict(start=0.80, end=1.2, source='backing-2', midi=58),
+        dict(start=1.2, end=1.60, source='backing-3', midi=60),
+        dict(start=1.60, end=2, source='backing-4', midi=62),
+    ]
+    revised, times, receipt = _restore(f, n, clock, slots, events, set())
+    assert [x['midi'] for x in revised] == [58, 60, 62]
+    assert _plain_take(f, revised, times) and receipt['before'] == n
+    assert times[1]['sourceIds'] == ['backing-3'] and times[0]['sourceEndSeconds'] == 1.2
+    assert _restore(f, n, clock, slots, events, {n[1]['id']}) is None
+    f.events[1] = [dict(start=1.26, end=1.51, midi=65)]
+    assert _restore(f, n, clock, slots, events, set()) is None
+
+
+def test_a_quiet_held_voice_or_competing_lead_vetoes_the_answer(tmp_path):
+    from server.sung_answers import _sung_shape, _vocal_evidence
+    import soundfile as sf
+
+    f, n, c = voice((54, 1, 0.5), (56, 1.5, 0.5), (57, 2, 0.5), (54, 5, 0.5), (56, 5.5, 0.5), (57, 6, 0.5))
+    f.raw = f.core.copy()
+    peers = [([4, 6, 8], None), ([20, 22, 24], None)]
+    assert _sung_shape(f, peers)[0] == (54, 56, 57)
+    f.raw[1, 22] += 2
+    assert _sung_shape(f, peers) == (None, None)
+    f.events[2] = [dict(start=0.8, end=1.17, midi=54)]
+    t = np.arange(32000) / 16000
+    hz = 440 * 2 ** ((54 - 69) / 12)
+    wave = 0.1 * (
+        np.sin(2 * np.pi * hz * t) + 0.4 * np.sin(4 * np.pi * hz * t) + 0.2 * np.sin(6 * np.pi * hz * t)
+    )
+    sf.write(tmp_path / 'a.wav', wave, 16000)
+    sf.write(tmp_path / 'b.wav', wave * 0, 16000)
+    with sf.SoundFile(tmp_path / 'a.wav') as a, sf.SoundFile(tmp_path / 'b.wav') as b:
+        assert _vocal_evidence(f, [4], [0], [54], a, a)
+        assert not _vocal_evidence(f, [4], [0], [54], a, b)
+        assert not _vocal_evidence(f, [4], [0], [62], a, a)
+
+
+def test_independent_lead_only_and_no_reference_reuse():
+    from server.sung_returns import review
+
+    for edits, path in ((0, 'joint'), (1, 'foreground')):
+        assert (
+            review(
+                None,
+                [{}],
+                [{}],
+                {},
+                True,
+                True,
+                dict(
+                    syllables=dict(path=path, status='measured'),
+                    manualNoteEdits=edits,
+                    referenceNotesUsed=False,
+                ),
+                {},
+                None,
+            )
+            is None
+        )
