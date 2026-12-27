@@ -172,3 +172,53 @@ def test_lead_threshold_can_fail_separately_from_structure(tmp_path, monkeypatch
     assert result['leadAudit']['exact']['f1'] == .75
     args[2] = '.75'
     assert main() == 0
+
+
+def test_reversed_quick_notes_do_not_pass_the_single_lead_gate(tmp_path, monkeypatch, capsys):
+    ref, pred = choir()
+    for score, pitches in ((ref, [65, 62, 60]), (pred, [62, 65, 60])):
+        part = voice('lead', 60, [0, .25, .5])
+        for note, pitch in zip(part['notes'], pitches):
+            note.update(midi=pitch, duration=.25)
+        score['parts'][0] = part
+    args = ['similarity', '--lead-target', '.95']
+    for name, obj in [('candidate', pred), ('reference', ref), ('map', MAP)]:
+        path = tmp_path / name
+        path.write_text(json.dumps(obj))
+        args.extend(['--'+name, str(path)])
+    monkeypatch.setattr(sys, 'argv', args)
+    assert main() == 1
+    result = json.loads(capsys.readouterr().out)['leadAudit']
+    assert result['exact']['matched'] == 3
+    assert result['ordered']['matched'] == 2
+    assert result['targetMetric'] == 'ordered' and not result['meetsTarget']
+
+
+def test_ordered_matching_handles_repeats_register_and_cut_without_reusing_notes():
+    ref, pred = choir()
+    ref['parts'][0] = voice('lead', 72, [0, .125, .25, 4])
+    pred['parts'][0] = voice('lead', 60, [.125, .25, 4])
+    for score in (ref, pred):
+        for n in score['parts'][0]['notes']:
+            n['duration'] = .125
+    assert compare(ref, pred, MAP, strict=False)['leadAudit']['ordered']['matched'] == 0
+    result = compare(ref, pred, MAP, reference_lead_octaves=-1)['leadAudit']
+    assert result['ordered'] == result['exact']
+    assert result['ordered']['matched'] == 3 and result['ordered']['reference'] == 4
+    # An alternative valid pairing avoids a spurious inversion.
+    ref['parts'][0]['notes'][1]['midi'] = pred['parts'][0]['notes'][0]['midi'] + 11
+    pred['parts'][0]['notes'][0]['midi'] -= 1
+    assert compare(ref, pred, MAP, reference_lead_octaves=-1)['leadAudit']['ordered']['matched'] == 3
+
+
+@pytest.mark.parametrize('separate', [False, True])
+def test_parallel_singers_and_chords_have_no_arbitrary_attack_order(separate):
+    ref, pred = choir()
+    for score in (ref, pred):
+        if separate:
+            score['parts'].append(voice('lead', 63, [.125]))
+        else:
+            score['parts'][0]['notes'].insert(0, dict(id='upper', midi=63, start=0, duration=.25))
+    audit = compare(ref, pred, MAP)['leadAudit']
+    assert audit['ordered'] is None and audit['targetMetric'] == 'exact'
+    assert audit['exact']['matched'] == 5

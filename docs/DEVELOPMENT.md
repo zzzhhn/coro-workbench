@@ -108,7 +108,8 @@ node scripts/arrangement-check.mjs --source work/guided.json
 
 * `leadAudit.asWritten` 按参考谱写出的 MIDI 音高逐音核对，八度必须一致。每个起音只能匹配一次，起拍容差为四分音符的四分之一。跨小节连音只算第一个起音。
 * `leadAudit.exact` 默认与上项相同。只有提前确认整轨存在记谱八度差时，才用 `--reference-lead-octaves -1` 或 `1` 声明一次全局修正。报告保留原值和修正值，不搜索移调量，不对乐句单独折叠八度。`exact50ms` 同时给出收紧到 50 毫秒的结果。
-* `leadAudit.meetsTarget` 用未取整的 `exact.f1` 判断。与 `--target` 同时使用时，两项都要过。结构分、仅起拍、音名一致率都不能替代主唱音高与八度。参考谱本身可能做了取舍，需要回到录音核对。
+* `leadAudit.ordered` 还要求单条主旋律保持先后顺序。同一个时间窗里，两个短音前后颠倒时最多匹配一个。两边各自都只能用一个起音一次，跨剪接点不能借用相邻段的音。存在多条主唱或同时起音时，报告把这一项留空，避免按轨道排列强分先后。
+* `leadAudit.targetMetric` 指明这次采用的指标。单条旋律用 `ordered`，多条旋律或同时起音用 `exact`。`leadAudit.meetsTarget` 按对应的未取整 F1 判断。与 `--target` 同时使用时，两项都要过。结构分、仅起拍、音名一致率都不能替代主唱音高与八度。参考谱本身可能做了取舍，需要回到录音核对。
 
 ## 看谱听评
 

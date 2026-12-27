@@ -6,6 +6,7 @@ A structural F1 is not a transcription score. Keep the strict checks alongside i
 from __future__ import annotations
 
 import argparse
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -145,6 +146,29 @@ def _attacks(left, right, species, radius=.25):
     return hits, total(a), total(b)
 
 
+def _ordered_attacks(left, right, radius=.25):
+    """Maximum one-to-one match in melodic order within the same time window."""
+    a, b = (sorted((n for n in seq if n.attack), key=lambda n: n.start) for seq in (left, right))
+    if any(q.start-p.start <= EPS for seq in (a, b) for p, q in zip(seq, seq[1:])):
+        return None  # No arbitrary ordering of concurrent attacks.
+    starts = [n.start for n in b]
+    # tails[k] is the earliest possible end in b of a chain of k+1 matches.
+    # Visit candidates backwards so one reference attack cannot extend itself.
+    tails = []
+    for note in a:
+        lo = bisect_left(starts, note.start-(radius+EPS))
+        hi = bisect_right(starts, note.start+(radius+EPS))
+        for j in range(hi-1, lo-1, -1):
+            if b[j].midi != note.midi or abs(starts[j]-note.start) > radius + EPS:
+                continue
+            place = bisect_left(tails, j)
+            if place == len(tails):
+                tails.append(j)
+            else:
+                tails[place] = j
+    return len(tails), len(a), len(b)
+
+
 def _occupied(notes, width, *, anchor=False):
     spans = defaultdict(lambda: defaultdict(list))
     for n in notes:
@@ -222,6 +246,8 @@ def compare(reference, candidate, mapping, *, strict=True, reference_lead_octave
         for part in score['parts'] for symbol in part.get('symbols', [])), 'Need a fixed recording clock')
     ref, pred = _collect(reference), _recorded(candidate)
     totals = defaultdict(lambda: [0, 0, 0])
+    single = all(sum(1 for p in score['parts'] if p['role'] == 'lead' and any(_notes(p))) == 1
+                 for score in (reference, candidate))
 
     def add(key, row):
         totals[key] = [n + m for n, m in zip(totals[key], row, strict=True)]
@@ -241,6 +267,12 @@ def compare(reference, candidate, mapping, *, strict=True, reference_lead_octave
         require(all(0 <= n.midi <= 127 for n in concert), 'Lead register falls outside MIDI range')
         add('writtenLead', _attacks(written, two['lead'], int))
         add('exactLead', _attacks(concert, two['lead'], int))
+        if single:
+            seq = _ordered_attacks(concert, two['lead'])
+            if seq is None:
+                single = False
+            else:
+                add('orderedLead', seq)
         add('exactLead50ms', _attacks(concert, two['lead'], int, radius=.05/q))
         add('leadTime', _attacks(one['lead'], two['lead'], lambda _: 1))
         add('bassTime', _attacks(one['bass'], two['bass'], lambda _: 1))
@@ -261,7 +293,9 @@ def compare(reference, candidate, mapping, *, strict=True, reference_lead_octave
             for name in ('pitchClass', 'absolute'):
                 add((role, name), _intersection(*(_frames(seq, .01/q, name == 'absolute') for seq in notes)))
     all_rows = {k: counts(*values) for k, values in totals.items()}
+    ordered = all_rows.pop('orderedLead', None)
     lead = dict(referenceOctaves=reference_lead_octaves, toleranceQuarterBeats=.25,
+                ordered=ordered if single else None, targetMetric='ordered' if single else 'exact',
                 asWritten=all_rows.pop('writtenLead'), exact=all_rows.pop('exactLead'),
                 exact50ms=all_rows.pop('exactLead50ms'))
     pulse = 'kit' if ref['percussion'] else 'bassTime'
@@ -283,7 +317,8 @@ def main():
         parser.add_argument('--'+label, type=Path, required=True)
     parser.add_argument('--source', type=Path, help='Uncut draft of the same job for a detached edition')
     parser.add_argument('--target', type=float, help='Require this unrounded score in [0, 1]')
-    parser.add_argument('--lead-target', type=float, help='Require lead onset F1 including octave, tolerance 1/4 beat')
+    parser.add_argument('--lead-target', type=float,
+                        help='Require pitch and octave within 1/4 beat, preserving order for a single melody')
     parser.add_argument('--reference-lead-octaves', type=int, default=0, choices=(-1, 0, 1),
                         help='Declared written-to-sounding octave correction for leadAudit only')
     opts = parser.parse_args()
@@ -298,7 +333,8 @@ def main():
                      reference_lead_octaves=opts.reference_lead_octaves)
     lead = report['leadAudit']
     if opts.lead_target is not None:
-        lead.update(target=opts.lead_target, meetsTarget=meets_target(lead['exact']['f1'], opts.lead_target))
+        metric = lead[lead['targetMetric']]
+        lead.update(target=opts.lead_target, meetsTarget=meets_target(metric['f1'], opts.lead_target))
     if opts.target is not None:
         report.update(target=opts.target, meetsTarget=meets_target(report['score'], opts.target))
     report['sha256'] = {k: hashlib.sha256(v).hexdigest() for k, v in payloads.items()}
