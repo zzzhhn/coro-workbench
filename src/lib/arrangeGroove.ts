@@ -704,7 +704,7 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
   const pedals = band && bassPart && options.vocalWriting === 'ensemble-2' && options.recordingFeel === 'pedal'
     && !options.bassDevelopment && options.difficulty !== 'easy'
     ? voicePedal(line, pedalGroove(source, bassPart), transpose, options.ensemble?.ranges?.B ?? BASS.range) : 0;
-  const riff = pedals && bassPart ? singRiff(source, bassPart, line, transpose, options.ensemble?.ranges?.B ?? BASS.range) : 0;
+  const riff = pedals && bassPart ? singRiff(source, bassPart, line, transpose, options.ensemble?.ranges?.B ?? BASS.range, sung) : 0;
   const bass = band ? sungBass(line, band, source.tempo, total, options.ensemble?.ranges?.B ?? BASS.range,
     accents || strums?.size ? sung.concat(recovered) : undefined, strums) : line;
   // A sparse bass may need support between attacks, but silence before its

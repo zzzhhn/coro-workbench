@@ -214,7 +214,7 @@ export function strumChoir(source: ScoreProject, p: ScoreProject) {
       slots.push({ start, end, tones: others, rhythm, downstroke, baritone, paired });
     }
   }
-  if (singChords(p, slots))
+  if (singChords(p, slots, undefined, source))
     p.arrangement!.report.changes.push(
       '合唱接住重复拨弦的弱拍，Bass 已经唱的提前音让开，保留分轨中的独立答句。',
     );

@@ -28,7 +28,7 @@ function singableRegister(line: Pitch[], [low, high]: readonly [number, number],
     const sustain = Math.min(1, Math.max(0, n.duration * 60 / tempo - 1));
     // Several short re-articulations of the same low string are still a
     // pedal. Leave headroom for its fifth, subject to both neighbours.
-    const centre = low + (high - low) * (strums?.get(n.start) === 0 ? .28 : .5 - .15 * sustain);
+    const centre = low + (high - low) * (strums?.get(n.start) === 0 || n.id.startsWith('riff-b-') ? .28 : .5 - .15 * sustain);
     const row = [];
     for (let m = low; m <= high; m++) {
       if ((m - n.midi) % 12) continue;

@@ -1,3 +1,5 @@
+import { phraseTurns, deskReplies } from './sectionTurns';
+import { seatSectionReplies } from './sectionReplies';
 import type { NoteEvent, ScorePart, ScoreProject } from './types';
 import { ends, pc, byStart } from './recordingColours';
 import { awkwardVocalLeap, MIN_BREATH_SECONDS, planVocalBreaths, phraseLimitSeconds } from './vocalBreathing';
@@ -16,6 +18,8 @@ export type SectionChord = {
   treble?: number;
   /** Adjacent desks can sing one quiet chord attack together. */
   paired?: boolean;
+  /** Ranked instrumental pitch classes in each eighth of a recorded riff. */
+  band?: number[][];
   /** Leave space under the tenors for a separate low pulse. */
   baritone?: number;
   release?: number;
@@ -56,7 +60,7 @@ function choose(slot: SectionChord, voices: Voice[], lead: Pitch[], bass: Pitch[
   const pad = oneLead && !slot.rhythm;
   const support = pad && slot.treble == null;
   const register = slot.paired ? 1 : support ? 0.6 : 0.16;
-  const masking = slot.paired ? 24 : pad ? 9 : 3;
+  const masking = slot.paired ? 24 : slot.band && pad ? 26 : pad ? 9 : 3;
   const leap = pad || slot.paired ? 0.75 : 0.4;
   const restCost = slot.paired ? 12 : pad ? 8 : 6;
   const low = Math.max(0, ...bass.filter((n) => inside(n, slot)).map((n) => n.midi));
@@ -68,12 +72,12 @@ function choose(slot: SectionChord, voices: Voice[], lead: Pitch[], bass: Pitch[
     const extra = v.id.endsWith('2');
     const centre = (lo + hi) / 2 + (extra ? -1 : 1) - (slot.paired ? 3 : support && slot.dynamic ? 2 : 0);
     const floor = Math.max(
-      low,
+      slot.band ? low + 2 : low,
       slot.baritone == null ? 0 : slot.baritone + 2,
       ...present
         .slice(i + 1)
         .flat()
-        .map((n) => n.midi),
+        .map((n) => n.midi + (slot.band || n.id.startsWith('response-') ? 2 : 0)),
     );
     const pinned = present[i];
     const choices: { midi: number; cost: number }[] = [];
@@ -94,7 +98,11 @@ function choose(slot: SectionChord, voices: Voice[], lead: Pitch[], bass: Pitch[
         choices.push({
           midi: m,
           cost:
-            register * Math.abs(m - centre) + 0.33 * step + leap * Math.max(0, step - 5) ** 2 + shadow + topLine,
+            register * Math.abs(m - centre) +
+            0.33 * step +
+            leap * Math.max(0, step - 5) ** 2 +
+            shadow +
+            topLine,
         });
       }
     const next: Shape[] = [];
@@ -111,7 +119,11 @@ function choose(slot: SectionChord, voices: Voice[], lead: Pitch[], bass: Pitch[
         const repeat = s.heard & bit(midi);
         const add = repeat ? 6 : -12 + slot.tones.indexOf(pc(midi));
         next.push({
-          cost: s.cost + cost + add + (top === 128 ? 0 : pad ? 0.65 * Math.max(0, gap - 7) : 0.3 * Math.max(0, gap - 9)),
+          cost:
+            s.cost +
+            cost +
+            add +
+            (top === 128 ? 0 : pad ? 0.65 * Math.max(0, gap - 7) : 0.3 * Math.max(0, gap - 9)),
           top: midi,
           pitches: [...s.pitches, midi],
           heard: s.heard | bit(midi),
@@ -287,7 +299,12 @@ function downstrokeVoices(
   return down;
 }
 
-export function singChords(p: ScoreProject, slots: SectionChord[], deferredPads?: Set<string>) {
+export function singChords(
+  p: ScoreProject,
+  slots: SectionChord[],
+  deferredPads?: Set<string>,
+  source?: ScoreProject,
+) {
   const choir = p.parts.filter((v) => v.role === 'harmony');
   if (
     !slots.length ||
@@ -309,6 +326,8 @@ export function singChords(p: ScoreProject, slots: SectionChord[], deferredPads?
     else runs.push({ start: s.start, end: s.end });
   }
   const voices: Voice[] = choir.map((v) => ({ v, events: leaveRooms(v.notes.filter(hasPitch), runs) }));
+  if (source && seatSectionReplies(source, p, voices, runs))
+    p.arrangement!.report.changes.push('主唱停顿时，由伴唱接回分轨中听到的重复乐句。');
   const bass = p.parts.filter((v) => v.role === 'bass').flatMap((v) => v.notes.filter(hasPitch));
   const soloists = p.parts.filter((v) => v.role === 'lead');
   const lead = soloists.flatMap((v) => v.notes.filter(hasPitch));
@@ -358,6 +377,12 @@ export function singChords(p: ScoreProject, slots: SectionChord[], deferredPads?
     }
     if (!slot.paired || p.arrangement?.options.sectionUnison === false) passStrokes(voices, slot, added);
   }
+  // Never add a pickup to a missing downbeat at a spoken cut.
+  const last = (p.arrangement?.options.omitNarrationAfter ?? Infinity) * 4 - 4;
+  const bandSlots = slots.filter((s) => s.band && s.end <= last);
+  const turns = phraseTurns(bandSlots, voices, lead, bass, added);
+  if (deskReplies(bandSlots, voices, lead, bass, added) || turns)
+    p.arrangement!.report.changes.push('主唱换气或延长时，把用伴奏里的音色变化写短答句。');
   for (const { v, events } of voices) {
     let serial = 0;
     const air = planVocalBreaths(

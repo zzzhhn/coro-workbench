@@ -124,7 +124,7 @@ export function keyboardChoir(
       });
     }
   }
-  if (singChords(p, slots, pads)) {
+  if (singChords(p, slots, pads, source)) {
     p.arrangement!.report.changes.push('内声部按钢琴实际按键保留延音，主唱休息时上声部接过钢琴乐句。');
     const played = [...bars.values()].filter((b) =>
       b.piano?.keys.some((row) => row.some(([, w, on]) => w >= 32 && on != null)),

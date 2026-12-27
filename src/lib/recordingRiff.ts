@@ -157,6 +157,91 @@ export function riffFigures(p: ScoreProject, bass: ScorePart) {
   return result;
 }
 
+// A shared riff fixes the harmony, not the singer's consonants. Distil
+// the local plucks on either side of the turn. Ignore short slides,
+// out-of-chord detector flicks and little runs under a single accent.
+type Pluck = Colour['bass'][number] & { midi: number };
+const eighth = (x: number) => Math.round(x * 2) / 2;
+export function riffArticulation(
+  bar: Colour,
+  turn: number,
+  target: number | undefined,
+  anchors: Pitch[],
+  shift: number,
+  range: readonly [number, number],
+  melody: readonly Pitch[],
+) {
+  const t = bar.start;
+  const attacks = bar.bass.filter(
+    (n): n is Pluck => n.midi != null && n.start >= t - 0.2 && n.start < t + 3.8,
+  );
+  const head = attacks.find((n) => n.start <= t + 0.2 && n.duration >= 0.75);
+  if (!head || !bar.chords.length || anchors.length < 2 || anchors[0].start !== t) return anchors;
+  const peak = Math.max(...attacks.map((n) => n.velocity));
+  const strong = (p: Pluck) => p.velocity >= Math.max(0.45, peak * 0.8) && p.duration >= 0.375;
+  // Cap the additional work at one response per end of the figure.
+  // Never use one of these pickups as a new harmonic boundary.
+  const line = anchors.map((n) => ({ ...n }));
+  const room = (p: Pluck, at: number, span: number) => {
+    const midi = near(pc(p.midi + shift), (range[0] + range[1]) / 2);
+    if (midi < range[0] || midi > range[1]) return;
+    const start = t + at;
+    const syllables = melody.filter((n) => n.start >= start - 0.5 && n.start < start + 0.5);
+    // A pickup under a quick succession of lead attacks obscures the text.
+    // Leave it to the rhythm section only when the line actually has room.
+    if (syllables.length >= 2 || syllables.some((n) => n.duration < 0.5 && Math.abs(n.start - start) < 0.2))
+      return;
+    const prev = line.filter((n) => n.start < start).at(-1);
+    const next = line.find((n) => n.start >= start);
+    const stop = Math.min(t + 4, next?.start ?? Infinity, start + span);
+    if (!prev || start - prev.start < 0.5 || stop - start < 0.5) return;
+    if (ends(prev) > start) prev.duration = start - prev.start;
+    line.push({
+      id: 'riff-b-' + start,
+      origin: 'arranged',
+      start,
+      duration: stop - start,
+      midi,
+      velocity: Math.min(0.71, p.velocity * 0.86),
+    });
+    line.sort((a, b) => a.start - b.start);
+  };
+  const first = line[0];
+  // Keep a small release before the new pulse when the recording
+  // actually leaves air there. Do not turn every tiny gate into a rest.
+  const early = attacks.find(
+    (n) =>
+      n.start >= t + 0.875 &&
+      n.start <= t + turn - 0.375 &&
+      strong(n) &&
+      (pc(n.midi - head.midi) === 7 || (n.midi - head.midi === 12 && turn >= 2)) &&
+      includesTone(bar.chords[0].pitches, n.midi),
+  );
+  const gate = eighth(head.duration);
+  if (gate >= 1 && gate <= first.duration - 0.5) first.duration = gate;
+  if (early && Math.abs(early.start - t - eighth(early.start - t)) <= 0.13)
+    room(early, eighth(early.start - t), 0.5);
+  if (target != null) {
+    const harmony = bar.chords.at(-1)!;
+    const late = attacks.find(
+      (n) =>
+        n.start >= t + turn + 0.875 &&
+        n.start >= t + 2.875 &&
+        n.start <= t + 3.625 &&
+        strong(n) &&
+        pc(n.midi) !== target &&
+        includesTone(harmony.pitches, n.midi),
+    );
+    if (late) {
+      const at = late.duration >= 0.625 ? Math.round(4 * (late.start - t)) / 4 : eighth(late.start - t);
+      // Preserve a clearly delayed pickup rather than quantizing away a sixteenth.
+      const duration = at % 0.5 ? Math.round(late.duration * 4) / 4 : eighth(late.duration);
+      if (at <= 3.5) room(late, at, Math.min(1, Math.max(0.5, duration)));
+    }
+  }
+  return line;
+}
+
 // After pedal allocation but before choosing the singer's register. Anchor
 // arrivals to the shared pulse; a snare can finish an ornamental run.
 export function singRiff(
@@ -165,6 +250,7 @@ export function singRiff(
   line: Pitch[],
   shift: number,
   [lo, hi]: readonly [number, number],
+  melody: readonly Pitch[],
 ) {
   const figures = riffFigures(p, bass);
   let count = 0;
@@ -189,7 +275,7 @@ export function singRiff(
         velocity,
       });
     };
-    const root = f.approach ?? pc(line[a].midi - shift);
+    const root = f.first;
     if (f.target != null) {
       sing(0, root, f.turn, 0.75);
       const hold = f.bar.bass.find(
@@ -211,7 +297,14 @@ export function singRiff(
     }
     if (row.some((n) => n.midi < lo || n.midi > hi)) continue;
     if (a && ends(line[a - 1]) > t) line[a - 1].duration = t - line[a - 1].start;
-    line.splice(a, b - a, ...row);
+    const phrase = riffArticulation(f.bar, f.turn, f.target, row, shift, [lo, hi], melody);
+    // Keep the common pedal across a sustained change. A break into
+    // a picked fifth calls for the new root below it instead.
+    if (f.approach != null && phrase[1].start >= t + f.turn) {
+      const pedal = near(pc(f.approach + shift), (lo + hi) / 2);
+      if (pedal >= lo && pedal <= hi) phrase[0].midi = pedal;
+    }
+    line.splice(a, b - a, ...phrase);
     count++;
   }
   return count;
@@ -277,8 +370,15 @@ export function riffChords(source: ScoreProject, p: ScoreProject) {
       .filter((n) => n.start < start + 4 && ends(n) > start)
       .map((n) => ({ ...n, midi: n.midi! - shift }));
     const slot = (i: number, j: number, tones: number[]) =>
-      slots.push({ start: start + i, end: start + j, tones: [...new Set(tones.map((m) => pc(m + shift)))] });
-    const first = pc(notes[0].midi! - shift);
+      slots.push({
+        start: start + i,
+        end: start + j,
+        band: f.bar.pitches.slice(i * 2, j * 2).map((cell) => cell.map((m) => pc(m + shift))),
+        tones: [...new Set(tones.map((m) => pc(m + shift)))],
+      });
+    // A clearly recorded fundamental supports the previous upper chord
+    // as an inversion. A common third can remain in the choir or become a bass pedal.
+    const first = f.approach ?? pc(notes[0].midi! - shift);
     const triad = (root: number, pitches: number[]) =>
       pitches.filter((m) => [0, 3, 4, 7, 10, 11].includes(pc(m - root)));
     const supports = (m: number, i: number, j: number) =>
@@ -357,7 +457,9 @@ export function riffChords(source: ScoreProject, p: ScoreProject) {
         slot(2, 4, back);
       }
     } else if (b && f.pickup != null) {
-      const next = pc(notes[1].midi! - shift);
+      const arrival = notes.find((n) => n.start === start + f.turn);
+      if (!arrival) continue;
+      const next = pc(arrival.midi! - shift);
       const tones = triad(first, a.pitches);
       if (tones.length === 3 && supports(first + 11, 0, 4)) tones.push(first + 11);
       slot(0, f.turn, tones);
@@ -374,7 +476,7 @@ export function riffChords(source: ScoreProject, p: ScoreProject) {
       else slot(f.turn, 4, b.pitches);
     }
   }
-  const count = singChords(p, slots);
+  const count = singChords(p, slots, undefined, source);
   if (count)
     p.arrangement!.report.changes.push('内声部跟随低音的提前换和弦，共同音连唱；保留独立的录音答句。');
 }
