@@ -726,7 +726,7 @@ def resolve_foreground(directory, project, request, status):
                     notes, clock, receipt = checked
                     report.update(receipt)
                     revisions = receipt['sungReturns']
-                    changes = len(revisions['responses']) + len(revisions['syllables'])
+                    changes = sum(len(revisions[key]) for key in ('responses', 'syllables', 'landings'))
                     if changes:
                         analysis['quality'].update(sungReturnChanges=changes)
                         analysis['transforms'].append('结合原唱字头与重复乐句核对连唱和接唱，保留每处修改前的识别结果。')

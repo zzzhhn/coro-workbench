@@ -189,7 +189,7 @@ def review(directory, notes, clock, grid, mixed, lead, report, pair, check):
     This branch is only for a reliable independent foreground. A joint
     hypothesis with overlapping soloists has a different identity contract.
     """
-    from . import sung_answers, vocal_grid
+    from . import sung_answers, vocal_grid, voice_landings
     from .vocal_syllables import _receipts
 
     syllables = report.get('syllables', {})
@@ -213,15 +213,17 @@ def review(directory, notes, clock, grid, mixed, lead, report, pair, check):
     changes = report.get('stereoRegisters', {}).get('changes', [])
     curve, status = measure_boundary(directory, pair['stemSha256']['vocals'], check)
     updated, times, syllables = resolve(f, revised, timing, curve, changes)
+    updated, times, landings = voice_landings.resolve(f, updated, times, curve)
     decisions = {
-        'version': 'sung-returns-1',
+        'version': 'sung-returns-2',
+        'landings': landings,
         'responses': responses,
         'syllables': syllables,
         'boundary': status,
         'referenceNotesUsed': False,
         'manualNoteEdits': 0,
     }
-    if not responses and not syllables:
+    if not responses and not syllables and not landings:
         return notes, clock, dict(sungReturns=decisions)
     carried = _receipts(
         report, {n['id']: n for n in notes}, {w['noteId']: w for w in clock}, updated, times, {}

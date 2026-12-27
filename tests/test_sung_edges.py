@@ -222,3 +222,84 @@ def test_independent_lead_only_and_no_reference_reuse():
             )
             is None
         )
+
+
+def _decode(*line):
+    f, notes, rows = voice(*line)
+    f.raw = np.zeros_like(f.activity)
+    f.rawix = np.full_like(f.raw, -1, int)
+    f.lag = np.zeros_like(f.raw)
+    return f, notes, rows
+
+
+@pytest.mark.parametrize('p, step', [(59, 4), (67, -3), (73, 5)])
+def test_short_aspirate_before_two_equal_attacks_preserves_all_syllables(p, step):
+    from server.voice_landings import resolve as land
+
+    f, n, r = _decode((p - step, 1, 0.25), (p, 1.25, 0.25), (p, 1.5, 0.5))
+    r[0].update(onsetEvidence='spectral', sourceEndSeconds=0.92)
+    f.voiced[:2, 4, 3:17] = 0
+    f.voiced[:2, 4, -3:] = [p - 1.2, p - 1, p - 0.6]
+    f.raw[:2, 5:7] = p
+    original = deepcopy(n)
+    got, timing, changed = land(f, n, r, None)
+    assert [k['midi'] for k in got] == [p, p, p] and timing == r
+    assert n == original and changed[0]['notes'] == n[:1]
+    f.raw[1, 6] = p + 1
+    assert land(f, n, r, None) == (n, r, [])
+    f.raw[1, 6] = p
+    f.voiced[1, 4, 0:8] = p - step
+    assert land(f, n, r, None) == (n, r, [])
+
+
+@pytest.mark.parametrize('p,sign', [(57, -1), (64, 1), (72, -1)])
+def test_arrival_requires_a_sustained_plateau_of_the_separated_singer(p, sign):
+    from server.voice_landings import resolve as land
+
+    f, n, r = _decode((p + sign, 1, 0.5))
+    f.events[0] = [dict(start=0.8, end=1.2, midiFloat=p + 0.71 * sign)]
+    f.events[1] = [dict(start=1.01, end=1.2, midiFloat=p - 0.1 * sign)]
+    f.rawix[0, 4] = f.rawix[1, 5] = 0
+    f.voiced[:2, 4] = np.linspace(p + 4 * sign, p + 1.6 * sign, 20)
+    f.voiced[:2, 5] = p + 0.15
+    out, rows, moves = land(f, n, r, None)
+    assert out[0]['midi'] == p and rows == r and moves[0]['kind'] == 'slide-target'
+    f.voiced[0, 5] = p + sign
+    assert not land(f, n, r, None)[-1]
+    f.voiced[0, 5] = p
+    f.voiced[1, 4] = 0
+    assert not land(f, n, r, None)[-1]
+
+
+def test_a_fading_tail_preserves_the_source_ids_and_cannot_erase_a_second_consonant():
+    from server.voice_landings import resolve as land
+
+    f, n, r = _decode((67, 0.5, 0.5), (65, 1, 0.25))
+    r[1]['sourceEndSeconds'] = 0.95
+    f.events[0] = [dict(start=0.8, end=0.95, midiFloat=65)]
+    f.raw[0, 4] = 65
+    f.rawix[0, 4] = 0
+    f.activity[:2, 4] = 3
+    f.voiced[:2, 4] = [65.6, 65.2, 65, 65, 64.9, 64.8, 64.1] + [0] * 13
+    curve = (np.array([0.79, 0.8, 0.81]), np.array([0.02, 0.01, 0.01]))
+    out, clock, moves = land(f, n, r, curve)
+    assert len(out) == 1 and out[0]['duration'] == 0.75 and clock[0]['sourceIds'] == ['0', '1']
+    assert clock[0]['sourceEndSeconds'] == 0.95 and moves[0]['notes'] == n
+    assert not land(f, n, r, None)[-1]
+    curve[1][1] = 0.09
+    assert not land(f, n, r, curve)[-1]
+    curve[1][1] = 0.01
+    f.rawix[1, 4] = 2
+    assert not land(f, n, r, curve)[-1]
+    f.rawix[1, 4] = -1
+    f.voiced[1, 4] = 65
+    assert not land(f, n, r, curve)[-1]
+    f.voiced[1, 4] = f.voiced[0, 4]
+    for protected in [
+        {'lyric': 'ta'},
+        {'slurTo': 'z'},
+        {'locked': True},
+        {'origin': 'manual'},
+        {'vocalDelivery': 'spoken'},
+    ]:
+        assert not land(f, [n[0], dict(n[1], **protected)], r, curve)[-1]
