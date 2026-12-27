@@ -121,3 +121,54 @@ def test_cli_retains_failed_target_report_and_hashes_the_unmodified_input(tmp_pa
     assert report['score'] == .9375 and report['passed'] and not report['meetsTarget']
     assert report['sha256'] == hashes
     assert json.loads((tmp_path / 'candidate.json').read_text()) == pred
+
+
+def test_one_declared_register_cannot_hide_a_local_octave_flip():
+    ref, pred = choir()
+    for n in ref['parts'][0]['notes']:
+        n['midi'] += 12
+    pred['parts'][0]['notes'][2]['midi'] += 12
+    before = deepcopy((ref, pred))
+    unchanged = compare(ref, pred, MAP)
+    checked = compare(ref, pred, MAP, reference_lead_octaves=-1)
+    lead = checked.pop('leadAudit')
+    baseline = unchanged.pop('leadAudit')
+    assert checked == unchanged and checked['score'] == 1
+    assert baseline['exact'] == baseline['asWritten'] == lead['asWritten']
+    assert lead['asWritten']['matched'] == 1 and lead['referenceOctaves'] == -1
+    assert lead['exact']['matched'] == 3 and lead['exact']['f1'] == .75
+    assert lead['exact50ms'] == lead['exact']
+    assert before == (ref, pred)
+    for invalid in (1.0, True, 2, 'auto', [0, -1]):
+        with pytest.raises(ValueError):
+            compare(ref, pred, MAP, reference_lead_octaves=invalid)
+
+
+def test_lead_gate_counts_one_attack_once_and_keeps_the_shorter_window_separate():
+    ref, pred = choir()
+    pred['parts'][0]['notes'][0]['start'] += .25
+    pred['parts'][0]['notes'][1]['start'] += .251
+    pred['parts'].append(voice('lead', 60, [4]))
+    ref['parts'][0]['notes'][3].update(vocalDelivery='spoken')
+    pred['parts'][0]['notes'][3].update(vocalDelivery='spoken')
+    audit = compare(ref, pred, MAP, strict=False)['leadAudit']
+    assert audit['exact']['reference'] == 3 and audit['exact']['predicted'] == 4
+    assert audit['exact']['matched'] == 2 and audit['exact50ms']['matched'] == 1
+    assert audit['exact']['f1'] == 4/7
+
+
+def test_lead_threshold_can_fail_separately_from_structure(tmp_path, monkeypatch, capsys):
+    ref, pred = choir()
+    pred['parts'][0]['notes'][1]['midi'] -= 12
+    args = ['similarity', '--lead-target', '.751', '--target', '.99']
+    for name, obj in [('candidate', pred), ('reference', ref), ('map', MAP)]:
+        path = tmp_path / name
+        path.write_text(json.dumps(obj))
+        args.extend(['--'+name, str(path)])
+    monkeypatch.setattr(sys, 'argv', args)
+    assert main() == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result['meetsTarget'] and not result['leadAudit']['meetsTarget']
+    assert result['leadAudit']['exact']['f1'] == .75
+    args[2] = '.75'
+    assert main() == 0

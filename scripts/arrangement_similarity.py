@@ -8,7 +8,7 @@ from __future__ import annotations
 import argparse
 from collections import defaultdict
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import math
@@ -116,7 +116,7 @@ def _kit(midi):
     return None
 
 
-def _attacks(left, right, species):
+def _attacks(left, right, species, radius=.25):
     # Equal-radius, same-label interval matching: the earliest compatible
     # sliding pair leaves the longest available suffix on both sides.
     def groups(notes):
@@ -134,7 +134,7 @@ def _attacks(left, right, species):
         u, v = sorted(a[k]), sorted(b[k])
         i = j = 0
         while i < len(u) and j < len(v):
-            if abs(u[i]-v[j]) <= .25 + EPS:
+            if abs(u[i]-v[j]) <= radius + EPS:
                 hits += 1
                 i += 1
                 j += 1
@@ -210,8 +210,10 @@ def meets_target(score, target):
     return score is not None and score >= target
 
 
-def compare(reference, candidate, mapping, *, strict=True):
+def compare(reference, candidate, mapping, *, strict=True, reference_lead_octaves=0):
     """Rows contain [first beat, past-last beat, first second, past-last second]."""
+    require(type(reference_lead_octaves) is int and reference_lead_octaves in (-1, 0, 1),
+            'Declare a single reference lead octave before evaluation')
     size = _bar(reference)
     duration = candidate['originalAudio']['duration']
     require(mapping and 0 < duration < math.inf and all(
@@ -232,6 +234,14 @@ def compare(reference, candidate, mapping, *, strict=True):
         q = (y-x)/(b-a)
         one, two = _project(ref, [(a, b, 0, b-a)]), _project(pred, [(x, y, 0, b-a)])
         add('melody', _attacks(one['lead'], two['lead'], lambda m: m % 12))
+        # Preserve both results. A declared difference in the written register
+        # applies to every mapped region and singer. No search or local folding.
+        written = one['lead']
+        concert = [replace(n, midi=n.midi + 12 * reference_lead_octaves) for n in written]
+        require(all(0 <= n.midi <= 127 for n in concert), 'Lead register falls outside MIDI range')
+        add('writtenLead', _attacks(written, two['lead'], int))
+        add('exactLead', _attacks(concert, two['lead'], int))
+        add('exactLead50ms', _attacks(concert, two['lead'], int, radius=.05/q))
         add('leadTime', _attacks(one['lead'], two['lead'], lambda _: 1))
         add('bassTime', _attacks(one['bass'], two['bass'], lambda _: 1))
         add('kit', _attacks(one['percussion'], two['percussion'], _kit))
@@ -251,11 +261,14 @@ def compare(reference, candidate, mapping, *, strict=True):
             for name in ('pitchClass', 'absolute'):
                 add((role, name), _intersection(*(_frames(seq, .01/q, name == 'absolute') for seq in notes)))
     all_rows = {k: counts(*values) for k, values in totals.items()}
+    lead = dict(referenceOctaves=reference_lead_octaves, toleranceQuarterBeats=.25,
+                asWritten=all_rows.pop('writtenLead'), exact=all_rows.pop('exactLead'),
+                exact50ms=all_rows.pop('exactLead50ms'))
     pulse = 'kit' if ref['percussion'] else 'bassTime'
     layers = {k: all_rows[k] for k in ('melody', 'harmony', 'bass')}
     layers['rhythm'] = {'f1': _mean([all_rows[k]['f1'] for k in ('leadTime', pulse)])}
     score = _mean([m['f1'] for m in layers.values()])
-    return dict(protocol='choir-structure-1', score=score, passed=score is not None and score >= .85,
+    return dict(protocol='choir-structure-1', leadAudit=lead, score=score, passed=score is not None and score >= .85,
                 pulse='kit' if pulse == 'kit' else 'bass', layers=layers,
                 referenceBars=sum((b-a)/size for a, b, _, _ in mapping),
                 mappedSeconds=sum(y-x for _, _, x, y in mapping), duration=duration,
@@ -270,6 +283,9 @@ def main():
         parser.add_argument('--'+label, type=Path, required=True)
     parser.add_argument('--source', type=Path, help='Uncut draft of the same job for a detached edition')
     parser.add_argument('--target', type=float, help='Require this unrounded score in [0, 1]')
+    parser.add_argument('--lead-target', type=float, help='Require lead onset F1 including octave, tolerance 1/4 beat')
+    parser.add_argument('--reference-lead-octaves', type=int, default=0, choices=(-1, 0, 1),
+                        help='Declared written-to-sounding octave correction for leadAudit only')
     opts = parser.parse_args()
     payloads = {k: p.read_bytes() for k, p in vars(opts).items() if isinstance(p, Path)}
     inputs = {k: json.loads(v) for k, v in payloads.items()}
@@ -278,12 +294,16 @@ def main():
         candidate = evaluation_copy(candidate, inputs['source'])
     elif 'originalAudio' not in candidate:
         parser.error('Detached edition: supply --source with the uncut draft from this job')
-    report = compare(inputs['reference'], candidate, inputs['map'])
+    report = compare(inputs['reference'], candidate, inputs['map'],
+                     reference_lead_octaves=opts.reference_lead_octaves)
+    lead = report['leadAudit']
+    if opts.lead_target is not None:
+        lead.update(target=opts.lead_target, meetsTarget=meets_target(lead['exact']['f1'], opts.lead_target))
     if opts.target is not None:
         report.update(target=opts.target, meetsTarget=meets_target(report['score'], opts.target))
     report['sha256'] = {k: hashlib.sha256(v).hexdigest() for k, v in payloads.items()}
     print(json.dumps(report, allow_nan=False, indent=2))
-    return 0 if report.get('meetsTarget', True) else 1
+    return 0 if report.get('meetsTarget', True) and lead.get('meetsTarget', True) else 1
 
 
 if __name__ == '__main__':
