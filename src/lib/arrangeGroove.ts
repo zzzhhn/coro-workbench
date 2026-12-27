@@ -9,7 +9,8 @@ import { sourcePlanChords } from './grooveSourcePlan';
 import { inferChords, inspectArrangement, recommendLeadPart } from './arrange';
 import { beatsPerBar, newId, transposeChordSymbol, transposeKey, validateProject } from './music';
 import type { ArrangementOptions, ArrangementSectionPlan, ChordEvent, NoteEvent, ScorePart, ScoreProject } from './types';
-import { MIN_BREATH_SECONDS, planVocalBreaths } from './vocalBreathing';
+import { releaseBassPulses } from './bassBreaths';
+import { MIN_BREATH_SECONDS, phraseLimitSeconds, planVocalBreaths } from './vocalBreathing';
 import { recordingBasis } from './recordingArrangement';
 import { pedalGroove, strummedAttacks, strummedPulse, voicePedal } from './recordingBass';
 import { singRiff } from './recordingRiff';
@@ -838,10 +839,14 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
   const developed = options.bassDevelopment && sourceBass.length && sung.length
     ? developBass(project, sung, sections, bar, pulse) : 0;
   const recorded = band && applyRecordedPhrasing(source, leadPart, options, project, band, sections, phraseSeconds);
+  const pulseBass = band && options.vocalWriting === 'ensemble-2' && options.policy === 'local-1'
+    ? project.parts.find(v => v.role === 'bass') : undefined;
+  const releases = pulseBass ? releaseBassPulses(pulseBass, source.tempo, phraseLimitSeconds(options.difficulty)) : 0;
   const report = inspectArrangement(project);
   if (!sourceBass.length) report.warnings.push('没有可用的独立低音轨，Bass 由可用和弦的根音或转位低音支撑。');
   if (!writtenChords.length) report.warnings.push('源谱没有可用的和弦标记，伴唱使用推断和弦，请对照原曲。');
   report.changes = [
+    ...(releases ? ['Bass 在连续短音中留了 ' + releases + ' 次换气，原有起拍不动。'] : []),
     ...(picked ? ['Bass 在 ' + picked + ' 小节与拨弦分担正拍和提前的弱起。'] : []),
     ...(riff ? ['Bass 在 ' + riff + ' 小节以反复听到的低音落点分句，保留提前换和弦的切分和回到踏音的弱起。'] : []),
     ...(pedals ? ['Bass 在 ' + pedals + ' 处反复音型上换气或接唱和弦共同音，保留后面的弱拍。'] : []),
