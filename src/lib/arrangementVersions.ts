@@ -1,3 +1,4 @@
+import { placeSungWords } from './sungWords';
 import { assignGroupResponse, groupMelody } from './groupResponse';
 import { writtenChoirAnswer } from './writtenChoir';
 import { arrangeIndependentParts, finishVocalDraft, inspectArrangement, recommendLeadPart } from './arrange';
@@ -308,6 +309,8 @@ function verifyDraft(source: ScoreProject, project: ScoreProject, current?: Scor
     if (slot < 0) throw Error('缩短段落会删去主唱，请保留原谱长度。');
     return { ...n, midi:n.midi + o.transpose, start:n.start + (slot-i)*bar };
   });
+  // Project suggested text onto the original line before restoring locked edits.
+  placeSungWords(source, project, lead.id, expected);
   if (current?.arrangement?.locks?.length && meta.locks?.length) {
     const rangeOf = (lock: MeasureLock) => ({ start: (lock.first - 1) * bar, end: lock.last * bar });
     const accepted = lockedEvents(leadLine(current), current.arrangement.locks.map(rangeOf));

@@ -16,6 +16,7 @@ from .comping import comping_cues
 from .game import transcribe_lead
 from .lead_event_anchors import attach_lead_event_anchors
 from .lead_phrase_review import attach_lead_phrase_review
+from .local_words import attach as attach_sung_words
 from .rhythm import fit_beat_grid
 from .rhythm_section import describe_section, resolve_section, set_draft_levels
 from .score_rhythm import VERSION as RHYTHM_VERSION, infer_part_rhythm
@@ -137,4 +138,5 @@ def transcribe_arrangement_draft(directory: Path, project: dict, request: dict, 
     project = attach_lead_phrase_review(directory, project, status)
     project = attach_lead_event_anchors(directory, project, request.get('uploadSha256'))
     project = attach_vocal_pair_review(directory, project, request.get('uploadSha256'))
+    project = attach_sung_words(directory, project, request, status)
     return project, receipt

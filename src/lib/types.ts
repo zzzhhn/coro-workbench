@@ -431,6 +431,9 @@ export interface SourceInfo {
     confirmedBranchPhrases?: {version:'listener-branch-phrases-1'; phrases:ConfirmedBranchPhrase[]};
     /** Only for reversing an explicit local spelling edit. Not acoustic evidence or a new singer assignment. */
     graceSpellings?: {version:'reviewed-grace-spelling-1'; pairs:Array<{partId:string; prefix:NoteEvent; host:NoteEvent; donor?:NoteEvent}>};
+    /** Optional offline ASR. Placed only on the same attack after form and lead assignment. */
+    sungWords?: { version: 'sung-words-1'; partId: 'game-vocals'; uploadSha256: string;
+      words: Array<{noteId:string; text:string; start:number; duration:number; midi:number; support:number}> };
     leadEventAnchors?: { version: 'lead-event-anchors-1'; partId: 'game-vocals'; uploadSha256: string;
       notes: Array<{noteId: string; midi: number; startMs: number; endMs: number}> };
     /** Other pitched material on the separated foreground branch, not a replacement melody. */
