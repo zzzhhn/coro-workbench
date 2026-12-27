@@ -112,8 +112,8 @@ function sampleFor(part: ScorePart, midi: number, lyric?: string): [string, numb
 function soundingNotes(project: ScoreProject, part: ScorePart, joinTurns = true) {
   const events = performanceNotes(part, project.tempo, project.measures * quarterBeats(project), project.key);
   if (part.instrument !== 'pop_voice') return events;
-  const sung = carryVowels(events);
-  return joinTurns ? connectVowelTurns(project, part, sung) : sung;
+  // Carrying text first would turn an inherited vowel into a second written word.
+  return carryVowels(joinTurns ? connectVowelTurns(project, part, events) : events);
 }
 
 export function metronomeGrid(project: Pick<ScoreProject, 'timeSignature'>): {

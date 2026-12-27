@@ -11,6 +11,8 @@ from math import isfinite
 from statistics import median
 import unicodedata
 
+from .lead_event_anchors import vowel_links
+
 
 @dataclass(frozen=True)
 class Word:
@@ -184,6 +186,7 @@ def _attacks(notes, timing):
         note_id = row.get('noteId')
         if isinstance(note_id, str):
             clock[note_id] = None if note_id in clock else row
+    links = vowel_links(notes, timing)
     tied = {n['tieTo'] for n in notes if isinstance(n.get('tieTo'), str)}
     result = []
     for note in notes:
@@ -202,6 +205,12 @@ def _attacks(notes, timing):
             and not note.get('lyric')
             and note_id not in tied
         )
+        if note_id in links:
+            # A word beginning on the glide belongs to the vowel's attack.
+            if result and result[-1].id == links[note_id] and count[links[note_id]] == 1:
+                a = result[-1]
+                result[-1] = Attack(a.id, a.start, row['sourceEndSeconds'], a.score_start, a.writable and writable)
+            continue
         result.append(
             Attack(
                 note_id,

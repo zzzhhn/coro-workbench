@@ -435,7 +435,7 @@ export interface SourceInfo {
     sungWords?: { version: 'sung-words-1'; partId: 'game-vocals'; uploadSha256: string;
       words: Array<{noteId:string; text:string; start:number; duration:number; midi:number; support:number}> };
     leadEventAnchors?: { version: 'lead-event-anchors-1'; partId: 'game-vocals'; uploadSha256: string;
-      notes: Array<{noteId: string; midi: number; startMs: number; endMs: number}> };
+      notes: Array<{noteId: string; midi: number; startMs: number; endMs: number; vowelFrom?: string}> };
     /** Other pitched material on the separated foreground branch, not a replacement melody. */
     leadIdentityDisputes?: {version:'lead-identity-disputes-1';partId:'game-vocals';
       intervals:Array<{startBeat:number;endBeat:number;startSeconds:number;endSeconds:number;reason:'competing-line';noteIds:string[];leadBranchPitches:number[];evidence:string[]}>;
@@ -639,6 +639,8 @@ export interface ScoreProject {
     feedback?: ArrangementFeedback[];
     /** Locked ranges use the displayed arrangement's measure numbers. */
     locks?: MeasureLock[];
+    /** Playback of one measured vowel after cuts. Score positions only, without recording data. */
+    recordedTurns?: Array<{ head: string; tail: string; start: number; pivot: number; end: number; from: number; to: number }>;
     /** Source measure by displayed bar; null or a missing tail entry marks a newly added bar. */
     measureMap?: Array<number | null>;
   };

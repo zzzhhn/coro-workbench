@@ -2,7 +2,9 @@ import { expect, it } from 'vitest';
 import { recording } from './fixtures/vocalRecording';
 import { sampleRequests } from '../src/lib/audio';
 import { performanceNotes } from '../src/lib/performance';
-import { connectVowelTurns, turnEnvelope } from '../src/lib/vowelTurns';
+import { initialArrangementOptions } from '../src/lib/arrangementDefaults';
+import { inspectArrangement } from '../src/lib/arrange';
+import { connectVowelTurns, keepRecordedTurns, turnEnvelope } from '../src/lib/vowelTurns';
 import type { NoteEvent } from '../src/lib/types';
 
 function phrase() {
@@ -67,3 +69,34 @@ it.each(['manual', 'gap', 'slur', 'pitch', 'stale', 'duplicate', 'word', 'accent
     expect(connectVowelTurns(p, part, part.notes)).toEqual(part.notes);
   },
 );
+
+it('speaks one measured lyric on the approach before carrying the vowel to the next pitch', () => {
+  const { p, part, a, b } = phrase();
+  a.lyric = 'hello';
+  const end = p.source.analysis!.leadEventAnchors!.notes[1];
+  end.noteId = b.sourceRef = 'arbitrary';
+  end.vowelFrom = 'v1';
+  expect(sampleRequests(p)).toHaveLength(1);
+  expect(connectVowelTurns(p, part, part.notes)).toHaveLength(1);
+  b.lyric = 'hey';
+  expect(connectVowelTurns(p, part, part.notes)).toHaveLength(2);
+  delete b.lyric;
+  end.vowelFrom = 'different';
+  expect(connectVowelTurns(p, part, part.notes)).toHaveLength(2);
+});
+
+it('retains only a written turn through a form cut and rechecks it after edits and save', () => {
+  const { p, part } = phrase();
+  const draft = structuredClone(p);
+  delete draft.source.analysis;
+  draft.arrangement = { options: initialArrangementOptions(p,part), report: inspectArrangement(draft) };
+  const line = draft.parts[0];
+  expect(connectVowelTurns(draft, line, line.notes)).toHaveLength(2);
+  keepRecordedTurns(p, draft, part.id);
+  expect(draft.source.analysis).toBeUndefined();
+  expect(JSON.stringify(draft.arrangement.recordedTurns)).not.toContain('startMs');
+  const loaded = JSON.parse(JSON.stringify(draft)) as typeof draft;
+  expect(connectVowelTurns(loaded, line, line.notes)).toHaveLength(1);
+  line.notes[1].duration += .25;
+  expect(connectVowelTurns(loaded, line, line.notes)).toHaveLength(2);
+});

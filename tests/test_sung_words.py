@@ -172,3 +172,22 @@ def test_placement_record_does_not_require_or_read_any_other_score(tmp_path, mon
     assert got['parts'] == p['parts'] and len(read_json(game / 'word-placement.json')['matches']) == 5
     (tmp_path / 'stem-lead.wav').write_bytes(b'changed')
     assert 'sungWords' not in local.attach(tmp_path, p, request, status)['source']['analysis']
+
+
+def test_keep_a_syllable_on_one_attested_vowel_across_the_slide():
+    from server.sung_words import _attacks
+    from server.lead_event_anchors import vowel_links
+
+    notes, clock, *_ = example()
+    notes[0]['slurTo'] = notes[1]['id']
+    clock[0]['sourceEndSeconds'] = clock[1]['sourceStartSeconds']
+    clock[0]['sourceIds'] = clock[1]['sourceIds'] = ['one']
+    assert vowel_links(notes, clock) == {'1': '0'}
+    anchors = _attacks(notes, clock)
+    assert [(a.id, a.start, a.end) for a in anchors][:1] == [('0', 1, 1.79)]
+    assert len(anchors) == 4
+    assert not vowel_links(notes, [*clock, clock[0]])
+    for altered in ({'sourceIds': ['two']}, {'sourceStartSeconds': 1.49}, {'fallback': True}):
+        assert not vowel_links(notes, [clock[0], dict(clock[1], **altered), *clock[2:]])
+    notes[1]['lyric'] = 'oh'
+    assert not vowel_links(notes, clock)

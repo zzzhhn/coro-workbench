@@ -6,6 +6,7 @@ import { arrangeJazzBallad } from './arrangeJazzBallad';
 import { arrangeLyrical, lyricalSectionChanges } from './arrangeLyrical';
 import { arrangeDivisi } from './arrangeDivisi';
 import { fillSectionUnisons, isBaritone } from './sectionUnison';
+import { keepRecordedTurns } from './vowelTurns';
 import { placeSungWords } from './sungWords';
 import { relayLead } from './leadRelay';
 import { assignDuets } from './independentVocals';
@@ -603,6 +604,7 @@ export function arrangeIndependentParts(source: ScoreProject, options: Arrangeme
       warnings:[...report.warnings.filter(w=>!prior.has(w)), ...next.warnings]});
   }
   placeSungWords(source, shortened, leadPartId);
+  keepRecordedTurns(source, shortened, leadPartId);
   return shortened;
 }
 
