@@ -20,6 +20,7 @@ import { ensembleVP, vocalPercussionPart } from './arrangeVocalPercussion';
 import { addBaritone } from './baritone';
 import { shortenOpening } from './recordingIntro';
 import { narrationBoundary } from './recordingOutro';
+import { closeBeforeNarration } from './narrationCadence';
 import type {
   ArrangementOptions,
   ArrangementReport,
@@ -589,7 +590,8 @@ export function arrangeIndependentParts(source: ScoreProject, options: Arrangeme
     };
     report.warnings.push(leadOwnershipWarning(report.leadOwnership));
   }
-  const shortened=shortenOpening(source, compactKeyboardBreaks(source,draft,context), context?.protectedSpans);
+  const form=shortenOpening(source, compactKeyboardBreaks(source,draft,context), context?.protectedSpans);
+  const shortened=closeBeforeNarration(form, context?.protectedSpans);
   if (shortened!==draft || pads.size) {
     const {report}=shortened.arrangement!;
     const prior=new Set(inspectArrangement(draft).warnings);
