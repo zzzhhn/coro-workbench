@@ -203,3 +203,108 @@ def test_language_needs_the_middle_of_the_recording_too():
     assert local._consensus([{}] * 4) is None
     assert local._consensus([{'zh': 0.92}] * 4) == 'zh'
     assert local._vocal_language([], None) is None
+
+
+@pytest.mark.parametrize(
+    'context',
+    [
+        'clear',
+        'a-channel-objected',
+        'not-repeated',
+        'different-context',
+        'edited',
+        'tied',
+        'spoken',
+        'bad-clock',
+        'ambiguous',
+        'silence',
+        'noise',
+    ],
+)
+@pytest.mark.parametrize('syllable', ['blue', '光'])
+def test_missing_syllable_requires_the_current_three_transcripts_and_a_free_attack(context, syllable):
+    words = [
+        ('one', 0.2, 0.5),
+        (syllable, 0.5, 0.8),
+        ('now', 0.8, 1.1),
+        ('one', 2.2, 2.5),
+        (syllable, 2.5, 2.8),
+        ('now', 2.8, 3.1),
+    ]
+    notes = [dict(id=str(i), start=i, duration=1, midi=60, origin='transcribed') for i in range(len(words))]
+    clock = [
+        dict(
+            noteId=str(i),
+            sourceStartSeconds=a,
+            sourceEndSeconds=b,
+            scoreStartSeconds=i / 2,
+            scoreEndSeconds=(i + 1) / 2,
+            fallback=False,
+        )
+        for i, (_, a, b) in enumerate(words)
+    ]
+    inputs = {k: stream(*words) for k in ('analysis', 'vocals', 'lead')}
+    for s in inputs.values():
+        row = s['segments'][0]['words']
+        row[4]['probability'] = 0.46
+        if context == 'not-repeated':
+            row[1]['word'] = 'new'
+        if context == 'different-context':
+            row[0]['word'] = 'other'
+        if context == 'bad-clock':
+            row[4]['end'] = row[4]['start']
+        if context == 'silence':
+            row[4].update(start=1.3, end=1.5)
+    first = inputs['analysis']['segments'][0]['words']
+    if context == 'a-channel-objected':
+        first[4]['word'] = 'new'
+    if context == 'ambiguous':
+        first.insert(4, first[4].copy())
+    if context == 'spoken':
+        notes[4]['vocalDelivery'] = 'spoken'
+    if context == 'tied':
+        notes[3]['tieTo'] = '4'
+    if context == 'edited':
+        notes[4]['lyric'] = 'mine'
+    if context == 'noise':
+        inputs['lead']['segments'][0]['no_speech_prob'] = 0.45
+    initial = deepcopy((notes, clock, inputs))
+    words_out = align_words(notes, clock, inputs)
+    assert initial == (notes, clock, inputs)
+    recovery = [row for row in words_out if row['noteId'] == '4']
+    if context == 'clear':
+        assert len(recovery) == 1 and recovery[0]['text'] == syllable
+        assert recovery[0]['support'] == 3 and recovery[0]['basis'] == 'bracketed-word'
+    else:
+        assert not recovery
+
+
+def test_a_late_asr_word_can_use_two_clocks_but_not_a_gap_in_the_score():
+    words = [
+        ('by', 0.2, 0.5),
+        ('your', 0.5, 0.8),
+        ('side', 0.8, 1.1),
+        ('by', 1.8, 2.72),
+        ('your', 2.72, 2.8),
+        ('side', 2.8, 3.1),
+    ]
+    notes = [dict(id=str(i), start=i, duration=1, midi=60, origin='transcribed') for i in range(6)]
+    timed = words[:3] + [('by', 1.8, 2.2), ('your', 2.2, 2.8), ('side', 2.8, 3.1)]
+    clock = [
+        dict(
+            noteId=str(i),
+            sourceStartSeconds=a,
+            sourceEndSeconds=b,
+            scoreStartSeconds=i / 2,
+            scoreEndSeconds=(i + 1) / 2,
+            fallback=False,
+        )
+        for i, (_, a, b) in enumerate(timed)
+    ]
+    data = {k: stream(*words) for k in ('analysis', 'vocals', 'lead')}
+    data['lead']['segments'][0]['words'][4]['end'] = 2.72
+    result = align_words(notes, clock, data)
+    assert [(row['noteId'], row['text']) for row in result] == [(str(i), w[0]) for i, w in enumerate(words)]
+    assert result[4]['basis'] == 'bracketed-word'
+    clock[4]['sourceEndSeconds'] = 2.43
+    assert '4' not in {row['noteId'] for row in align_words(notes, clock, data)}

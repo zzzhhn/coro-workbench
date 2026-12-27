@@ -399,6 +399,94 @@ def _strong_single(match, trusted, attacks):
     )
 
 
+def _middle_word(stream, left, right):
+    """Find one token between the actual two anchors, even across a segment cut."""
+    if not left.clean or not right.clean or not 0 <= right.line - left.line <= 1:
+        return None
+    words = [w for s in stream['segments'][left.line : right.line + 1] for w in s['words']]
+    at = [i for i, w in enumerate(words) if (w.get('start'), w.get('end')) == (left.start, left.end)]
+    if len(at) != 1 or at[0] + 2 >= len(words):
+        return None
+    w, last = words[at[0] + 1 : at[0] + 3]
+    if (last.get('start'), last.get('end')) != (right.start, right.end):
+        return None
+    a, b, p = w.get('start'), w.get('end'), w.get('probability')
+    units = _units(w.get('word'))
+    # One collapsed clock can vote on spelling. It cannot provide timing.
+    if (
+        len(units) == 1
+        and all(map(_number, (a, b, p)))
+        and 0.2 <= p <= 1
+        and max(0, left.end - 0.08) <= a <= b <= right.start + 0.08
+        and b - a <= 1.5
+    ):
+        return Word(left.channel, left.line, units, a, b, p, True)
+    return None
+
+
+def _bracketed(prev, nxt, slot, streams, phrases):
+    # Both anchors must already be placed by the normal pass.
+    if not all(len(m.words) == 3 and len(m.rows) == 1 for m in (prev, nxt)):
+        return None
+    left, right = prev.rows[0], nxt.rows[0]
+    if right['start'] - left['end'] > 1.5 or min(left['probability'], right['probability']) < 0.7:
+        return None
+    before = {w.channel: w for w in prev.words}
+    votes = tuple(_middle_word(streams[w.channel], before[w.channel], w) for w in nxt.words)
+    if not all(votes) or len({v.key for v in votes}) != 1:
+        return None
+    # Recurrence only checks context. Never copy a lyric across repetitions.
+    label = max(votes, key=lambda v: v.probability).units[0]
+    phrase = (left['text'].casefold(), label.casefold(), right['text'].casefold())
+    if phrase not in phrases or len(set(phrase)) < 2:
+        return None
+    a = median(w.start for w in votes)
+    b = median(w.end for w in votes)
+    p = median(w.probability for w in votes)
+    if (
+        p < 0.30
+        or a >= b
+        or sum(min(w.end, slot.end) - max(w.start, slot.start) > 0.02 for w in votes) < 2
+        or any(abs(v.start - a) > 0.2 or abs(v.end - b) > 0.2 for v in votes)
+    ):
+        return None
+    row = dict(
+        noteId=slot.id,
+        text=label,
+        start=a,
+        end=b,
+        onset=slot.start,
+        support=3,
+        channels=sorted(before),
+        basis='bracketed-word',
+        probability=round(p, 4),
+    )
+    return Match((prev.indices[-1] + 1,), votes, (row,), 0.0)
+
+
+def _close_word_gaps(matches, attacks, streams):
+    """Rescue an attested syllable with poor timing, never an unobserved one."""
+    if len(streams) != 3 or len(matches) < 5:
+        return matches
+    phrases = set()
+    for left, peak, right in zip(matches, matches[1:], matches[2:]):
+        run = (left, peak, right)
+        if (
+            all(len(m.rows) == 1 and len(m.words) >= 2 for m in run)
+            and right.rows[0]['start'] - left.rows[0]['end'] <= 2
+        ):
+            phrases.add(tuple(m.rows[0]['text'].casefold() for m in run))
+    out = []
+    for prev, nxt in zip(matches, matches[1:]):
+        out.append(prev)
+        j = prev.indices[-1] + 1
+        if nxt.indices[0] == j + 1 and attacks[j].writable:
+            middle = _bracketed(prev, nxt, attacks[j], streams, phrases)
+            if middle and _compatible(prev, middle, attacks) and _compatible(middle, nxt, attacks):
+                out.append(middle)
+    return out + [matches[-1]]
+
+
 def align_words(notes: list[dict], timing: list[dict], streams: dict[str, dict]) -> list[dict]:
     """Return monotonic annotations without changing the score, timing or ASR."""
     if not notes or not streams or not timing:
@@ -416,4 +504,5 @@ def align_words(notes: list[dict], timing: list[dict], streams: dict[str, dict])
     trusted = _best_path(agreed, attacks)
     singles = [m for m in matched if len(m.words) == 1 and _strong_single(m, trusted, attacks)]
     candidates = _best_path(list(_filter_competition(agreed + singles)), attacks)
-    return [row for match in candidates for row in match.rows]
+    placed = _close_word_gaps(candidates, attacks, streams)
+    return [row for match in placed for row in match.rows]
