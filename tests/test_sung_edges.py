@@ -1,0 +1,129 @@
+"""Sung syllables need their own clock and evidence, independent of score references."""
+
+from copy import deepcopy
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from server import sung_edges as edges
+from server.storage import Cancelled, atomic_json
+from server.sung_phrasing import _plain_take
+
+
+def voice(*line):
+    step = 0.20
+    t = np.arange(80) * step
+    values = np.zeros((3, len(t)))
+    field = SimpleNamespace(
+        t=t,
+        step=step,
+        shift=0,
+        peak=np.tile(t, (3, 1)),
+        core=values.copy(),
+        activity=values + 10,
+        novel=values + 10,
+        voiced=np.zeros((*values.shape, 20)),
+        events=[[], [], []],
+    )
+    notes, rows = [], []
+    for index, (m, start, duration) in enumerate(line):
+        key = f'e-{index}'
+        notes.append(dict(midi=m, start=start, duration=duration, id=key, origin='transcribed', velocity=0.8))
+        a, b = start * 4 * step, (start + duration) * 4 * step
+        rows.append(
+            dict(
+                noteId=key,
+                sourceIds=[str(index)],
+                wordId=None,
+                fallback=False,
+                sourceStartSeconds=a,
+                sourceEndSeconds=b,
+                scoreStartSeconds=a,
+                scoreEndSeconds=b,
+            )
+        )
+        slots = slice(round(4 * start), round(4 * (start + duration)))
+        field.core[:2, slots] = m
+        field.voiced[:2, slots] = m
+    return field, notes, rows
+
+
+@pytest.mark.parametrize('entry', ['echo', 'no-edge', 'locked', 'with-edge', 'other-singer'])
+def test_measured_boundary_after_breath(entry):
+    f, n, rows = voice((52, 0, 0.5), (57, 1, 1), (56, 2, 0.25))
+    rows[1]['sourceIds'] = ['b', 'c']
+    f.events[0] = [dict(start=0.8, end=1.21, midi=57), dict(start=1.21, end=1.6, midi=57)]
+    f.events[1] = deepcopy(f.events[0])
+    if entry == 'echo':
+        f.events[1] = []
+    if entry == 'other-singer':
+        f.events[1][1]['midi'] = 64
+    locked = {n[1]['id']} if entry == 'locked' else set()
+    curve = (np.array([0.8, 1.22, 1.57]), np.array([0.4, 0 if entry == 'no-edge' else 0.072, 0.28]))
+    before = deepcopy((n, rows))
+    after, timing = edges.recover(f, n, rows, locked, [], curve)
+    assert before == (n, rows)
+    assert _plain_take(f, after, timing)
+    if entry == 'with-edge':
+        assert [r['duration'] for r in after] == [0.5, 0.5, 0.5, 0.25]
+        assert timing[1]['sourceEndSeconds'] == timing[2]['sourceStartSeconds'] == 1.22
+        assert timing[1]['scoreEndSeconds'] == timing[2]['scoreStartSeconds'] == pytest.approx(1.20)
+    else:
+        assert (after, timing) == before
+
+
+def test_keep_a_step_within_a_vowel_but_not_a_brief_glide():
+    f, n, c = voice((61, 0.5, 1.5))
+    f.core[:2, 4:8] = 63
+    f.voiced[:2, 4:8] = 63
+    after, clocks = edges.held_landings(f, n, c, set(), [])
+    assert _plain_take(f, after, clocks)
+    assert after[0]['slurTo'] == after[1]['id'] and after[1]['midi'] == 63
+    assert len(edges.held_landings(f, n, c, {n[0]['id']}, [])[0]) == 1
+    f.voiced[1, 4:8] = 61
+    assert edges.held_landings(f, n, c, set(), []) == (n, c)
+
+
+@pytest.mark.parametrize('repeat,sustained', [(False, True), (True, False), (True, True)])
+def test_a_single_octave_outlier_cannot_decide_the_register(repeat, sustained):
+    gesture = [(55, 0, 0.25), (54, 0.25, 0.25), (61, 0.5, 1.5)]
+    f, n, c = voice(*gesture, *[(m, start + 4, d) for m, start, d in gesture])
+    for j in [1, 17] if repeat else [1]:
+        f.voiced[:2, j] = np.linspace(54, 64, 20) if sustained else [54] * 18 + [64, 54]
+    out = edges.lift_turns(f, n, c, set(), {4}, [])
+    assert [q['midi'] for q in out[1::3]] == ([64, 64] if repeat and sustained else [54, 54])
+
+
+@pytest.mark.parametrize('attack,joined', [(True, False), (False, True)])
+def test_inner_unison_in_a_continuous_run(attack, joined):
+    f, n, c = voice((68, 0, 0.25), (66, 0.25, 0.25), (66, 0.5, 0.25), (65, 0.75, 0.5))
+    f.activity[:2, 2] = 3
+    f.novel[:2, 2] = 4
+    out, times = edges.connect(f, n, c, set(), [], lambda *_: not attack)
+    assert _plain_take(f, out, times)
+    assert len(out) == (3 if joined else 4)
+    if joined:
+        assert times[1]['sourceIds'] == ['1', '2']
+
+
+def test_boundary_rejects_foreign_stem_missing_model_and_honors_cancel(tmp_path, monkeypatch):
+    (tmp_path / 'game').mkdir()
+    atomic_json(tmp_path / 'game/raw.json', {})
+    monkeypatch.setattr(edges.game, 'runtime_health', lambda: {'lyricsReady': False})
+    assert edges.measure_boundary(tmp_path, 'v', lambda: None)[0] is None
+    monkeypatch.setattr(edges.game, 'runtime_health', lambda: {'lyricsReady': True})
+    monkeypatch.setattr(edges, 'chunk_windows', lambda _: [[0, 1]])
+
+    def stub(cmd, *_):
+        path = tmp_path / 'game/phrasing/edges.json'
+        atomic_json(path, dict(audioSha256='other', referenceNotesUsed=False))
+
+    monkeypatch.setattr(edges.game, 'run_helper', stub)
+    assert edges.measure_boundary(tmp_path, 'v', lambda: None) == (None, 'source-mismatch')
+
+    def cancel():
+        raise Cancelled
+
+    with pytest.raises(Cancelled):
+        edges.measure_boundary(tmp_path, 'v', cancel)

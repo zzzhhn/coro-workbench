@@ -13,10 +13,10 @@ import math
 
 import numpy as np
 
-from . import vocal_grid
+from . import sung_edges, vocal_grid
 from .lead_recovery import _rows
 
-VERSION = 'sung-phrasing-3'
+VERSION = 'sung-phrasing-4'
 
 
 def _end(n):
@@ -1268,6 +1268,20 @@ def refine(directory, notes, clock, grid, meter, mixed, lead, report, pair, chec
     if hits.all(axis=0).mean() < 0.50:
         return
     revised, timing, proof = spell(field, notes, clock, grid, report, pair)
+    if proof and _plain_take(field, revised, timing):
+        # A score slot is not evidence of an additional attack. Resolve the
+        # singer's continuous vowel separately from its note boundaries.
+        curve, boundary = sung_edges.measure_boundary(directory, pair['stemSha256']['vocals'], check)
+        locked = _linked(revised)
+        extra = []
+        edges = sung_edges.lift_turns(field, revised, timing, locked, _common(revised), extra)
+        edges, times = sung_edges.recover(field, edges, timing, locked, extra, curve)
+        edges, times = sung_edges.held_landings(field, edges, times, locked, extra)
+        edges, times = sung_edges.connect(field, edges, times, _linked(edges) | locked, extra, _one_vowel)
+        if extra and _plain_take(field, edges, times):
+            revised, timing = edges, times
+            proof['moves'].extend(extra)
+        proof['textFreeBoundary'] = boundary
     if proof.get('moves'):
         proof.update(
             mixedContourSha256=vocal_grid.contour_digest(mixed), incoming=len(notes), outgoing=len(revised)
