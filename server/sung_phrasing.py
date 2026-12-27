@@ -16,7 +16,7 @@ import numpy as np
 from . import sung_edges, vocal_grid
 from .lead_recovery import _rows
 
-VERSION = 'sung-phrasing-4'
+VERSION = 'sung-phrasing-5'
 
 
 def _end(n):
@@ -190,8 +190,10 @@ def _one_vowel(field, first, second):
     release or a second consonant in either foreground protects the word.
     """
     attack = second['sourceStartSeconds']
-    if attack - first['sourceEndSeconds'] > 0.025:
-        return False
+    return attack - first['sourceEndSeconds'] <= 0.025 and _quiet_seam(field, attack)
+
+
+def _quiet_seam(field, attack):
     if hasattr(field, 'transients'):
         a = max(0, round((attack - 0.04) * vocal_grid.FPS))
         b = round((attack + 0.04) * vocal_grid.FPS) + 1
@@ -594,6 +596,29 @@ def _pickup(field, i, note, row):
     return tuple(map(int, pitches))
 
 
+def _continuous_approach(field, j, previous, pitch, onset):
+    """One vowel can arrive at pitch just as its spectrum changes.
+
+    Require a continuous approach over the last 80 ms and a steady arrival
+    in both contours. A decoder onset or consonant in either view wins.
+    """
+    if (
+        field.voiced.shape[2] < 8
+        or np.any(field.rawix[:2, j] >= 0)
+        or not _quiet_seam(field, onset)
+    ):
+        return False
+    direction = 1 if pitch > previous else -1
+    glide = direction * (field.voiced[:2, j - 1, -8:] - pitch)
+    steps = np.diff(glide, axis=1)
+    return bool(
+        np.all(glide[:, 0] <= -1)
+        and np.all((steps >= -0.25) & (steps <= 1))
+        and np.all(abs(glide[:, -2:]) < 0.65)
+        and np.all(abs(field.voiced[:2, j, :5] - pitch) < 0.65)
+    )
+
+
 def _inside(field, notes, clock, locked, moves, *, steady=False):
     """Recover a second vowel *within* an existing carrier, never in a rest.
 
@@ -649,6 +674,8 @@ def _inside(field, notes, clock, locked, moves, *, steady=False):
                     continue
                 repeated = left['midi'] == m and right['duration'] == 0.5
                 moving = left['midi'] != m and right['duration'] == 0.25 and shape >= 10 and attack >= 5
+                if moving and _continuous_approach(field, j, left['midi'], pitch, onset):
+                    continue
                 if not (repeated or moving):
                     continue
             elif not split and (

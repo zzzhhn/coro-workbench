@@ -464,3 +464,40 @@ def test_closing_diphthong_protects_reattacks_and_retains_the_written_release(is
         assert times[0]['sourceIds'] == ['n-0', 'n-1']
         assert times[0]['sourceEndSeconds'] == clock[1]['sourceEndSeconds']
         assert audit['moves'][0]['times'] == clock[:2]
+
+
+@pytest.mark.parametrize('offset, direction', [(0, 1), (7, -1), (-5, 1)])
+@pytest.mark.parametrize('cue', ['vowel', 'new-attack', 'consonant', 'break', 'step', 'late', 'stable'])
+def test_landing_a_scoop_does_not_invent_a_second_word(offset, direction, cue):
+    from server.sung_phrasing import _inside
+
+    m = 62 + offset
+    prev = m - 3 * direction
+    f, notes, times = single_voice(
+        [(prev, 0, 0.25), (prev, 0.25, 0.25), (m, 0.5, 0.5), (m, 1, 0.25)]
+    )
+    j = 3
+    f.activity[:2, j] = 6
+    f.rawix[:2, j] = -1
+    f.transients = np.zeros((3, 400))
+    f.voiced[:2, j - 1, -8:] = m + direction * np.linspace(-2.4, 0.2, 8)
+    if cue == 'new-attack':
+        f.rawix[1, j] = 2
+    elif cue == 'consonant':
+        f.transients[0, round(200 * f.t[j])] = 12
+    elif cue == 'break':
+        f.voiced[1, j - 1, -4] = 0
+    elif cue == 'step':
+        f.voiced[1, j - 1, -8:] = [prev] * 4 + [m] * 4
+    elif cue == 'late':
+        f.voiced[0, j - 1, -8:] = m + direction * np.linspace(-3, -1, 8)
+    elif cue == 'stable':
+        f.voiced[:2, j - 1, -8:] = m
+    moves = []
+    out, clock = _inside(f, notes, times, set(), moves)
+    if cue == 'vowel':
+        assert out == notes and clock == times and not moves
+    else:
+        assert len(out) == len(clock) == len(notes) + 1
+        assert out[3]['start'] == 0.75 and out[3]['midi'] == m
+        assert clock[3]['onsetEvidence'] == 'spectral'
