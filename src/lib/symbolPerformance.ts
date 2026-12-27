@@ -173,3 +173,80 @@ export function symbolPedalSpans(part: ScorePart, scoreEnd?: number): ScorePart[
   }
   return result;
 }
+
+/** Automation relative to the level already resolved at the attack.
+ * Interpolate on the performed clock so seeking into a held vowel or
+ * stopping a loop mid-hairpin does not restart or compress the gesture. */
+export function heldExpression(
+  part: ScorePart,
+  n: NoteEvent,
+  clock: { seconds(beat: number): number },
+  offsetSeconds: number,
+  playingSeconds: number,
+) {
+  if (!part.symbols?.length || playingSeconds <= 0) return [];
+  const staff = n.staff ?? 1;
+  const changes = part.symbols
+    .filter(
+      (m) =>
+        m.staff === staff &&
+        (m.tool === 'diminuendo' || m.tool === 'crescendo') &&
+        m.endBeat !== undefined &&
+        m.endBeat > m.beat &&
+        m.endBeat > n.start &&
+        m.beat < n.start + n.duration,
+    )
+    .sort((a, b) => a.beat - b.beat);
+  if (!changes.length) return [];
+  const attack = clock.seconds(n.start);
+  const start = attack + offsetSeconds;
+  const stop = start + playingSeconds;
+  const points: { time: number; factor: number }[] = [];
+  let factor = 1;
+  let prior = -Infinity;
+  for (const m of changes) {
+    const a = clock.seconds(m.beat);
+    const b = clock.seconds(m.endBeat!);
+    if (a < prior || b <= a) continue;
+    prior = b;
+    if (a >= stop) break;
+    const slope = m.tool === 'crescendo' ? 0.35 : -0.35;
+    const level = (t: number) => 1 + slope * Math.min(1, Math.max(0, (t - a) / (b - a)));
+    const baseline = level(attack);
+    if (b <= start) {
+      factor *= level(b) / baseline;
+      continue;
+    }
+    const first = Math.max(a, start);
+    if (!points.length && first > start) points.push({ time: 0, factor });
+    points.push({ time: first - start, factor: (factor * level(first)) / baseline });
+    const last = Math.min(stop, b);
+    factor *= level(last) / baseline;
+    points.push({ time: last - start, factor });
+  }
+  return !points.length && factor !== 1 ? [{ time: 0, factor }] : points;
+}
+
+/** A final diminuendo has a single written cut-off. Otherwise the default
+ * sampler gate releases singers earlier simply because they entered first.
+ * Only apply this on the last, unarticulated tone, never a clipped loop. */
+export function closingRelease(
+  part: ScorePart,
+  n: NoteEvent,
+  clock: { seconds(beat: number): number },
+  offsetSeconds: number,
+  playingSeconds: number,
+) {
+  const end = n.start + n.duration;
+  if (
+    n.articulation ||
+    !part.symbols?.some(
+      (m) => m.tool === 'diminuendo' && m.staff === (n.staff ?? 1) && m.endBeat === end && m.beat < end,
+    ) ||
+    part.notes.some((v) => v.midi != null && v.start >= end && (v.staff ?? 1) === (n.staff ?? 1))
+  )
+    return 0;
+  const full = clock.seconds(end) - clock.seconds(n.start);
+  if (full < 0.5 || playingSeconds + offsetSeconds < full - 0.002) return 0;
+  return Math.min(0.25, full * 0.25, playingSeconds * 0.6);
+}

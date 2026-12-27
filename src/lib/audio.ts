@@ -2,6 +2,7 @@ import type { NoteEvent, ScorePart, ScoreProject } from './types';
 import { GRACE_ATTACK, ORIGINAL_ATTACK, type PerformedNote } from './graceNotes';
 import { validateProject } from './music';
 import { noteAttackAccent, noteGateRatio, notePlaybackLevel } from './dynamics';
+import { closingRelease, heldExpression } from './symbolPerformance';
 import { performanceNotes } from './performance';
 import { scoreClock } from './scoreClock';
 import { prepareChoirLoop } from './choirSustain';
@@ -263,6 +264,7 @@ function scheduleNote(
   duration: number,
   offsetSeconds = 0,
   onset?: ReadonlyArray<{ seconds: number; cents: number }>,
+  clock?: Pick<ReturnType<typeof scoreClock>, 'seconds'>,
 ): AudioScheduledSourceNode[] {
   if (note.midi === null || duration <= 0) return [];
   const volume = notePlaybackLevel(note);
@@ -332,8 +334,9 @@ function scheduleNote(
   const gate = note.articulation === undefined || note.articulation === 'accent' ? .94 : noteGateRatio(note);
   const shape = pop ? popEnvelope(duration, gate, note) : undefined;
   const attack = shape?.attack ?? Math.min(sustained ? 0.045 : 0.005, ornamental ? duration * .2 : Infinity);
-  const hold = shape?.hold ?? Math.max(attack, duration * gate);
-  const release = shape?.release ?? (ornamental ? Math.min(.025, duration * .35) : bank === 'acoustic_grand_piano' ? 0.2 : 0.09);
+  const tail = clock && sustained && !ornamental ? closingRelease(part, note, clock, offsetSeconds, duration) : 0;
+  const hold = tail ? duration - tail : shape?.hold ?? Math.max(attack, duration * gate);
+  const release = tail || (shape?.release ?? (ornamental ? Math.min(.025, duration * .35) : bank === 'acoustic_grand_piano' ? 0.2 : 0.09));
   gain.gain.setValueAtTime(0, time);
   gain.gain.linearRampToValueAtTime(
     attackVolume,
@@ -360,8 +363,16 @@ function scheduleNote(
     }
     source.connect(formant).connect(gain);
   } else source.connect(gain);
-  gain.connect(destination);
-  source.onended = () => { formant?.disconnect(); gain.disconnect(); };
+  const expression = clock && sustained && !ornamental ? heldExpression(part, note, clock, offsetSeconds, hold) : [];
+  const contour = expression.length ? context.createGain() : undefined;
+  if (contour) {
+    gain.connect(contour).connect(destination);
+    for (const [i, point] of expression.entries()) {
+      if (i === 0) contour.gain.setValueAtTime(point.factor, time + point.time);
+      else contour.gain.linearRampToValueAtTime(point.factor, time + point.time);
+    }
+  } else gain.connect(destination);
+  source.onended = () => { formant?.disconnect(); contour?.disconnect(); gain.disconnect(); };
   const offset =
     sustained && offsetSeconds
       ? source.loopStart
@@ -777,6 +788,7 @@ export class PlaybackEngine {
           Math.max(now, time),
           Math.max(0, clock.seconds(noteEnd) - clock.seconds(start) - lateness),
           clock.seconds(start) - clock.seconds(note.start) + lateness,
+          undefined, clock,
         ),
       );
     }
@@ -999,6 +1011,7 @@ export async function renderProjectAudioBuffer(
         note,
         clock.seconds(note.start) + 0.015,
         clock.seconds(note.start + note.duration) - clock.seconds(note.start),
+        0, undefined, clock,
       );
   }
   const buffer = await context.startRendering();
@@ -1040,7 +1053,7 @@ export async function renderOnsetPreviewBuffers(project: ScoreProject, part: Sco
       const start = Math.max(from, attack);
       const length = Math.min(end, release) - start;
       const envelope = mode === 'measured' && note.id === clip.note.id ? points : undefined;
-      scheduleNote(context, gain, part, note, .015 + start - from, length, start - attack, envelope);
+      scheduleNote(context, gain, part, note, .015 + start - from, length, start - attack, envelope, clock);
     }
   }
   const [written, measured] = await Promise.all([contexts.written.startRendering(), contexts.measured.startRendering()]);
