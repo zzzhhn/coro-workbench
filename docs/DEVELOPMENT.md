@@ -373,9 +373,9 @@ For new offline audition scripts, replace only the final exclusive file write;
 keep the normal serializer, versioned file names, hashes and import checks:
 
 ```js
-import { writeExperimentBundle } from './scripts/experiment-storage.mjs';
-writeExperimentBundle(path, bytes); // same output directory as earlier .coro versions
-// For a separate delivery file: writeExperimentBundle(otherPath, bytes, { delivery: true });
+import { writeExperimentBundleAsync } from './scripts/experiment-storage.mjs';
+await writeExperimentBundleAsync(path, bytes); // same output directory as earlier .coro versions
+// For a separate delivery file: await writeExperimentBundleAsync(otherPath, bytes, { delivery: true });
 ```
 
 The writer uses Python 3 and checks up to 32 recent similarly sized sibling
