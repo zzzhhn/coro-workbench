@@ -5,7 +5,7 @@ import { recommendDraft } from '../src/lib/arrangementAdvisor';
 import { generateArrangementVersion, generateRecommendedVersion } from '../src/lib/arrangementVersions';
 import { validateProject } from '../src/lib/music';
 import { backingPickup, repeatedHarmony, stackedHarmony } from '../src/lib/recordingFigure';
-import { pulsePass, releaseTurn, writePulseChoir } from '../src/lib/recordingPulse';
+import { pulsePass, releaseTurn, sustainedUnison, writePulseChoir } from '../src/lib/recordingPulse';
 import { inspectArrangement } from '../src/lib/arrange';
 
 it('assigns a measured turnaround only while the same backing anchor and lead gap survive', () => {
@@ -351,6 +351,17 @@ it('keeps passing responses distinct from sustained, edited and chromatic crossi
   moving.duration = 0.5;
   moving.origin = 'manual';
   expect(issues()).toHaveLength(1);
+});
+
+it('keeps a pad through separate passing tones but yields to a continuous unison', () => {
+  const tone = (start: number) => ({ id: 't-' + start, midi: 64, start, duration: .5, velocity: .7 });
+  const pair = [tone(2), tone(1)];
+  expect(sustainedUnison(pair, 64, 0, 4)).toBeUndefined();
+  expect(sustainedUnison([...pair, { ...tone(1.5), vocalDelivery: 'spoken' }], 64, 0, 4)).toBeUndefined();
+  expect(sustainedUnison([...pair, tone(1.5)], 64, 0, 4)).toEqual({ start: 1, end: 2.5 });
+  expect(sustainedUnison([...pair, tone(1.5)], 64, 2, 3)).toBeUndefined();
+  expect(sustainedUnison([tone(4), tone(4.5), ...pair], 64, 0, 4.75)).toEqual({ start: 4, end: 4.75 });
+  expect(pair[0].start).toBe(2);
 });
 
 it.each([0, 1])('keeps a tenor below a low alto during a divided answer (%i)', (shift) => {

@@ -162,6 +162,23 @@ export function vocalPulse(source: ScoreProject, lead: ScorePart, bass: ScorePar
 }
 
 type Pitch = NoteEvent & { midi: number };
+
+// Several passing syllables over a held chord need not break the pad.
+// Only one continuous stretch of the same pitch can ask for a breath.
+export function sustainedUnison(lead: NoteEvent[], midi: number, start: number, stop: number) {
+  const matching = lead
+    .filter(n => hasPitch(n) && n.midi === midi && overlap(n, start, stop) > 0)
+    .sort((a, b) => a.start - b.start);
+  let span: { start: number; end: number } | undefined;
+  let longest: typeof span;
+  for (const n of matching) {
+    const end = Math.min(stop, ends(n));
+    if (span && n.start <= span.end) span.end = Math.max(span.end, end);
+    else span = { start: Math.max(n.start, start), end };
+    if (!longest || span.end - span.start > longest.end - longest.start) longest = span;
+  }
+  return longest && longest.end - longest.start >= .75 ? longest : undefined;
+}
 const section = ['S', 'A', 'T'] as const;
 const targets = [71, 64, 56];
 const range = (p: ScoreProject, v: ScorePart, i: number) =>
@@ -970,12 +987,12 @@ function revoice(
         if (changesQuality && at < start + 2 && stop > start + 2 && pc(midi - shift) === chord.tones[1]) {
           duration = start + 2 - at;
         }
-        if (exposed && doubled(midi) >= .75) {
+        const block = exposed && sustainedUnison(active, midi, at, at + duration);
+        if (block) {
           // If the chord has no better inversion, let the moving singer
           // take over. Keep a real sung phrase on one side of the breath.
-          const same = [...active, ...responses[soloist]].filter(n => n.midi === midi && overlap(n, at, at + duration) > 0);
-          const before = Math.floor(Math.min(...same.map(n => n.start)) * 4) / 4 - at;
-          const resume = Math.ceil(Math.max(...same.map(ends)) * 4) / 4;
+          const before = Math.floor(block.start * 4) / 4 - at;
+          const resume = Math.ceil(block.end * 4) / 4;
           if (before >= 1 && before >= at + duration - resume) duration = before;
           else if (at + duration - resume >= 1) {
             duration = at + duration - resume;
