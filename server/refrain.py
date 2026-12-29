@@ -1,18 +1,22 @@
 """Reconcile a foreground/background switch across two sung statements.
 
-The backing stem can corroborate attacks, but never supplies notes. Each
-occurrence uses its own mix pitch, timing, articulation and breaths.
+Each occurrence uses its own pitch, timing, articulation and breaths.
+The partner decoder can separate overlapping attacks only with local
+mixed-vocal evidence and a separately sung rhythmic witness.
 """
 from bisect import bisect_left
 from collections import defaultdict
 
 import numpy as np
 
-from .lead_recovery import _rows, _rms
+from .lead_recovery import _empty_runs, _rows, _rms
 from .backing_spectrum import BASE, TOP, pitch_at, sustained_100hz
 
 VERSION = 'refrain-switch-1'
 OVERLAP_VERSION = 'overlapping-refrain-1'
+RELAY_VERSION = 'held-vowel-relay-2'
+ECHO_VERSION = 'vocal-echo-1'
+CALL_VERSION = 'ensemble-call-1'
 
 
 def _matches(rows, events, tolerance):
@@ -295,11 +299,11 @@ def _keep_articulation(current, line, backing, isolated):
     return result
 
 
-def _splice(current, line):
+def _splice(current, line, *, allow_gap=False):
     # Boundary events must be wholly on one side in both clocks. Never crop a
     # held note at the splice just to make two paths fit.
     a, b = line[0], line[-1]
-    before, after, displaced = [], [], []
+    before, after, displaced, answers = [], [], [], []
     for row in current:
         if row['end'] <= a['start']+.001 and row['stop'] <= a['note']['start']+1e-6:
             before.append(row)
@@ -307,13 +311,18 @@ def _splice(current, line):
             after.append(row)
         elif (row['start'] < a['start']-.065 or row['end'] > b['end']+.065
               or row['note']['start'] < a['note']['start']-.125 or row['stop'] > b['stop']+.125
-              or row['note'].get('vocalDelivery') == 'spoken'):
+              or row['note'].get('locked') or row['note'].get('vocalDelivery') == 'spoken'):
             return None
+        elif allow_gap and not any(n['start'] < row['end']-.001 and n['end'] > row['start']+.001
+                                   for n in line):
+            # A local solo attack in a rest is still the soloist's, even
+            # when the surrounding refrain has passed into the doubles.
+            answers.append(row)
         else:
             displaced.append(row)
-    if not displaced or displaced == line:
+    if (not displaced and not allow_gap) or displaced == line:
         return None
-    combined = before + line + after
+    combined = before + (sorted(line + answers, key=lambda r: r['start']) if answers else line) + after
     if any(b['start'] < a['end']-.001 or b['note']['start'] < a['stop']-1e-6
            for a, b in zip(combined, combined[1:])):
         return None
@@ -324,14 +333,400 @@ def _splice(current, line):
     return combined, displaced
 
 
+def _carried(rows, isolated, backing, contour, solo, partner, lead, vocal, recording, beat):
+    """A lead can pass to a stack of doubles at the end of a held vowel.
+
+    In this case neither repeat need survive in the isolated lead. Require
+    the same solo approach, an independently decoded moving phrase in both
+    returns, and agreement with each local *mixed* performance. The other
+    return is a witness, never a source of notes or timing.
+    """
+    groups = []
+    for event in backing:
+        if event['end'] - event['start'] < .10:
+            continue
+        if not groups or event['start'] - groups[-1][-1]['end'] > 2*beat:
+            groups.append([])
+        groups[-1].append(event)
+    groups = [group for group in groups if len(group) >= 8 and group[-1]['end']-group[0]['start'] >= 4*beat]
+    if len(groups) < 2:
+        return
+    # Contour frame rates can differ. Measure all durations on the same
+    # 10 ms clock as the envelopes; never extrapolate a clipped branch.
+    t = np.arange(len(vocal)) / 100
+    mix, foreground, guide = (pitch_at(track, t) for track in (contour, solo, partner))
+    starts = [r['start'] for r in rows]
+    front = _matches(rows, [x for x in isolated if x['note'].get('vocalDelivery') != 'spoken'], .065)
+    phrases = []
+    for group in groups:
+        a, b = group[0]['start'], group[-1]['end']
+        if any(track['time'][0] > a+.015 or track['time'][-1] < b-.015
+               for track in (contour, solo, partner)):
+            continue
+        i, j = bisect_left(starts, a-.065), bisect_left(starts, b-.05)
+        line = rows[i:j]
+        if (len(line) < 8 or abs(line[0]['start']-a) > .065 or abs(line[-1]['end']-b) > beat/2
+                or any(n['note'].get('vocalDelivery') == 'spoken' for n in line)
+                or any(y['start']-x['end'] > 2*beat for x, y in zip(line, line[1:]))):
+            continue
+        level = _rms(vocal, a, b)
+        if (level < max(1e-4, .3*_rms(recording, a, b)) or _rms(lead, a, b) > .55*level):
+            continue
+        # Must come straight off a genuinely foregrounded, sustained pitch.
+        # A short pickup or fill may separate the two on one of the returns.
+        cue = None
+        for k in range(i-1, -1, -1):
+            r = rows[k]
+            if a-r['end'] > 1.5*beat or r['note'].get('vocalDelivery') == 'spoken':
+                break
+            if (k in front and r['end']-r['start'] >= 1.5*beat and (r['midi']-line[0]['midi']) % 12 == 0
+                    and _rms(lead, r['start'], r['end']) >= max(1e-4, .45*_rms(vocal, r['start'], r['end']))):
+                lo, hi = np.searchsorted(t, (r['start'], r['end']))
+                if hi > lo and np.mean(np.abs(foreground[lo:hi]-r['midi']) <= .8) >= .5:
+                    cue = r
+                    break
+        if not cue:
+            continue
+        attacks = _matches(line, group, .065)
+        clear = 0
+        for k in attacks:
+            r = line[k]
+            lo, hi = np.searchsorted(t, (r['start'], r['end']))
+            # Stacked octaves alternate as the loudest f0. Require some
+            # continuous support for the measured class on both contours.
+            same = (np.abs((mix[lo:hi]-r['midi']+6) % 12-6) <= .8) & (
+                np.abs((guide[lo:hi]-r['midi']+6) % 12-6) <= .8)
+            if hi-lo >= 6 and same.mean() >= .35 and sustained_100hz(same, .05):
+                clear += 1
+        if clear >= .5*len(line):
+            phrases.append((line, cue, group, clear/len(line)))
+
+    for line, cue, group, confidence in phrases:
+        for other, initial, repeat, support in phrases:
+            if group is repeat or cue['midi'] != initial['midi'] or max(confidence, support) < .7:
+                continue
+            shift = other[0]['start']-line[0]['start']
+            separation = round(shift/(4*beat))*4*beat
+            if (abs(separation) < 8*beat or abs(shift-separation) > .20*beat
+                    or abs(initial['start']-cue['start']-separation) > .25*beat):
+                continue
+            hits = _matches(group, [dict(start=r['start']-separation, midi=r['midi']) for r in repeat],
+                            min(.13, .22*beat))
+            if len(hits) >= max(6, .6*max(len(group), len(repeat))) and len({group[h]['midi']%12 for h in hits}) >= 3:
+                yield line, other[0]['start'], cue
+                break
+
+
+def _relay_entry(current, line, cue):
+    """Preserve a different singer's pickup, never shorten the cue itself."""
+    pickup = next((n for n in current if n['start'] < line[0]['start']-.065 < n['end']
+                   and n['end'] > line[0]['start']+.001), None)
+    if not pickup or (pickup['midi']-cue['midi']) % 12 == 0 or pickup['note'].get('vocalDelivery') == 'spoken':
+        return line, _splice(current, line, allow_gap=True)
+    # Wait at most through the opening of the first bar. A held counterline
+    # across a whole bar is a different musical decision, not a pickup.
+    start = line[0]['note']['start']
+    for i, row in enumerate(line):
+        if row['note']['start'] >= start+4 or len(line)-i < 8:
+            break
+        if row['start'] < pickup['end']-.001 or row['note']['start'] < pickup['stop']-1e-6:
+            continue
+        result = _splice(current, line[i:], allow_gap=True)
+        if result:
+            return line[i:], result
+    return line, None
+
+
+def _covered_entry(rows, current, line, resume, witness, backing, mix, partner, beat):
+    """Recover a refrain under a pickup, only up to the safe rejoin.
+
+    The previous singer's ad lib and the tune can be simultaneous. Keep
+    the pickup only where it has its own complete, unsplit mixed gate.
+    Neither the earlier rendition nor the separator alone can add a note.
+    """
+    first, last = line[0], resume[0]
+    a, b = first['start'], last['start']
+    i = rows.index(first)
+    if not i or b <= a or 'scoreStartSeconds' not in first['clock']:
+        return
+    pickup = rows[i-1]
+    if (pickup['note'].get('vocalDelivery') or pickup['end'] < a-.035
+            or pickup['stop'] != first['note']['start'] or a-pickup['start'] > beat
+            or not any(abs(r['start']-pickup['start']) < .05 and r['midi'] == pickup['midi']
+                       and r['end'] > a+.05 for r in current)):
+        return
+    for r in [pickup] + line[:-len(resume)]:
+        if any(r['note'].get(k) for k in ('locked', 'tuplet', 'sourceTuplet', 'slurTo', 'ornament', 'graceBefore')):
+            return
+    gates = [(j, r) for j, r in enumerate(backing) if a-.035 <= r['start'] < b-.035]
+    attacks = [r for _, r in gates]
+    if (len(gates) < 3 or len({r['midi'] % 12 for r in attacks}) < 2
+            or abs(attacks[0]['start']-a) > .035 or abs(attacks[-1]['end']-b) > .035
+            or any(abs(x['end']-y['start']) > .035 for x, y in zip(attacks, attacks[1:]))):
+        return
+    shift = round((a-witness)/(4*beat))*4*beat
+    peers = [dict(start=r['start']+shift, midi=r['midi']) for r in rows
+             if witness-.001 <= r['start'] < b-shift-.04 and not r['note'].get('vocalDelivery')]
+    if len(_matches(attacks, peers, min(.12*beat, .08))) != len(gates):
+        return
+    origin = first['clock']['scoreStartSeconds'] - beat*first['note']['start']
+    grid = [first['note']['start']] + [
+        round(4*(r['start']-origin)/beat)/4 for r in attacks[1:]] + [last['note']['start']]
+    bridge = [pickup]
+    for idx, (j, event) in enumerate(gates):
+        start = a if not idx else event['start']
+        end = b if idx+1 == len(gates) else attacks[idx+1]['start']
+        pitch = event['midi']
+        left, right = grid[idx:idx+2]
+        if (end-start < .10 or right <= left or not BASE <= pitch <= TOP
+                or abs(origin+beat*left-start) > .14*beat):
+            return
+        t = np.arange(start, end, .01)
+        local = np.abs(pitch_at(partner, t)-pitch) <= .8
+        both = local & (np.abs(pitch_at(mix, t)-pitch) <= .8)
+        if local.mean() < .4 or not sustained_100hz(both, .05):
+            return
+        carriers = [r for r in line if r['start'] < end-.035 and r['end'] > start+.035]
+        if not carriers:
+            return
+        key = f'relay-{j}'
+        sources = [s for r in carriers for s in r['clock']['sourceIds']] + [f'backing-{j}']
+        note = dict(id=key, start=left, duration=right-left, midi=pitch, origin='transcribed',
+                    velocity=carriers[0]['note'].get('velocity', .7))
+        clock = dict(noteId=key, sourceIds=sources, sourceStartSeconds=start, sourceEndSeconds=end,
+                     scoreStartSeconds=origin+beat*left, scoreEndSeconds=origin+beat*right, fallback=False)
+        bridge.append(dict(note=note, clock=clock, start=start, end=end, midi=pitch, stop=right,
+                           pairedAttack=True))
+    restored = bridge + resume
+    result = _splice(current, restored, allow_gap=True)
+    if result:
+        return restored, result
+
+
+def _wide_pitch(path, start, end, midi):
+    """A local peak on both the centre and sides of the pre-split vocal.
+
+    Only read short disputed gates. A centred ad lib alone cannot satisfy
+    this check, nor can a strong harmonic one octave above the target.
+    """
+    import math
+    import soundfile as sf
+    from scipy.signal import resample_poly
+    from .backing_spectrum import RATE, FPS, _spectrum
+
+    if (not path or path.is_symlink() or not path.is_file()
+            or not BASE <= midi <= TOP or not .12 <= end-start <= 1.5):
+        return False
+    try:
+        with sf.SoundFile(path) as stream:
+            rate = stream.samplerate
+            if stream.channels != 2 or end*rate > len(stream):
+                return False
+            origin = max(0., start-.1)
+            stream.seek(round(origin*rate))
+            stereo = stream.read(round((end+.1-origin)*rate), dtype='float32')
+        factor = math.gcd(RATE, rate)
+        left, right = resample_poly(stereo, RATE//factor, rate//factor, axis=0).T
+        a, b = round((start-origin)*FPS), round((end-origin)*FPS)
+        for signal in ((left+right)*.5, (left-right)*.5):
+            peaks = _spectrum(signal, lambda: None)[a:b]
+            if len(peaks) < 3 or peaks[:, midi-BASE].sum() < max(.5, .45*peaks.max(axis=1).sum()):
+                return False
+    except (RuntimeError, ValueError, OSError):
+        return False
+    return True
+
+
+def _relay_crossings(line, rows, witness, start, backing, solo, partner, beat, path):
+    """Resolve isolated disagreements inside a proven shared refrain.
+
+    Require a different performance at this beat, and the current vocal
+    before AND after separation. Do not transfer durations from the repeat.
+    """
+    shift = round((start-witness)/(4*beat))*4*beat
+    out = []
+    skip = -1
+    for i, r in enumerate(line):
+        if i == skip:
+            continue
+        out.append(r)
+        if not i or i+1 == len(line) or r['start'] < start or r.get('pairedAttack'):
+            continue
+        left, right = line[i-1], line[i+1]
+        if any(n['note'].get(k) for n in (left, r, right) for k in
+               ('locked', 'vocalDelivery', 'slurTo', 'sourceTuplet', 'tuplet', 'graceBefore', 'ornament')):
+            continue
+        peers = [p for p in rows if abs(p['start']+shift-r['start']) < .16*beat
+                 and not p['note'].get('vocalDelivery')]
+        if len(peers) != 1 or not 1 <= abs(peers[0]['midi']-r['midi']) <= 7:
+            continue
+        target = peers[0]['midi']
+        a, b = r['start'], r['end']
+        # A different note between two repeated syllables can belong to
+        # the double. Check the whole intervening gate in the foreground.
+        if (left['midi'] == target == right['midi'] and left['stop'] == r['note']['start']
+                and r['stop'] == right['note']['start'] and abs(peers[0]['end']+shift-b) < .12*beat):
+            t = np.arange(a, b, .01)
+            agrees = abs(pitch_at(solo, t)-target) < .7
+            if (agrees.mean() >= .65 and sustained_100hz(agrees, .08)
+                    and _wide_pitch(path, a, b, target)):
+                out[-1] = dict(r, midi=target, note=dict(r['note'], midi=target),
+                               beforeCrossingMidi=r['midi'], pairedAttack=True)
+        # A single sustained landing can run under several ad-lib gates.
+        # Keep complete gate boundaries in both clocks, including the rest.
+        if (peers[0]['note']['duration'] < .75 or right['midi'] != r['midi']
+                or r['stop'] != right['note']['start'] or right.get('pairedAttack')
+                or right['stop'] - r['note']['start'] > 1 or 'scoreEndSeconds' not in right['clock']):
+            continue
+        hits = [(j, g) for j, g in enumerate(backing) if g['midi'] == target
+                and abs(g['start']-a) < .16*beat and abs(g['end']-right['end']) < .16*beat]
+        if len(hits) != 1:
+            continue
+        j, g = hits[0]
+        t = np.arange(g['start'], g['end'], .01)
+        on_note = abs(pitch_at(partner, t)-target) < .7
+        if (on_note.mean() < .6 or not sustained_100hz(on_note, .12)
+                or not sustained_100hz(abs(pitch_at(solo, t)-r['midi']) < .7, .06)
+                or not _wide_pitch(path, g['start'], g['end'], target)):
+            continue
+        note = dict(r['note'], midi=target, duration=right['stop']-r['note']['start'])
+        clock = dict(r['clock'], sourceEndSeconds=min(right['end'], g['end']),
+                     scoreEndSeconds=right['clock']['scoreEndSeconds'],
+                     sourceIds=r['clock']['sourceIds'] + right['clock']['sourceIds'] + [f'backing-{j}'])
+        out[-1] = dict(r, midi=target, note=note, clock=clock, stop=right['stop'],
+                       end=clock['sourceEndSeconds'], beforeCrossingMidi=r['midi'], pairedAttack=True)
+        skip = i+1
+    return out
+
+
+def _echoes(rows, current, isolated, backing, mix, solo, partner, lead, vocal, recording, beat):
+    """Two distinct statements of a sung call followed by detached echoes.
+
+    A delay can be present in the mix but almost absent from the centre
+    stem. Transcribe only audible repetitions. In particular, do not keep
+    counting after a fade and do not turn a sustained pad into a response.
+    """
+    keys = {r['note']['id'] for r in rows}
+    guides = _matches(rows, backing, .065)
+    front = _matches(current, isolated, .065)
+    if len(guides) < 4 or len(front) < 2:
+        return
+    answers = []
+    ends = [r['end'] for r in current]
+
+    def heard(row, other):
+        a, b = row['start'], row['end']
+        if any(c['time'][0] > a+.015 or c['time'][-1] < b-.015 for c in (mix, other)):
+            return False
+        t = np.arange(a, b, .01)
+        def agrees(c):
+            return abs(pitch_at(c, t) - row['midi']) < .8
+        witness = agrees(mix) & agrees(other)
+        return witness.mean() >= .45 and sustained_100hz(witness, .06)
+
+    for run in _empty_runs(rows, current, keys, 1.5*beat):
+        if len(run) < 2:
+            continue
+        first = rows[run[0]]
+        i = bisect_left(ends, first['start']+.001)-1
+        if i < 1 or i not in front or i-1 not in front:
+            continue
+        cue, approach = current[i], current[i-1]
+        gap = first['start']-cue['start']
+        if (not .5*beat <= gap <= 1.5*beat or cue['start']-approach['end'] > beat
+                or approach['midi'] == cue['midi'] or cue['note'].get('vocalDelivery')
+                or approach['note'].get('vocalDelivery') or cue['stop'] >= first['note']['start']
+                or _rms(lead, cue['start'], cue['end']) < .5*_rms(vocal, cue['start'], cue['end'])
+                or not heard(cue, solo)):
+            continue
+        echoes = []
+        for index in run:
+            r = rows[index]
+            a, b = r['start'], r['end']
+            level = _rms(vocal, a, b)
+            if (index not in guides or r['midi'] != cue['midi'] or r['note'].get('slurTo')
+                    or not .08 <= b-a <= .8*gap or level < max(1e-4, .1*_rms(recording, a, b))
+                    or _rms(lead, a, b) > .25*level or not heard(r, partner)
+                    or abs(a-cue['start']-(len(echoes)+1)*gap) > min(.12, .18*gap)):
+                break
+            echoes.append(r)
+        if len(echoes) >= 2:
+            answers.append((cue, approach, gap, echoes))
+    for cue, approach, gap, line in answers:
+        for other, initial, step, _ in answers:
+            distance = abs(other['start']-cue['start'])/beat
+            if (distance >= 4 and abs(distance-4*round(distance/4)) < .2 and abs(gap-step) < .15*beat
+                    and cue['midi'] == other['midi'] and approach['midi'] == initial['midi']):
+                yield line, other['start'], cue, approach
+                break
+
+
+def _ensemble_calls(rows, current, backing, cues, mix, partner, lead, vocal, recording, beat):
+    """Look before each answered call for an exposed group statement.
+
+    Both decoders must hear its own notes. Require the same entrance and
+    landing relative to another call, and an earlier solo rendition. A
+    different passing note or chord voicing remains local to the group.
+    """
+    guides = _matches(rows, backing, .065)
+    keys = {r['note']['id'] for r in rows}
+    entries = []
+    for run in _empty_runs(rows, current, keys, .35*beat):
+        if not 2 <= len(run) <= 6 or not guides.issuperset(run):
+            continue
+        line = [rows[i] for i in run]
+        head, tail = line[0], line[-1]
+        cue = next((c for c in cues if 0 <= c['start'] - tail['end'] <= beat), None)
+        if not cue or not beat <= tail['end'] - head['start'] <= 4*beat:
+            continue
+        if len({r['midi'] for r in line}) < 2 or any(r['note'].get('slurTo') or
+                _rms(lead, r['start'], r['end']) > .2 * _rms(vocal, r['start'], r['end']) or
+                _rms(vocal, r['start'], r['end']) < max(1e-4, .15 * _rms(recording, r['start'], r['end']))
+                for r in line):
+            continue
+        times = np.arange(tail['start'], tail['end'], .01)
+        def on_key(c):
+            return abs((pitch_at(c, times)-tail['midi']+6)%12-6) < .65
+        if sustained_100hz(on_key(mix) & on_key(partner), .13):
+            entries.append((line, cue))
+    for line, cue in entries:
+        for other, answer in entries:
+            if other is line or other[-1]['midi'] != line[-1]['midi']:
+                continue
+            offset = cue['start'] - answer['start']
+            if any(abs(line[i]['start'] - other[i]['start'] - offset) > .18*beat for i in (0, -1)):
+                continue
+            example = max((line, other), key=len)
+            if len(example) >= 3 and any(all(
+                    not n['note'].get('vocalDelivery') and n['midi'] == r['midi'] and
+                    abs(n['note']['start'] - start['note']['start'] - r['note']['start'] + example[0]['note']['start']) < .125
+                    for n, r in zip(current[i:i+len(example)], example))
+                    for i, start in enumerate(current) if start['start'] < min(line[0]['start'],other[0]['start'])-4*beat
+                    and i+len(example) <= len(current)):
+                yield line, other[0]['start'], cue
+                break
+
+
+def _receipt(method, line, witness, displaced):
+    return dict(method=method, startSeconds=line[0]['start'], endSeconds=line[-1]['end'],
+                witnessSeconds=witness,
+                displaced=[dict(note=r['note'], timing=r['clock']) for r in displaced],
+                events=[dict(noteId=r['note']['id'], midi=r['midi'], startBeat=r['note']['start'],
+                             endBeat=r['stop'], startSeconds=r['start'], endSeconds=r['end'],
+                             sourceIds=r['clock']['sourceIds'],
+                             **({'pairedAttack': True} if r.get('pairedAttack') else {}),
+                             **({'beforeCrossingMidi': r['beforeCrossingMidi']}
+                                if 'beforeCrossingMidi' in r else {})) for r in line])
+
+
 def reconcile_refrain(mixed, selected, isolated, backing, contour, lead, vocal, recording, beat,
-                      *, protected=frozenset(), isolated_contour=None, backing_contour=None):
+                      *, protected=frozenset(), isolated_contour=None, backing_contour=None, stereo_path=None):
     """Return the unchanged inputs unless both clocks and both statements agree."""
     unchanged = (*selected, [])
     if not contour or not backing or not 0 < beat <= 3:
         return unchanged
     rows, current, alt = _rows(mixed), _rows(selected), _rows(isolated)
-    if (not rows or not current or not alt or any(r['note'].get('tieTo') or r['note'].get('lyric')
+    if (not rows or not current or not alt or any(r['note'].get('tieTo') or r['note'].get('locked') or r['note'].get('lyric')
                                                  for r in rows+current)):
         return unchanged
     blocks = _blocks(rows, alt, backing, contour, lead, vocal, recording, beat)
@@ -377,12 +772,43 @@ def reconcile_refrain(mixed, selected, isolated, backing, contour, lead, vocal, 
                 current = [updates.get(r['note']['id'], r) for r in current]
                 line = [updates.get(r['note']['id'], r) for r in line]
         used.update(range(begin, end))
-        changes.append(dict(method=method, startSeconds=line[0]['start'], endSeconds=line[-1]['end'],
-                            witnessSeconds=blocks[partner]['line'][0]['start'],
-                            displaced=[dict(note=r['note'], timing=r['clock']) for r in displaced],
-                            events=[dict(noteId=r['note']['id'], midi=r['midi'], startBeat=r['note']['start'],
-                                         endBeat=r['stop'], startSeconds=r['start'], endSeconds=r['end'],
-                                         sourceIds=r['clock']['sourceIds'],
-                                         **({'beforeCrossingMidi': r['beforeCrossingMidi']}
-                                            if 'beforeCrossingMidi' in r else {})) for r in line]))
+        changes.append(_receipt(method, line, blocks[partner]['line'][0]['start'], displaced))
+    if blocks and backing_contour and isolated_contour:
+        for line, witness, cue in _carried(rows, alt, backing, contour, isolated_contour, backing_contour,
+                                           lead, vocal, recording, beat):
+            if any(r['note']['id'] in protected or int(r['note']['start']//4) in used for r in line):
+                continue
+            full = line
+            line, result = _relay_entry(current, line, cue)
+            if result and len(line) < len(full):
+                entry = _covered_entry(rows, current, full, line, witness, backing, contour, backing_contour, beat)
+                if entry and all(r['note']['id'] not in protected for r in entry[0]+entry[1][1]):
+                    line, result = entry
+            if not result or any(r['note']['id'] in protected for r in result[1]):
+                continue
+            if stereo_path:
+                refined = _relay_crossings(line, rows, witness, full[0]['start'], backing, isolated_contour,
+                                           backing_contour, beat, stereo_path)
+                if refined != line:
+                    checked = _splice(current, refined, allow_gap=True)
+                    if checked and all(r['note']['id'] not in protected for r in checked[1]):
+                        result, line = checked, refined
+            current, displaced = result
+            used.update(int(r['note']['start']//4) for r in line)
+            changes.append(_receipt(RELAY_VERSION, line, witness, displaced) | {'cueSeconds': cue['start']})
+        cues = []
+        for line, witness, cue, approach in _echoes(rows, current, alt, backing, contour, isolated_contour,
+                                           backing_contour, lead, vocal, recording, beat):
+            result = _splice(current, line, allow_gap=True)
+            if result and not result[1] and all(r['note']['id'] not in protected for r in line):
+                current = result[0]
+                changes.append(_receipt(ECHO_VERSION, line, witness, []) | {'cueSeconds': cue['start']})
+                cues.append(approach)
+        if len(cues) >= 2:
+            for line, witness, cue in _ensemble_calls(rows, current, backing, cues, contour, backing_contour,
+                                                       lead, vocal, recording, beat):
+                result = _splice(current, line, allow_gap=True)
+                if result and not result[1] and all(r['note']['id'] not in protected for r in line):
+                    current = result[0]
+                    changes.append(_receipt(CALL_VERSION, line, witness, []) | {'cueSeconds': cue['start']})
     return [r['note'] for r in current], [r['clock'] for r in current], changes

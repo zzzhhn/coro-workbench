@@ -1,5 +1,6 @@
 import { inspectArrangement } from './arrange';
 import { hasPitch } from './vocalDelivery';
+import { isBaritone } from './sectionUnison';
 import { listeningWindow, sounding } from './arrangementAdvisor';
 import { beatsPerBar, newId, validateProject } from './music';
 import type { ArrangementFeedback, ChoirVoice, NoteEvent, ScorePart, ScoreProject } from './types';
@@ -51,7 +52,8 @@ export function fitRanges(project: ScoreProject) {
   const bar = beatsPerBar(project);
   for (const part of project.parts) {
     const key =
-      part.role === 'lead' ? 'Solo' : (part.id.match(/^voice-([satb])2?$/)?.[1].toUpperCase() as ChoirVoice);
+      part.role === 'lead' ? 'Solo' : isBaritone(part) ? 'Bar' :
+        (part.id.match(/^voice-([satb])2?$/)?.[1].toUpperCase() as ChoirVoice);
     const range = meta.options.ensemble.ranges[key];
     if (!range) continue;
     part.range = [...range];

@@ -471,6 +471,29 @@ def test_follow_the_singer_across_note_boundaries_without_extending_the_pad(spli
         assert evidence['pairs'][0]['guide']['id'] == ('p1' if split == 'detuning' else 'p0')
 
 
+@pytest.mark.parametrize('late', [True, False])
+@pytest.mark.parametrize('upper', [True, False])
+def test_later_octave_pair_does_not_own_previous_attack(late, upper):
+    from server.vocal_registers import _regions
+    data = np.ones((50, 1, 6), dtype=bool)
+    data[:, 0, 4] = upper
+    data[:12, 0, :4] = False
+    if late:
+        # Most of the preceding note still has centre support, but only
+        # after its attack. There is no evidence of a duet until note two.
+        data[:3, 0, 5] = False
+    main, pad = (52, 40) if upper else (40, 52)
+    notes = [dict(id=str(i), midi=pad, start=i, duration=d, origin='transcribed')
+             for i, d in enumerate((1, 3))]
+    timing = [dict(noteId=n['id'], sourceStartSeconds=n['start']/2,
+                   sourceEndSeconds=(n['start']+n['duration'])/2) for n in notes]
+    guide = [dict(BACKING[0], start=1, midi=pad)]
+    result, audit = reconcile(notes, timing, dict(GRID, offsetSeconds=0), _regions(data), guide)
+    assert [n['midi'] for n in result] == [pad if late else main, main]
+    assert audit['pairs'][0]['anchors'] == ['1']
+    assert [n['midi'] for n in notes] == [pad, pad]
+
+
 @pytest.mark.parametrize('barrier', ['gap', 'manual', 'spoken', 'other', 'opposite', 'no centre'])
 def test_a_local_register_decision_does_not_rewrite_the_next_phrase(barrier):
     from server.vocal_registers import _regions

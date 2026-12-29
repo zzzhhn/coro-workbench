@@ -15,7 +15,7 @@ VERSION = 'ensemble-colours-1'
 
 
 def measure(spectra, grid, beats, check):
-    if not spectra or not 70 <= grid['bpm'] <= 165:
+    if not spectra or not 50 <= grid['bpm'] <= 165:
         return []
     size = min(map(len, spectra.values()))
     if size < FPS:
@@ -50,7 +50,7 @@ def measure(spectra, grid, beats, check):
     return windows
 
 
-def bind(project, windows):
+def bind(project, windows, strokes=None, keyboard=None):
     """An edit or a moved pickup invalidates the local cue, including rests."""
     part = next((v for v in project['parts'] if v['id'] == 'bass'), None)
     if not windows or not part:
@@ -68,8 +68,13 @@ def bind(project, windows):
         anchors = [{k: n[k] for k in ('id', 'start', 'duration', 'midi', 'velocity')}
                    for n in part['notes'] if here(n)]
         chords = [deepcopy(c) for c in project['chords'] if here(c)]
-        if anchors:
-            bars.append(dict(start=a, bass=anchors, chords=chords, pitches=pitches))
+        if anchors or (keyboard and a in keyboard):
+            entry = dict(start=a, bass=anchors, chords=chords, pitches=deepcopy(pitches))
+            if strokes and a in strokes:
+                entry['strum'] = deepcopy(strokes[a])
+            if keyboard and a in keyboard:
+                entry['piano'] = deepcopy(keyboard[a])
+            bars.append(entry)
     if len(bars) >= 2:
         analysis['ensembleColours'] = dict(version=VERSION, partId=part['id'], bpm=grid['bpm'],
                                             offsetSeconds=grid['offsetSeconds'], bars=bars)

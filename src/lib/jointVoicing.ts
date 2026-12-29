@@ -12,7 +12,7 @@ interface Piece { note: NoteEvent; original: number; start: number; end: number 
 interface State { cost: number; current: Array<number | null>; last: Array<number | null>; path: Array<Array<number | null>> }
 
 function bassClass(chord: ChordEvent) {
-  const slash = chord.symbol.split('/')[1]?.match(/^([A-G])([b#]?)/);
+  const slash = chord.symbol.match(/\/([A-G])([b#]?)$/);
   if (slash) return pc(({ C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }[slash[1]] ?? 0) + (slash[2] === '#' ? 1 : slash[2] === 'b' ? -1 : 0));
   return pc(chord.pitches[0]);
 }

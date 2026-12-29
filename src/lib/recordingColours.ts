@@ -17,6 +17,21 @@ const sameChord = (c: ChordEvent, ref?: ChordEvent) =>
   c.pitches.length === ref.pitches.length &&
   c.pitches.every((m, j) => ref.pitches[j] === m);
 
+function currentKeys(bar: Colour, origin: number, beat: number) {
+  const p = bar.piano;
+  if (p?.version !== 'keyboard-gestures-1' || !Array.isArray(p.keys) || p.keys.length !== 8) return false;
+  return p.keys.every((cell, i) => {
+    const at = origin + beat * (bar.start + i / 2);
+    return Array.isArray(cell) && cell.length <= 8 && cell.every((item, j) => {
+      if (!Array.isArray(item) || item.length !== 3) return false;
+      const [key, w, ms] = item;
+      return Number.isInteger(key) && key >= 36 && key <= 88 && Number.isInteger(w) && w > 0 &&
+        (j ? w <= cell[j - 1][1] && !cell.slice(0, j).some(([m]) => m === key) : w === 100) &&
+        (ms === null || (Number.isInteger(ms) && ms >= 0 && Math.abs(ms / 1000 - at) < .18 * beat + .04));
+    });
+  });
+}
+
 /** The observations belong to this bass and this chord clock, before any
  * arrangement transposition. Invalidate a local rest as well as a changed note. */
 export function currentColours(source: ScoreProject, bass: ScorePart) {
@@ -68,7 +83,7 @@ export function currentColours(source: ScoreProject, bass: ScorePart) {
       ) ||
       !pitches.some((row) => row.length >= 3) ||
       !vocalAnchorsMatch(bass.notes, bar.bass, start, start + 4) ||
-      !bar.bass.length
+      (!bar.bass.length && !currentKeys(bar,grid.offsetSeconds,60/grid.bpm))
     )
       continue;
     if (
@@ -90,7 +105,8 @@ export function currentColours(source: ScoreProject, bass: ScorePart) {
             !linked.has(n.id),
         )
     )
-      bars.set(start, bar);
+      bars.set(start, bar.piano && !currentKeys(bar, grid.offsetSeconds, 60 / grid.bpm)
+        ? { ...bar, piano: undefined } : bar);
   }
   return bars;
 }

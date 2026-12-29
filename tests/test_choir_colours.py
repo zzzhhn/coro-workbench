@@ -8,7 +8,7 @@ from server.backing_spectrum import BASE, TOP, FPS
 from server.choir_colours import bind, measure
 
 
-@pytest.mark.parametrize('bpm', [80, 118, 151])
+@pytest.mark.parametrize('bpm', [56, 80, 118, 151])
 def test_changes_can_anticipate_the_label_without_borrowing_the_count_in(bpm):
     step = 30 / bpm
     grid = dict(bpm=bpm, offsetSeconds=-step*8)
@@ -37,7 +37,7 @@ def test_changes_can_anticipate_the_label_without_borrowing_the_count_in(bpm):
 
 def test_no_cue_for_unvoiced_bed_bad_spectrum_or_out_of_range_tempo():
     quiet = np.zeros((100, TOP-BASE+1))
-    for bpm, value in [(120, 0), (120, float('nan')), (180, 1)]:
+    for bpm, value in [(120, 0), (120, float('nan')), (180, 1), (40, 1)]:
         peaks = quiet.copy()
         peaks[:, 20:24] = value
         assert not any(measure({'other': peaks}, dict(bpm=bpm, offsetSeconds=0), 4, lambda: None))

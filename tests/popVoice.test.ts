@@ -36,6 +36,18 @@ describe('pop voice rehearsal sound', () => {
     expect(popVowel('A')).toBe('e');
   });
 
+  it('keeps solo consonants below the vowel without softening rhythm syllables', () => {
+    for (const lyric of ['see', 'time', 'do', '사']) {
+      const n = { ...note, lyric };
+      const lead = mouthAttack(n, 'lead')!;
+      const section = mouthAttack(n, 'harmony')!;
+      expect(lead.level).toBeGreaterThan(0);
+      expect(lead.level).toBeLessThan(section.level * .2);
+      expect(lead.length).toEqual(section.length);
+      expect(section).toEqual(mouthAttack(n));
+    }
+  });
+
   it('only opts in through the explicit patch and can still switch to piano', () => {
     expect(sampleBankFor(part)).toBe('pop_voice');
     expect(auditionPart(part, 'original')).toBe(part);

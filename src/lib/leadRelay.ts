@@ -1,7 +1,7 @@
 import { beatsPerBar } from './music';
 import { scoreClock } from './scoreClock';
 import type { NoteEvent, ScoreProject } from './types';
-import { MIN_BREATH_SECONDS, phraseLimitSeconds } from './vocalBreathing';
+import { awkwardVocalLeap, MIN_BREATH_SECONDS, phraseLimitSeconds, vocalPhrases } from './vocalBreathing';
 import { hasPitch, vocalPitchRange } from './vocalDelivery';
 
 const end = (n: NoteEvent) => n.start + n.duration;
@@ -21,6 +21,17 @@ export function relayLead(project: ScoreProject, duets: Array<{ start: number; e
   const { seconds } = scoreClock(project);
   const bar = beatsPerBar(project);
   const syllables = hasSyllablePhrasing(project);
+  // A clean change of register is a cue for the other soloist, even when
+  // the vocal is too elastic to identify every consonant on a fixed grid.
+  const relayRegister = syllables || (meta.options.vocalWriting === 'ensemble-2' &&
+    project.source.kind === 'audio' && !!meta.options.recordingFeel);
+  const budget = phraseLimitSeconds(meta.options.difficulty);
+  // An uncertain beat grid cannot tell us where a word starts. A short
+  // recorded release or a long vowel ending on a downbeat can still give
+  // the *other* singer a cue when one breath would not cover the line.
+  const long = !syllables && meta.options.vocalWriting === 'ensemble-2' && project.source.kind === 'audio'
+    ? vocalPhrases(notes, seconds).filter(r => seconds(r.end) - seconds(r.start) > budget + 1e-5)
+    : [];
   const sections = new Set(meta.plan?.sections.map((s) => s.startBar - 1));
   const index = new Map(notes.map((n, i) => [n.id, i]));
   const cuts: { i: number; strength: number; change: boolean }[] = [];
@@ -47,13 +58,17 @@ export function relayLead(project: ScoreProject, duets: Array<{ start: number; e
       // chance to breathe. Never put a cut inside a word or held partner.
       const downbeat = Math.abs(n.start / bar - Math.round(n.start / bar)) < 1e-5;
       const leap = hasPitch(prior) && hasPitch(n) && Math.abs(n.midi - prior.midi) >= 7;
-      const change = syllables && pause < MIN_BREATH_SECONDS && hasPitch(prior) && hasPitch(n) &&
-        Math.abs(n.midi - prior.midi) > 9 && !prior.sourceTuplet && !prior.lyric && !n.lyric;
+      const change = relayRegister && pause >= -1e-5 && !prior.sourceTuplet && !prior.lyric && !n.lyric &&
+        awkwardVocalLeap(solo, prior, n, n.start - end(prior), pause, bar);
       const release = prior.duration >= 1 || n.duration >= bar / 2;
       const pickup = change || pause >= .10 || (downbeat && (delivery || release || leap || section)) ||
         (leap && release) || (delivery && prior.duration >= .5);
+      const relay = long.some(r => r.first < i && i <= r.last) && pause >= -1e-5 &&
+        (pause >= .12 || (downbeat && prior.duration >= 1)) && hasPitch(prior) && hasPitch(n) &&
+        prior.origin === 'transcribed' && n.origin === 'transcribed' &&
+        !prior.lyric && !n.lyric && !prior.sourceTuplet && !n.sourceTuplet;
       if (pause >= MIN_BREATH_SECONDS || (pause >= 0.12 && (delivery || cadence || section)) ||
-          (syllables && pause >= -1e-5 && pickup && !prior.sourceTuplet && !prior.lyric && !n.lyric)) {
+          relay || change || (syllables && pause >= -1e-5 && pickup && !prior.sourceTuplet && !prior.lyric && !n.lyric)) {
         cuts.push({
           i, change,
           strength: Math.min(1.5, pause) + Number(delivery) + Number(cadence) * 0.4 + Number(section) +
@@ -67,15 +82,20 @@ export function relayLead(project: ScoreProject, duets: Array<{ start: number; e
   }
   // Minimise interruptions over complete turns, allowing long instrumental
   // rests without treating them as singing time.
-  const budget = phraseLimitSeconds(meta.options.difficulty);
   const row = [{ i: 0, strength: 0, cost: 0, from: -1, change: false }];
   for (const cut of [...cuts, { i: notes.length, strength: 0, change: false }]) {
     let cost = Infinity,
       from = 0;
     for (let j = row.length - 1; j >= 0; j--) {
       const d = (time[cut.i] - time[row[j].i]) / budget;
+      // Count the full span between real breaths, not just the sum of
+      // note lengths. Short releases are useful handoffs, not inhalations.
+      const over = long.some(r => {
+        const first = Math.max(r.first, row[j].i), last = Math.min(r.last, cut.i - 1);
+        return first < last && seconds(end(notes[last])) - seconds(notes[first].start) > budget + 1e-5;
+      });
       const price =
-        row[j].cost +
+        row[j].cost + (over ? 4 : 0) +
         0.65 +
         (syllables ? 6 * Math.max(0, d - .57) ** 2 : 2 * Math.max(0, d - 0.7) ** 2) +
         12 * Math.max(0, 0.42 - d) ** 2 -

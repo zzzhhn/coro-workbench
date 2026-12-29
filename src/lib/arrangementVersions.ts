@@ -1,12 +1,13 @@
+import { placeSungWords } from './sungWords';
 import { assignGroupResponse, groupMelody } from './groupResponse';
 import { writtenChoirAnswer } from './writtenChoir';
-import { applySectionUnison, arrangeIndependentParts, inspectArrangement, recommendLeadPart } from './arrange';
+import { arrangeIndependentParts, finishVocalDraft, inspectArrangement, recommendLeadPart } from './arrange';
 import { applyFormCuts, remapFormSections, sourceMeasureNumbers } from './arrangementForm';
 import { analyzeSong, explainDraft, listeningWindow, sounding, upperMelody } from './arrangementAdvisor';
 import { fitRanges, reviseInPlace } from './arrangementFeedback';
 import { validEnsemble } from './arrangementEngines';
 import { recordingBasis, type RecordingBasis } from './recordingArrangement';
-import { currentVocalLayers } from './independentVocals';
+import { carriesReprise, currentVocalLayers } from './independentVocals';
 import { currentOpeningPulses } from './recordingParts';
 import { additionalSolo } from './vocalDelivery';
 import { beatsPerBar, newId, validateProject } from './music';
@@ -158,7 +159,8 @@ export function generateArrangementVersion(source: ScoreProject, options: Arrang
     next.arrangement = meta;
     meta.measureMap = map.slice(n);
     if (meta.plan) meta.plan.sections = remapFormSections(meta.plan.sections,trimmed.segments,bar);
-    meta.report = { ...inspectArrangement(next), changes:[...meta.report.changes, `重复前奏省去前 ${n} 小节。`] };
+    const message=source.source.kind==='audio' ? `前奏省去开头 ${n} 小节。` : `重复前奏省去前 ${n} 小节。`;
+    meta.report = { ...inspectArrangement(next), changes:[...meta.report.changes, message] };
   }
   const draft = next.arrangement!;
   if (options.policy && !draft.measureMap) draft.measureMap = sourceMeasureNumbers(next);
@@ -206,7 +208,7 @@ export function generateArrangementVersion(source: ScoreProject, options: Arrang
   }
   fitRanges(next);
   // Replay explicit revisions last so a requested rest stays a rest.
-  next = applySectionUnison(next, options);
+  next = finishVocalDraft(next, options);
   const meta = next.arrangement!;
   if (current && previous && JSON.stringify(sourceMeasureNumbers(current)) === JSON.stringify(sourceMeasureNumbers(next))
     && settingsKey(previous.options) === settingsKey(meta.options)) {
@@ -268,7 +270,10 @@ function verifyDraft(source: ScoreProject, project: ScoreProject, current?: Scor
   const map = sourceMeasureNumbers(project);
   if (o.vocalWriting === 'ensemble-2') {
     const evidence = currentVocalLayers(source,material).filter(p => p.kind === 'duet')
-      .flatMap(p => p.notes.map(n => ({...n, held:p.branch === 'stereo'})));
+      .flatMap(p => {
+        const held = p.branch === 'stereo' || carriesReprise(source, material, p);
+        return p.notes.map(n => ({ ...n, held }));
+      });
     const opening = currentOpeningPulses(source, Math.min(...material.notes.map(n => n.start)));
     const unused = new Map(opening?.pulses.map(c => [c.start, c.duration]));
     const seen = new Set<string>();
@@ -297,12 +302,16 @@ function verifyDraft(source: ScoreProject, project: ScoreProject, current?: Scor
     }
   }
   const line = o.vocalSplit || o.upperMelody ? upperMelody(material) : material.notes;
-  let expected: NoteEvent[] = line.filter(sounding).map(n => {
+  const keep = (n: NoteEvent) => !(o.omitNarrationAfter !== undefined && n.start >= o.omitNarrationAfter * bar &&
+    n.vocalDelivery === 'spoken' && n.origin === 'transcribed');
+  let expected: NoteEvent[] = line.filter(keep).filter(sounding).map(n => {
     const i = Math.floor(n.start/bar);
     const slot = map.indexOf(i+1);
     if (slot < 0) throw Error('缩短段落会删去主唱，请保留原谱长度。');
     return { ...n, midi:n.midi + o.transpose, start:n.start + (slot-i)*bar };
   });
+  // Project suggested text onto the original line before restoring locked edits.
+  placeSungWords(source, project, lead.id, expected);
   if (current?.arrangement?.locks?.length && meta.locks?.length) {
     const rangeOf = (lock: MeasureLock) => ({ start: (lock.first - 1) * bar, end: lock.last * bar });
     const accepted = lockedEvents(leadLine(current), current.arrangement.locks.map(rangeOf));
@@ -327,7 +336,11 @@ function verifyDraft(source: ScoreProject, project: ScoreProject, current?: Scor
 // Preserve the complete source line even when it is singing an answer.
 // Recorded overlays and newly written calls have separate checks above.
 function leadLine(project: ScoreProject) {
-  return project.parts.filter(p => p.role === 'lead').flatMap(p => p.notes)
+  // Include an intact transcribed answer passed to a section singer in
+  // the same pitch, clock and lyric comparison as the rest of the solo.
+  return project.parts.flatMap(p => p.role === 'lead' ? p.notes :
+    (p.role === 'harmony' && !p.muted && p.volume > 0) ? p.notes.filter(n =>
+      n.vocalTask==='lead-response' && n.origin==='transcribed' && n.sourceRef) : [])
     .filter(n => project.arrangement?.options.vocalWriting !== 'ensemble-2' || !additionalSolo(n));
 }
 

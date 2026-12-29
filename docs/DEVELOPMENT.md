@@ -12,10 +12,12 @@
 ### 从一份新录音重做
 
 1. 在空的本机工程中导入原唱，有本机确认版时点「从录音重新分析」。确认默认的「阿卡贝拉编配底稿」、完整歌曲和自动速度，保留空白歌词输入，点「生成编配底稿」。「改为多声部总谱」切到乐器转谱。不要载入已有编配、对应谱或个人修订。保存原始任务和编配前的原谱 JSON。
-2. 点击「生成阿卡贝拉」。有独立叠唱依据时可试用双主唱和分部。固定九人对照时，主唱、女高、女低各两位，男高、男低、VP 各一位。保留推荐方式和默认选段。底稿仍待听校，先导出第一稿，之后才打开参考版。
+2. 点击「生成阿卡贝拉」。新录音先看本曲推荐的「谁来唱」，确认「按录音底稿试编」，直接生成。上一次的人数可以选用，不自动覆盖新歌。旧工程保留原来的设定。先导出第一稿，之后才打开参考版。对听时另核对底栏「背景音色」：钢琴只代唱有音高的伴唱，原音色使用各声部采样。
 3. 对原谱运行 `npm run check:arrangement -- --live --source <路径>`。新录音的 `writing` 应为 `ensemble-2`。检查 `vocals.evidence` 是否有独立人声分析版本。没有证据和有证据但没有可用叠唱是不同情况。计数不代表识别正确率。
    - 两次独立导入同一录音，任务编号不同，原谱文件的字节摘要 `input` 也会不同。先核对录音和设置，再依次比原谱内容 `sourceScore`、有效人声线及录音拍位 `vocals.observations`、编配结果 `score`。这些值用于定位差异，不能证明录音中所有声音都已识别。
    - 要复核工作台，在上述命令后加 `--verify-export <阿卡贝拉工程.json>`。检查程序先生成自己的结果，再读工作台导出的单份阿卡贝拉 JSON。编配方式、写法、声部角色或乐谱不一致时 `exportMatches` 为假，进程以非零状态退出。两边应使用同一编制和设置。
+   - 有录音底稿时，命令默认走本曲推荐。出同人数、带口鼓的替代版用 `--with-vp`；不支持换位的阵容会明确报错。保留原始全长用 `--full-length`。指定旧阵容用 `--ensemble '{"Solo":2,"S":2,"A":2,"T":1,"B":1,"VP":1}'`。独立男中音写 `"Bar":1`，不占男低或男高人数。只按人数核对时仍须检查实际生成的谱行、人数与空部提示。
+   - 复现旧自动九人稿要同时选旧编制和对应的长度。每次换歌先确认没有沿用前一首的设置，再核对换编制、全长与短版的原小节映射。核验 `tests/recordingChoir.test.ts`、`tests/recordingIntro.test.ts` 与 `tests/e2e/independent-vocal-draft.spec.ts`。
 4. `countervoice` 表示另一位领唱的垫音或应答。若单线转写跟了应答，`vocals.heldLeads` 记录复核后有依据的独立主旋律候选，成谱中由 `recorded-lead` 主唱，原句记为 `lead-response` 并轻唱。`recorded-harmony` 是分部采用的录音材料。音节可能是占位元音。`upper-answer` 与 `inner-pulse` 是新写的女高回应和女低切分。旧底稿不会从成品或别的工程回填证据。切换到旧写法后要重走「编配底稿」才能检验全流程。
 5. `vocals.registerPairs` 只计当前有效的八度垫音证据。两地结果不同时，在各自的本地任务内核对 `quality-evidence.json` 的 `foregroundPath.stereoRegisters`，先看候选数、声部和原声时段，再看哪些主唱音确实换过音区。人数、音域、相邻唱句或锁段都可能使一个候选不被采用。
 6. `vocals.sharedLeads` 是 `heldLeads` 的子集。即使分离器把两个人送进同一条伴唱轨，仍可在长音上交叉检查原声、总人声和该轨。需要独立的调音、泛音和空间位置证据，并检查单人亮元音与乐器串音。高声和低声都可能是主唱。分轨名、音高和成品中相隔八度的时长均不能单独定角色。听校时先听原声，再听两位领唱。齐唱、居中混音或信号模糊时可能漏判。
@@ -27,6 +29,8 @@
 9. 如果原唱里已经听见主唱、分离的主唱轨却在稍后才有声音，检查 `foregroundPath.stereoRegisters.entrances`。同一长音在总人声和伴唱里同时起音，仅能用来提出候选。另需在原声和总人声中核对主声从字头起的连续性与双声独立性。主声和垫音各自按有依据的时间进入。比较 `beforeSourceSeconds` 与 `sourceSeconds`，并回听开头，留意伴唱本来先进入的情况。
 
 10. 两位领唱接唱时，总旋律可以一直没有空拍。分部以实际交接分句。先保留从录音找出的分部，再检查 S2 有没有空间在两条长元音下随和弦换音，A2 能否在低音和鼓的切分上接一句。分听主线与垫音，检查高声有没有被新写的内声部盖住。新的字头、换气、音域、已占用的声部和不连贯的和弦都可能让这一句留空。可用 `npx vitest run tests/sectionHandoffs.test.ts` 检查接唱、复合拍与留空条件。
+
+11. 听到一个字被唱成两个字时，先核对 `foregroundPath.vowelTurns` 和 `leadEventAnchors`。录音识别在同一元音内测得两个稳定音高时，第二个编号是前一个加 `-turn`。保留两枚音符及其连线；抒情编配换编号时，原事件记在 `sourceRef`。两端时钟相接、音高与来源匹配、同一主唱无换字时，流行人声采样只起一次音，在第二个谱面时点到达新音高。普通圆滑线、歌词和手改音仍按原写法，谱面、MIDI 与单独的起音听校不合并。回归：`tests/vowelTurns.test.ts`。
 
 ### 检查算法是否真的学到了经验
 
@@ -49,7 +53,67 @@
 
 这些指标衡量与一份参考谱的接近度。前奏写法、换气和听感仍要复听。合成谱回归检查见 `tests/test_ensemble_agreement.py`。
 
+### 从录音复核同音、八度和接唱
+
+只导入原唱时，先看本次任务 `quality-evidence.json` 的 `foregroundPath`。确认 `manualNoteEdits` 为 0、`referenceNotesUsed` 为 false，并核对录音哈希。区分三类决定。
+
+- `sungPhrasing.moves` 保留同音收尾前的音符和时钟。连续音高、两条分轨的上方泛音持续减弱且没有新字头，才允许把元音变化并回同一个音。独立短音在 `syllables.detachedVowels` 记录各自的频谱证据。
+- `stereoRegisters.shortReplies` 比对原唱与人声的高低两组泛音。复用同一段录音时，整句只估计一个采样偏移，再按当前每个元音复查。不同演唱、明亮的单声和证据不足的八度都保留原判断。`unisonAttacks` 另记分轨听到的同音字头，伴唱只提供拍位证据。
+- `stereoRegisters.pickups` 保留长音下的另一条人声及原时钟。它是识别候选，是否能在现有编制中独立唱出还要看分工。没有同时发声的证据就不延长主唱。
+
+复核时分开报告起音、音名加起音和实际八度。需注明比对范围和容差。参考稿与录音有不同唱法时，回放原声和两条分轨，保留不确定处供人工判断。不同输入方式分别冻结和评测。
+
+### 保留演唱，省略片尾旁白
+
+录音底稿保留念白和可恢复的音高。编配器只对末尾连续多小节的自动转写念白检查 `narrationBoundary`。它要求歌声已经结束、留出换气，并且原本在演奏的低音和鼓都停下来。带律动的说唱、中途报数、零散回应、另一个歌手的接唱、手改或锁定内容都要保护。证据不足时保留全曲。
+
+推荐版把最后保留的原曲小节存为 `omitNarrationAfter`。在原始时钟上写完各声部，再检查边界、锁段和主唱，最后合成小节映射。可在编配窗口单独关闭「略去片尾旁白」，不影响前奏选择。旧工程没有此选项时沿用原长。`scripts/arrangement-check.mjs --full-length` 同时取消前奏和尾声裁切。
+
+### 单独核对原谱的主唱
+
+如果有另一份同曲原谱，可以单独做一版对照。工作台只导入录音时不会调用这一步。请分别准备单主唱录音底稿和由 PDF、MusicXML 或 MIDI 导入的原谱，两者都是未经编配的 `ScoreProject` JSON。`--part` 填原谱的人声谱表 ID。先确认这个谱表的上声部确实是主唱。
+
+```sh
+node scripts/recording-guide.mjs --recording work/recording.json --score work/sheet.json \
+  --part "$VOICE_PART_ID" --out work/guided.json
+node scripts/arrangement-check.mjs --source work/guided.json
+```
+
+工具只尝试整小节偏移和统一的八度调整。它核对起音、音名和各段匹配情况，再将原谱上声部写到新的底稿，保留范围外的歌声和原录音的伴奏证据。反复段无法区分、会截断长音或覆盖念白、检测到手改时会停止。输出路径必须是新文件。保存命令输出中的来源摘要和对齐记录。
+
+底稿会标明「原谱辅助」，核验报告中有 `scoreGuided: true`。这份结果不计入纯录音评测。若校准稿也来自这份原谱，两者吻合只能验证转换和对齐。
+
+### 不同编制、同一录音的排练骨架
+
+编制、编曲或删节不同时，在本机分别导出两份**编配谱** JSON。预先核对录音来源，固定校准谱与原音的映射，例如 `[[0,16,1,9],[16,32,13,21]]`（校准谱前 16 个四分拍对应原唱 1–9 秒，略去 4 秒后继续）。每段按整小节切，区间左闭右开。候选读自身 originalAudio 和 measureMap；缺段照扣，不搜最优偏移、速度、移调或子区间。映射之外（如另写的渐慢尾奏）不参与；同时看 mappedSeconds、duration 和 referenceBars。
+
+`.venv/bin/python -m scripts.arrangement_similarity --reference work/reference.json --candidate work/candidate.json --map work/map.json`
+
+带删节的录音编配解除连续音频同步。对这类首稿，另传同一任务保存的未剪底稿；脚本核对任务、速度、拍号与原小节范围，只在内存里给评测副本附时钟。跳过的小节不压缩原录音时间，切口前后分别投影，不制造新起音。下例检查当前逐曲门槛：
+
+`.venv/bin/python -m scripts.arrangement_similarity --reference work/reference.json --candidate work/first.json --source work/source.json --map work/map.json --target 0.935`
+
+`choir-structure-1` 把四个层面的 F1 等权平均。旧字段 `passed` 固定为历史门槛 0.85；另给 `--target` 时看 `meetsTarget`，每首独立比较未取整分值，未达标会保留报告并返回退出码 1。核对输出中的输入摘要，旧稿和新稿须用同一份参考与映射。F1 为两倍命中数除以两边总数；双方都没写不加分，整项无定义不判达标。
+
+1. 合并主唱，看音名且起音相差不超过 1/4 个四分拍，按相同音名在段内一对一匹配。不含独立回答、呼唤和念白。
+2. 每半小节实际唱出的和声（含低音）各音名覆盖至少 1/4 拍，按所在半小节和音名匹配；同音叠唱只算一次。inner 另看去掉低音后的结果。
+3. 每半小节首个四分拍中响得最久的低音音名，平手取最早者。
+4. 主唱起音与伴奏脉冲各占一半，同一起音容差。校准谱有 VP 时核对底鼓和军鼓两组，缺 VP 时核对 Bass 起音。vp 另报全鼓种。
+
+这是跨编制的音乐内容对照，不代表逐音转谱、歌手分工或听感通过。detail 另列合并同职能声部后的严格原音高起音（50 ms）、带收音、仅起音、每 10 ms 一次的实际音名和绝对音高集合。严格核对同编制的每把椅子仍用上一个工具。
+
+### 单独核对主唱音高和八度
+
+在同一命令加 `--lead-target 0.95` 可单独验收主唱。先固定参考谱和录音区间，保存输入摘要。候选只读冻结的编配和对应音频底稿，参考谱只用于评分。
+
+* `leadAudit.asWritten` 按参考谱写出的 MIDI 音高逐音核对，八度必须一致。每个起音只能匹配一次，起拍容差为四分音符的四分之一。跨小节连音只算第一个起音。
+* `leadAudit.exact` 默认与上项相同。只有提前确认整轨存在记谱八度差时，才用 `--reference-lead-octaves -1` 或 `1` 声明一次全局修正。报告保留原值和修正值，不搜索移调量，不对乐句单独折叠八度。`exact50ms` 同时给出收紧到 50 毫秒的结果。
+* `leadAudit.ordered` 还要求单条主旋律保持先后顺序。同一个时间窗里，两个短音前后颠倒时最多匹配一个。两边各自都只能用一个起音一次，跨剪接点不能借用相邻段的音。存在多条主唱或同时起音时，报告把这一项留空，避免按轨道排列强分先后。
+* `leadAudit.targetMetric` 指明这次采用的指标。单条旋律用 `ordered`，多条旋律或同时起音用 `exact`。`leadAudit.meetsTarget` 按对应的未取整 F1 判断。与 `--target` 同时使用时，两项都要过。结构分、仅起拍、音名一致率都不能替代主唱音高与八度。参考谱本身可能做了取舍，需要回到录音核对。
+
 ## 看谱听评
+
+独立男中音谱行用 M 打标，B 只标男低。旧谱可能使用 B2 的内部编号，按谱行名与实际音乐角色识别。没有男中音时不显示 M。
 
 打开「阿卡贝拉谱 → 听评」。空格播放或暂停，左右键移至相邻小节，输入小节号按回车跳转。单听菜单可以选整组或某一位。按 S（女高）、A（女低）、T（男高）、B（男低）、O（主唱）、V（VP）在听到的位置打标，也可同时点按下方的声部按钮。按住不连发，输入备注时快捷键暂停。按组会标到该组的每条谱行，即使当时没唱；只标一人时先点该行的音符，再点「只标」。
 
@@ -281,9 +345,11 @@ an identical `analysis.wav` among the 32 most recently modified job directories.
 It uses a completed job only. That track and each matching Demucs stem (bass,
 drums, guitar, other, piano, vocals) can share APFS blocks. Each clone is compared
 byte for byte with the fresh result before replacement. Files remain individually
-writable and deletable. It never replaces the upload, `original.wav`, scores,
-evidence, linked files or earlier jobs. This reduces **retained** space, not the
-peak space or compute required during inference.
+writable and deletable. For two matching local jobs whose requests identify
+their own `source.mp3`, the same check also covers the job's MP3 copy,
+`original.wav` and selected piano/energy NPZ files. There is no change to
+outside originals, scores, evidence, linked files or earlier jobs. This reduces
+**retained** space, not the peak space or compute required during inference.
 
 The default search stays inside this checkout's data directory. For a new
 experiment you can also point at one trusted, same-volume data directory as a
@@ -296,9 +362,39 @@ CORO_WAV_REFERENCE_DIR=/absolute/path/to/previous/data npm start
 Keep the new checkout's own `CORO_DATA_DIR` separate. Set `CORO_WAV_DEDUP=off`
 to disable sharing for a baseline. Unsupported volumes or a failed match keep
 the fresh files. There is no cache server, history rewrite or cleanup timer.
-Ad hoc rendering outside the worker is not covered: use a temporary directory
-for intermediate PCM, keep the lossless master and verify it before discarding
-scratch data. Keep all referenced auditions, original recordings and evidence.
+For a new local experiment, preflight the **output volume** before creating jobs:
+
+```sh
+python3 -m server.experiment_storage data --check 3 --seconds 300
+python3 -m server.experiment_storage output/auditions
+```
+
+`validate_real_songs` and the multiscore inference benchmark check before the
+batch and each job. Estimate without assuming deduplication: 5 GiB reserve,
+1 GiB scratch, 256 MiB per job and 2 MiB per second of analysis. This is not
+a quota. Ordinary interactive jobs do not use this batch gate. A completed
+worker job records a best-effort `storage-usage.json` (before any later edits).
+Logical bytes include shared content. Private bytes are a point-in-time APFS
+measurement, **not** a free-space delta; unknown values are null. Links are
+not traversed. Re-run the report on a job or experiment folder when needed.
+
+For new offline audition scripts, replace only the final exclusive file write;
+keep the normal serializer, versioned file names, hashes and import checks:
+
+```js
+import { writeExperimentBundleAsync } from './scripts/experiment-storage.mjs';
+await writeExperimentBundleAsync(path, bytes); // same output directory as earlier .coro versions
+// For a separate delivery file: await writeExperimentBundleAsync(otherPath, bytes, { delivery: true });
+```
+
+The writer uses Python 3 and checks up to 32 recent similarly sized sibling
+packages. A matching sample only selects a private clone. Changed blocks are
+written from the new serialized bytes; length and SHA-256 must match before
+exclusive publication. The package remains self-contained if the reference
+is moved or deleted. Delivery and unsupported volumes use a full write. No
+existing frozen script, package, browser export or score format is changed.
+Use a temporary directory for intermediate PCM, keep and verify the lossless
+master. Keep all referenced auditions, original recordings and evidence.
 
 ## Local tests and evidence
 
@@ -551,3 +647,9 @@ a five-part listening preference does not validate those cases.
 在项目根目录运行 `npm run audit:notation -- --manifest <试听清单.json> --out <本地报告.json>`。可以重复传入 `--manifest`，相同编配只检查一次。加上 `--revision <提交 SHA>` 可用同一批工程复查旧导出器。清单、成谱和报告保存在本地。
 
 报告逐声部对照书面音符、ABC 实际解码出的播放事件和 MusicXML 回读结果，检查每小节总长、音高、起音与收音。报告也标出极短音符、休止与孤立连音的位置，方便回到源谱判断。遇到碎音先追查原始起音、收音和附近声部的节拍，再看谱面是否把一个发声事件拆成了多枚记号。原有起音、实际断奏和有依据的三连音都应单独复核。
+
+### 给录音编配的主唱配词
+
+在「阿卡贝拉编配底稿」保留空白歌词输入。本机装有 `mlx-whisper` 且已有 `mlx-community/whisper-large-v3-turbo` 的本地权重时，底稿会保存候选唱词。可用 `CORO_WHISPER_DIR` 指向含 `config.json` 和 `weights.safetensors` 的模型目录，或用 `CORO_SUNG_WORDS=off` 关闭。缺模型时仍然能生成无词稿，分析时不会联网找歌词或下载模型。给定逐句歌词时仍用原来的对齐流程。
+
+录音、混合人声和可用的主唱分轨分别做带时间的词识别。三路使用相同模型，彼此相关。优先用多路共同支持的字词，只有同一句中受到前后可靠词约束的高置信单路词可以补入。单词可以跨多个音，连音、歧义、念白和无依据的地方允许空白。记录中的 `game/word-placement.json` 只供本机校对。编配时在定音、交接和剪段后，按原事件与小节映射把候选写进仍然存在的主唱音，锁定内容优先。听写会出错，尤其是叠唱和多语种。确认后再分发。

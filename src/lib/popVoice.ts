@@ -90,16 +90,19 @@ export function vowelShape(note: Sung) {
 }
 
 /** Timing cues for sibilants, breath and stops. No new noise on a melisma. */
-export function mouthAttack(note: NoteEvent) {
+export function mouthAttack(note: NoteEvent, role?: PartRole) {
   if (!note.lyric || heldVowel in note || note.vocalDelivery) return;
   const word = note.lyric.trim().normalize('NFC').toLowerCase();
   const initial = word.charCodeAt(0);
   const key = initial >= 0xac00 && initial <= 0xd7a3
     ? 'kknddrmbbss-jjcktph'[Math.floor((initial - 0xac00) / 588)] : word[0];
+  // The band's rhythm syllables deliberately have a sharp attack. On a
+  // sung word that same noise can peak above the vowel like a hi-hat.
+  const air = role === 'lead' ? .15 : 1;
   if (key === 's' || key === 'f' || key === 'z' || key === 'j' || key === 'c')
-    return { frequency: 6100, length: .069, level: .32 };
-  if (key === 'h') return { frequency: 2650, length: .068, level: .14 };
-  if (key && 'bptdk'.includes(key)) return { frequency: key === 't' ? 5250 : 2450, length: .035, level: key === 't' ? .39 : .29 };
+    return { frequency: 6100, length: .069, level: air * .32 };
+  if (key === 'h') return { frequency: 2650, length: .068, level: air * .14 };
+  if (key && 'bptdk'.includes(key)) return { frequency: key === 't' ? 5250 : 2450, length: .035, level: air * (key === 't' ? .39 : .29) };
 }
 
 export function popEnvelope(duration: number, gate: number, note?: Sung) {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { writeSectionParts } from '../src/lib/sectionParts';
+import { ensembleCues } from '../src/lib/ensembleCues';
 import { generateRecommendedVersion } from '../src/lib/arrangementVersions';
 import { recommendDraft, smallChoir } from '../src/lib/arrangementAdvisor';
 import type { ChoirVoice, NoteEvent } from '../src/lib/types';
@@ -46,6 +47,23 @@ function held(tempo = 98) {
 }
 
 describe('vocal space within a handoff', () => {
+  it.each([86, 119])('fits a recorded answer between adjacent vowels before crossing a desk at %i', tempo => {
+    const { project, ranges, n, source } = held(tempo);
+    const [, guide] = source.parts;
+    const [layer] = source.source.analysis!.independentVocals!.phrases;
+    guide.notes[0].midi = layer.backingAnchors[0].midi = layer.notes[0].midi = 63;
+    source.source.analysis!.independentVocals!.phrases = [layer];
+    project.parts = project.parts.filter(v => !['voice-a2', 'voice-s2'].includes(v.id));
+    project.parts.find(v => v.id === 'voice-a')!.notes = [n(0, 58, 3)];
+    project.parts.find(v => v.id === 'voice-s')!.notes = [n(0, 70, 3)];
+    const before = structuredClone(project.parts);
+    const out = ensembleCues(source, project, ranges);
+    const reply = out.S.find(q => q.sourceRef === guide.notes[0].id);
+    expect(reply).toMatchObject({ midi: 63, start: .5, duration: 1.5, vocalTask: 'recorded-harmony' });
+    expect(out.A.some(q => q.sourceRef === guide.notes[0].id)).toBe(false);
+    expect(project.parts).toEqual(before);
+  });
+
   it.each([72, 105, 134])('lets S2 follow the harmony between held syllables at %d bpm', (tempo) => {
     const { project, run } = held(tempo);
     const answer = run();

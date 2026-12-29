@@ -144,6 +144,8 @@ export function arrangeWrittenChoir(source: ScoreProject, options: ArrangementOp
     options.transpose ||
     options.percussion ||
     options.trimIntroBars ||
+    options.recordingIntro ||
+    options.omitNarrationAfter ||
     options.upperMelody ||
     options.divisi?.length ||
     options.vpSourceId ||

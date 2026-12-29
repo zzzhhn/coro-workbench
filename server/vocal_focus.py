@@ -21,7 +21,7 @@ from .refrain import reconcile_refrain
 from .stem_signal import samples
 from .storage import Cancelled, atomic_json, read_json
 
-VERSION = 'foreground-path-8'
+VERSION = 'foreground-path-10'
 
 
 def _events(line):
@@ -430,7 +430,7 @@ def _restore_line(directory, status, meter, mixed, before, isolated, report, ana
     from .lead_phrase_review import _envelope
 
     missing = {w['noteId'] for w in report['withheld'] if w['reason'] == 'foreground_absent'}
-    check_refrain = meter == [4, 4] and bool(report.get('replaced'))
+    check_refrain = meter == [4, 4] and bool(report.get('replaced') or (isolated_contour and len(missing) >= 4))
     if (len(missing) < 4 and not check_refrain) or not contour:
         return before
     status.check_cancelled()
@@ -461,7 +461,8 @@ def _restore_line(directory, status, meter, mixed, before, isolated, report, ana
             notes, clock, passages = reconcile_refrain(
                 mixed, (notes, clock), isolated, read_json(directory/'backing/raw.json')['events'],
                 contour, *levels, protected={e['noteId'] for e in recovery['events']},
-                isolated_contour=isolated_contour, backing_contour=partner)
+                isolated_contour=isolated_contour, backing_contour=partner,
+                stereo_path=directory/'stem-vocals.wav')
         except (ValueError, KeyError, TypeError, IndexError, OSError):
             logging.exception('Unable to corroborate repeated vocal passages')
     if passages:
@@ -582,7 +583,8 @@ def resolve_foreground(directory, project, request, status):
             try:
                 revised = vocal_syllables.refine(
                     directory, notes, clock, info['rhythm'], project.get('timeSignature'), mixed_contour,
-                    contour, report, decoded['source']['analysis'][branch.FIELD], status.check_cancelled)
+                    contour, report, decoded['source']['analysis'][branch.FIELD], status.check_cancelled,
+                    isolated=(alt['notes'], alt['details']['timing']))
             except Cancelled:
                 raise
             except (ValueError, OSError, KeyError, TypeError, IndexError):
@@ -594,6 +596,10 @@ def resolve_foreground(directory, project, request, status):
                     report.update(updates)
                     quality = analysis['quality']
                     measured = report['syllables']
+                    if 'sungPhrasing' in updates:
+                        sung = updates['sungPhrasing']
+                        quality.update(sungPhrasingVersion=sung['version'], sungPhraseChanges=len(sung['moves']))
+                        analysis['transforms'].append('核对主唱字头、连唱和滑音，保留原始识别与录音起止。')
                     quality.update(syllableVersion=vocal_syllables.VERSION, syllableChanges=len(measured['changes']),
                                    syllableAddedNotes=measured['added'], syllableRemovedNotes=len(measured['displaced']),
                                    openingNotes=len(opening))
@@ -633,20 +639,102 @@ def resolve_foreground(directory, project, request, status):
                                                   contour=contour)
                 notes, clock, registers = vocal_registers.align_entrances(
                     notes, clock, info['rhythm'], regions, backing, (lead['notes'], score['details']['timing']), report)
+                if (mixed_contour and report.get('manualNoteEdits') == 0 and report.get('referenceNotesUsed') is False
+                        and report.get('syllables', {}).get('path') == 'foreground'):
+                    try:
+                        notes = vocal_registers.short_replies(
+                            directory, notes, clock, mixed_contour, registers, status.check_cancelled,
+                            report.get('refrainSwitches', ()))
+                    except Cancelled:
+                        raise
+                    except (OSError, ValueError, RuntimeError):
+                        logging.exception('No short-answer evidence, keeping the prior register')
                 vocal_registers.record(report, registers)
                 analysis['quality']['stereoRegisterVersion'] = registers['version']
                 if registers.get('entrances'):
                     analysis['transforms'].append(
                         f"根据总人声、伴唱起点与原唱连续的主声，找回 {len(registers['entrances'])} 处被截掉的主唱字头。")
-                if registers['pairs']:
+                candidates = len(registers['pairs']) + len(registers.get('shortReplies', []))
+                if candidates:
                     analysis['transforms'].append(
-                        f"从立体声人声和伴唱分轨核对到 {len(registers['pairs'])} 处八度叠唱候选，"
+                        f"从原唱和立体声人声核对到 {candidates} 处八度叠唱候选，"
                         f"重新判定 {len(registers['changes'])} 个主唱音的音区。请对照原唱确认主次。")
             except Cancelled:
                 raise
             except (OSError, ValueError, KeyError, RuntimeError, TypeError, IndexError):
                 logging.exception('Stereo register evidence unavailable')
                 report['stereoRegisters'] = {'status': 'unavailable'}
+            status.check_cancelled()
+            from . import sung_phrasing
+            try:
+                phrased = sung_phrasing.refine(directory, notes, clock, info['rhythm'], project.get('timeSignature'),
+                                              mixed_contour, contour, report, decoded['source']['analysis'][branch.FIELD],
+                                              status.check_cancelled)
+            except Cancelled:
+                raise
+            except (ValueError, OSError, TypeError, KeyError, IndexError):
+                logging.exception('Elastic phrasing evidence unavailable')
+                report['sungPhrasing'] = {'status': 'unavailable'}
+            else:
+                if phrased:
+                    notes, clock, decisions = phrased
+                    report.update(sungPhrasing=decisions, scoreNotes=len(notes))
+                    analysis['quality'].update(sungPhrasingVersion=sung_phrasing.VERSION,
+                                               sungPhraseChanges=len(decisions['moves']))
+                    analysis['transforms'].append('按人声的起音、元音落点和同段节拍核对连音，保留原始识别与两套时钟。')
+            if report.get('stereoRegisters', {}).get('shortReplies'):
+                from .vocal_retake import split_pickups, split_unisons
+                try:
+                    unisons = split_unisons(directory, notes, clock, report, backing, status.check_cancelled)
+                except Cancelled:
+                    raise
+                except (ValueError, OSError, RuntimeError, KeyError, TypeError, IndexError):
+                    logging.exception('Repeated consonant evidence unavailable')
+                else:
+                    if unisons:
+                        notes, clock, edges, carried = unisons
+                        report['stereoRegisters']['unisonAttacks'] = edges
+                        report.update(carried, scoreNotes=len(notes))
+                        analysis['transforms'].append('结合原唱和分轨，在持续同音里分出重复歌词的起音。')
+                try:
+                    split = split_pickups(directory, notes, clock, report, mixed_contour, contour, status.check_cancelled)
+                except Cancelled:
+                    raise
+                except (ValueError, OSError, RuntimeError, KeyError, TypeError, IndexError):
+                    logging.exception('Concurrent pickup evidence unavailable')
+                else:
+                    if split:
+                        notes, clock, pickups, carried = split
+                        report['stereoRegisters']['pickups'] = pickups
+                        report.update(carried, scoreNotes=len(notes))
+                        if 'phraseRecovery' in carried:
+                            analysis['quality'].update(leadRecoveredNotes=len(carried['phraseRecovery']['events']),
+                                                       leadRecoveredPhrases=len(carried['phraseRecovery']['phrases']))
+                        analysis['transforms'].append('原唱长音下还有另一条接唱，分开保留两条线供听校。')
+            from . import sung_returns
+            try:
+                checked = sung_returns.review(directory, notes, clock, info['rhythm'], mixed_contour, contour,
+                                              report, decoded['source']['analysis'][branch.FIELD],
+                                              status.check_cancelled)
+            except Cancelled:
+                raise
+            except (OSError, ValueError, RuntimeError, TypeError, KeyError, IndexError):
+                logging.exception('No return evidence, keeping the current lead line')
+                report['sungReturns'] = {'status': 'unavailable'}
+            else:
+                if checked:
+                    notes, clock, receipt = checked
+                    report.update(receipt)
+                    revisions = receipt['sungReturns']
+                    if 'phraseRecovery' in receipt:
+                        recovery = receipt['phraseRecovery']
+                        analysis['quality'].update(leadRecoveryVersion=recovery['version'],
+                                                   leadRecoveredNotes=len(recovery['events']),
+                                                   leadRecoveredPhrases=len(recovery['phrases']))
+                    changes = sum(len(revisions[key]) for key in ('responses', 'syllables', 'landings'))
+                    if changes:
+                        analysis['quality'].update(sungReturnChanges=changes)
+                        analysis['transforms'].append('结合原唱字头与重复乐句核对连唱和接唱，保留每处修改前的识别结果。')
             status.check_cancelled()
             try:
                 # Never fill a withheld attack. Check both decodes, including

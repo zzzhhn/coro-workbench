@@ -4,6 +4,7 @@ import { currentVocalLayers, overlapsVocalLayer } from './independentVocals';
 import { planVocalBreaths } from './vocalBreathing';
 import { hasPitch } from './vocalDelivery';
 import type { RecordingBasis } from './recordingArrangement';
+import { bassAttack } from './recordingBass';
 
 type Pitch = NoteEvent & { midi: number };
 const end = (n: Pick<NoteEvent, 'start' | 'duration'>) => n.start + n.duration;
@@ -12,11 +13,22 @@ const eps = 1e-5;
 
 // One singer takes the bass. Preserve its pitch classes and choose the
 // octaves as a line, so a register decision anticipates the following note.
-function singableRegister(line: Pitch[], [low, high]: readonly [number, number], tempo: number, melody: Pitch[]) {
+function singableRegister(line: Pitch[], [low, high]: readonly [number, number], tempo: number, melody: Pitch[],
+  strums?: ReadonlyMap<number, number>) {
   const costs: { midi: number; cost: number; parent: number }[][] = [];
   for (const [i, n] of line.entries()) {
-    const adjacent = i && ((n.start - end(line[i - 1])) * 60) / tempo < 0.6;
+    const gap = i ? n.start - end(line[i - 1]) : Infinity;
+    const adjacent = gap * 60 / tempo < 0.6;
+    // A rest needn't move a pedal to a different octave. Keep this a
+    // preference: a neighbouring solo pitch can still force a change.
+    const pedal = gap <= 4 && (n.midi - line[i - 1].midi) % 12 === 0;
     const sung = melody.filter(v => overlapping(v, n) > eps);
+    // A long pedal can settle below the tenor. Let short walking notes
+    // stay near the middle, and price both joins before choosing an octave.
+    const sustain = Math.min(1, Math.max(0, n.duration * 60 / tempo - 1));
+    // Several short re-articulations of the same low string are still a
+    // pedal. Leave headroom for its fifth, subject to both neighbours.
+    const centre = low + (high - low) * (strums?.get(n.start) === 0 || n.id.startsWith('riff-b-') ? .28 : .5 - .15 * sustain);
     const row = [];
     for (let m = low; m <= high; m++) {
       if ((m - n.midi) % 12) continue;
@@ -24,7 +36,7 @@ function singableRegister(line: Pitch[], [low, high]: readonly [number, number],
         cost = Infinity;
       for (const [j, prev] of (costs[i - 1] ?? [{ midi: m, cost: 0 }]).entries()) {
         const jump = Math.abs(m - prev.midi);
-        const price = prev.cost + (adjacent ? 0.44 * jump + 2 * Math.max(0, jump - 7) ** 2 : 0);
+        const price = prev.cost + (adjacent ? 0.44 * jump + 2 * Math.max(0, jump - 7) ** 2 : pedal ? 0.28 * jump : 0);
         if (price < cost) {
           cost = price;
           parent = j;
@@ -34,7 +46,7 @@ function singableRegister(line: Pitch[], [low, high]: readonly [number, number],
       // solo can still sound across the next pluck. Prefer its other
       // octave, but never change the rhythm, pitch class or singer's range.
       const rub = sung.some(v => Math.abs(v.midi - m) === 1);
-      row.push({ midi: m, cost: cost + 0.26 * Math.abs(m - (low + high) / 2) + (rub ? 16 : 0), parent });
+      row.push({ midi: m, cost: cost + 0.26 * Math.abs(m - centre) + (rub ? 16 : 0), parent });
     }
     if (!row.length) return; // leave narrow custom ranges to the normal fit and review
     costs.push(row);
@@ -49,25 +61,16 @@ function singableRegister(line: Pitch[], [low, high]: readonly [number, number],
   }
 }
 
-// A pitched bass can become periodic a few frames after the percussion
-// attack. Require a matching hit here, not a wobble in another bar.
 // Never pull a pickup forward to the next hit or straighten a swung third.
 function bassPlacement(band: RecordingBasis, tempo: number) {
-  const hits = band.accents;
   return (n: Pitch, next?: Pitch) => {
-    if (n.sourceTuplet || hits.has(n.start) || !Number.isInteger(n.start * 16)) return n;
-    for (const lag of [0.0625, 0.125]) {
-      if ((lag * 60) / tempo > 0.075) break;
-      const start = n.start - lag;
-      if (start < 0 || !Number.isInteger(start * 4)) continue;
-      if (!hits.has(start)) continue;
-      // Connected syllables share a boundary. A later attack can still
-      // shorten this note, but moving an onset must not cut a new hole.
-      const connected = next && next.start - end(n) < eps;
-      const duration = connected || !Number.isInteger(n.duration * 4) ? end(n) - start : n.duration;
-      return { ...n, start, duration };
-    }
-    return n;
+    const start = n.sourceTuplet ? n.start : bassAttack(n.start, band.accents, tempo);
+    if (start === n.start) return n;
+    // Connected syllables share a boundary. A later attack can still
+    // shorten this note, but moving an onset must not cut a new hole.
+    const connected = next && next.start - end(n) < eps;
+    const duration = connected || !Number.isInteger(n.duration * 4) ? end(n) - start : n.duration;
+    return { ...n, start, duration };
   };
 }
 
@@ -78,6 +81,7 @@ export function sungBass(
   total: number,
   range: readonly [number, number],
   melody: Pitch[] = [],
+  strums?: ReadonlyMap<number, number>,
 ) {
   const minBeats = (0.17 * tempo) / 60;
   // The singing threshold is physical time. Engrave the shortest usable
@@ -113,7 +117,7 @@ export function sungBass(
       lyric: !placed || start - end(placed) >= 0.5 ? 'Dum' : 'dn',
     });
   }
-  singableRegister(notes, range, tempo, melody);
+  singableRegister(notes, range, tempo, melody, strums);
   return notes;
 }
 

@@ -9,8 +9,12 @@ import { sourcePlanChords } from './grooveSourcePlan';
 import { inferChords, inspectArrangement, recommendLeadPart } from './arrange';
 import { beatsPerBar, newId, transposeChordSymbol, transposeKey, validateProject } from './music';
 import type { ArrangementOptions, ArrangementSectionPlan, ChordEvent, NoteEvent, ScorePart, ScoreProject } from './types';
-import { planVocalBreaths } from './vocalBreathing';
+import { releaseBassPulses } from './bassBreaths';
+import { MIN_BREATH_SECONDS, phraseLimitSeconds, planVocalBreaths } from './vocalBreathing';
 import { recordingBasis } from './recordingArrangement';
+import { pedalGroove, strummedAttacks, strummedPulse, voicePedal } from './recordingBass';
+import { singRiff } from './recordingRiff';
+import { strumBass } from './strumSection';
 import { hasSyllablePhrasing } from './leadRelay';
 import { currentVocalLayers, layerNotes } from './independentVocals';
 import { applyRecordedPhrasing, sungBass } from './arrangeRecording';
@@ -31,7 +35,7 @@ type Task = Span & { strength: number; lyric?: string };
 const pc = (n: number) => (n % 12 + 12) % 12;
 const pitchNameClass = (name: string) =>
   pc(NAMES[name.charAt(0)] + (name.charAt(1) === '#' ? 1 : name.charAt(1) === 'b' ? -1 : 0));
-const endOf = (n: NoteEvent) => n.start + n.duration;
+const endOf = (n: Pick<NoteEvent, 'start' | 'duration'>) => n.start + n.duration;
 const overlap = (n: NoteEvent, span: Span) => Math.max(0, Math.min(span.end, endOf(n)) - Math.max(span.start, n.start));
 const sounding = (notes: NoteEvent[]): Pitched[] =>
   notes.filter((n): n is Pitched => n.midi !== null && n.velocity > 0).sort((a, b) => a.start - b.start);
@@ -130,9 +134,9 @@ function phraseLift(lead: Pitched[], sections: ArrangementSectionPlan[], measure
 /** Keep downbeats, changes of harmony and their source timing. In quieter
  * phrases let the bass breathe instead of singing every ghost or octave echo. */
 function phraseBass(source: Pitched[], chords: ChordEvent[], sections: ArrangementSectionPlan[], levels: number[], bar: number, transpose: number,
-  accents?: ReadonlyMap<number, number>) {
+  accents?: ReadonlyMap<number, number>, recordingTempo?: number, localAttacks?: ReadonlySet<number>) {
   const notes: Pitched[] = [];
-  const attacks = new Set(accents && source.map(n => n.start));
+  const attacks = accents && new Set(source.map(n => n.start));
   let chord = -1, section = 0;
   for (const [i, n] of source.entries()) {
     const bi = Math.floor(n.start / bar);
@@ -145,12 +149,21 @@ function phraseBass(source: Pitched[], chords: ChordEvent[], sections: Arrangeme
     const anchor = !prev || Math.floor(prev.start / bar) !== bi || previousChord !== chord;
     const echo = prev && pc(prev.midi) === pc(n.midi);
     const returning = next && prev && pc(prev.midi) === pc(next.midi) && next.start - n.start <= 1;
-    // A recurring pickup on the bass stem can be the groove itself. Keep
-    // only attacks actually present here; sungBass still enforces spacing.
-    const pulse = accents && (accents.has(n.start) || (n.velocity >= .6 && !Number.isInteger(n.start) &&
-      [-4, -2, -1, 1, 2, 4].some(k => attacks.has(n.start + k * bar))));
-    if (!anchor && !pulse && (mode === 'sustain' || lift < .46) && n.duration <= 1 && (echo || returning)) continue;
+    // A strum supports only its own onset. It cannot enable the recurring
+    // pickup rule for the rest of the song without a separate accent track.
+    const pulse = localAttacks?.has(n.start) || accents?.has(n.start) || (attacks && n.velocity >= .6 &&
+      !Number.isInteger(n.start) && [-4, -2, -1, 1, 2, 4].some(k => attacks.has(n.start + k * bar)));
     const last = notes.at(-1);
+    if (!anchor && !pulse && (mode === 'sustain' || lift < .46) && n.duration <= 1 && (echo || returning)) {
+      // Suppress the repeated consonant, not the rest of a ringing string.
+      // A real breath, a turn or a detached ghost note ends the vowel.
+      if (recordingTempo && last && prev.midi === n.midi && pc(last.midi) === pc(n.midi + transpose) &&
+          n.origin === 'transcribed' && prev.origin === 'transcribed' && !n.lyric && !n.sourceTuplet &&
+          (n.start - Math.min(endOf(last), endOf(prev))) * 60 / recordingTempo < MIN_BREATH_SECONDS - EPS) {
+        last.duration = Math.max(last.duration, endOf(n) - last.start);
+      }
+      continue;
+    }
     const sourceMotion = prev ? n.midi - prev.midi : 0;
     const desired = last ? last.midi + Math.max(-12, Math.min(12, sourceMotion)) : BASS.center;
     const contour = !anchor && mode === 'groove' ? .35 + lift * .95 : .28;
@@ -245,7 +258,7 @@ function pulseEntry(task: Task, slot: Span, pulse: number, midi: number, lead: P
 
 function chooseVoicing(chord: ChordEvent, tasks: (Task | null)[], lead: Pitched[], bass: Pitched[],
                        motif: Pitched[], previous: number[], style: ArrangementOptions['style'],
-                       refresh = false, printedColours: false | 'printed' | 'open' = false) {
+                       refresh = false, printedColours: false | 'printed' | 'open' = false, longVowels = false) {
   const classes = [...new Set(chord.pitches.map(pc))];
   const rootName = chord.symbol.match(/^([A-G][b#]?)/)?.[1];
   const root = rootName ? pitchNameClass(rootName) : bassClass(chord);
@@ -266,7 +279,12 @@ function chooseVoicing(chord: ChordEvent, tasks: (Task | null)[], lead: Pitched[
     const motion = Math.abs(midi - previous[vi]);
     let cost = Math.abs(midi - voice.center) * (voice.id === 't' ? 1.15 : .45) + motion * .43 + Math.max(0, motion - 5) * 1.1;
     if (task) {
-      for (const note of lead) cost += overlap(note, task) * clash(midi, note.midi);
+      for (const note of lead) {
+        // A generated pad covering an entire partner attack masks the
+        // second entrance before the two soloists are assigned.
+        const covered = note.vocalTask === 'countervoice' && midi === note.midi;
+        cost += overlap(note, task) * (covered ? 12 : clash(midi, note.midi));
+      }
       for (const note of bass) {
         if (note.midi > midi && overlap(note, task) > EPS) cost += 60;
         if (overlap(note, task) >= .25) cost += overlap(note, task) * clash(midi, note.midi) * .67;
@@ -306,7 +324,9 @@ function chooseVoicing(chord: ChordEvent, tasks: (Task | null)[], lead: Pitched[
       if (!tasks[vi]) return;
       for (const note of lead) if ([1, 13].includes(Math.abs(note.midi - midi))) total += 40 * overlap(note, tasks[vi]!);
     });
-    total += (Math.min(3, heard.length) - new Set(heard.map(pc)).size) * 3.1;
+    // Long, unbroken vowels expose octave doubling much longer than
+    // a short consonant. Give a missing chord tone the weight of a third.
+    total += (Math.min(3, heard.length) - new Set(heard.map(pc)).size) * (longVowels ? 8 : 3.1);
     for (const [vi, vj] of [[0, 1], [1, 2], [0, 2]]) {
       const distance = candidate[vi] - candidate[vj];
       total += (vi + 1 === vj ? Math.max(0, distance - 12) * 1.6 : 0);
@@ -645,20 +665,49 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
   const basis = options.groovePhrasing === 'pulse' && !options.accompanimentIds?.length ?
     recordingBasis(source, leadPart) : undefined;
   const band = basis?.driven && bassPart && basis.bass?.id === bassPart.id ? basis : undefined;
-  const accents = hasSyllablePhrasing(source, options) && options.difficulty !== 'easy' ? band?.accents : undefined;
+  const syllables = hasSyllablePhrasing(source, options);
+  const accents = syllables && options.difficulty !== 'easy' ? band?.accents : undefined;
+  const longVowels = !!band && !syllables && options.vocalWriting === 'ensemble-2' && !!options.divisi?.length;
   // The single-note staff may carry the lower answer. Reserve the heard
   // melody when choosing chord tones, before a pad can bridge changes
   // and make assigning the actual duet impossible. This adds no notes.
   const [soloLow, soloHigh] = options.ensemble?.ranges?.Solo ?? [48, 79];
-  const recovered = accents && options.ensemble?.Solo === 2 && !options.vocalSplit
-    ? currentVocalLayers(source, leadPart).filter(l => l.branch === 'stereo')
-        .flatMap(l => layerNotes(l, transpose, 'countervoice')).filter(hasPitch)
-        .filter(n => n.midi >= soloLow && n.midi <= soloHigh)
+  // With no syllable grid, the section writer cannot move these vowels
+  // later. Give independent, in-range duet entries space in the first pass.
+  const recovered = band && options.vocalWriting === 'ensemble-2' && !options.vocalSplit
+    ? currentVocalLayers(source, leadPart).flatMap(l => {
+        const duet = l.kind === 'duet' && options.ensemble?.Solo === 2;
+        if (syllables ? !accents || !duet || l.branch !== 'stereo'
+          : !duet && !(l.kind === 'harmony' && options.divisi?.length)) return [];
+        const notes = layerNotes(l, transpose, duet ? 'countervoice' : 'recorded-harmony').filter(hasPitch);
+        if (duet && notes.some(n => n.midi < soloLow || n.midi > soloHigh)) return [];
+        if (!syllables && notes.some((n, i) => l.notes[i].pairedFrames < 2 || sung.some(m =>
+          overlap(m, { start: n.start, end: endOf(n) }) > EPS && Math.abs(m.midi - n.midi) <= 1))) return [];
+        return notes;
+      })
     : [];
-  const line = levels ? phraseBass(sourceBass, project.chords, sections, levels, bar, transpose, accents)
+  const strums = band && bassPart && options.vocalWriting === 'ensemble-2' && options.recordingFeel === 'strummed'
+    && !options.bassDevelopment && options.difficulty !== 'easy' ? strummedPulse(source, bassPart) : undefined;
+  const localAttacks = strums?.size && bassPart && band ? strummedAttacks(source, bassPart, strums, band.accents) : undefined;
+  const line = levels ? phraseBass(sourceBass, project.chords, sections, levels, bar, transpose, accents,
+    band && options.vocalWriting === 'ensemble-2' ? source.tempo : undefined, localAttacks)
     : fitMonody(sourceBass, BASS, transpose, 'dum', .69);
+  let fifths = 0;
+  if (strums?.size) for (const n of line) {
+    const interval = strums.get(n.start);
+    if (!interval) continue;
+    const range = options.ensemble?.ranges?.B ?? BASS.range;
+    if (!pitchesIn([pc(n.midi + interval)], range).length) continue;
+    n.midi += interval;
+    fifths++;
+  }
+  const picked = strums?.size && bassPart ? strumBass(source,bassPart,line,transpose,options.ensemble?.ranges?.B ?? BASS.range,strums) : 0;
+  const pedals = band && bassPart && options.vocalWriting === 'ensemble-2' && options.recordingFeel === 'pedal'
+    && !options.bassDevelopment && options.difficulty !== 'easy'
+    ? voicePedal(line, pedalGroove(source, bassPart), transpose, options.ensemble?.ranges?.B ?? BASS.range) : 0;
+  const riff = pedals && bassPart ? singRiff(source, bassPart, line, transpose, options.ensemble?.ranges?.B ?? BASS.range, sung) : 0;
   const bass = band ? sungBass(line, band, source.tempo, total, options.ensemble?.ranges?.B ?? BASS.range,
-    accents ? sung.concat(recovered) : undefined) : line;
+    accents || strums?.size ? sung.concat(recovered) : undefined, strums) : line;
   // A sparse bass may need support between attacks, but silence before its
   // first entrance is orchestration. A chord symbol is not an entrance cue.
   // The source-plan option changes what the upper voices sing. Filling bass
@@ -721,7 +770,7 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
     }
     const melody = leadHere.concat(recovered.filter(n => overlap(n, slot) > EPS));
     const next = chooseVoicing(slot.chord, tasks, melody, bassHere, motif, voicing, options.style, refresh,
-      useSourcePlan && options.harmonyColours ? options.harmonyColours : false);
+      useSourcePlan && options.harmonyColours ? options.harmonyColours : false, longVowels);
     if (!next) continue;
     voicing = next;
     if (options.groovePhrasing === 'pulse' && tasks[0] && leadHere.length && section.kind !== 'intro' && !motif.length) {
@@ -732,9 +781,9 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
       const notes = drafts[vi];
       const previous = notes.at(-1);
       const midi = voicing[vi];
-      // A new chord re-articulates a held inner vowel, so the harmony change
-      // is audible even when that singer keeps the same pitch.
-      const rearticulate = false;
+      // Leave the chord change available for the joint vocal pass. If
+      // merged here, only common tones would be legal over both chords.
+      const rearticulate = longVowels && refresh;
       // A new vowel after a rest restates the chord, so a singer with a gap
       // here may enter with it rather than wait for the next slot.
       const entry = refresh && vi > 0 && (!previous || task0.start > endOf(previous) + EPS) && task0.start > slot.start + EPS
@@ -790,10 +839,18 @@ export function arrangeGroove(source: ScoreProject, options: ArrangementOptions)
   const developed = options.bassDevelopment && sourceBass.length && sung.length
     ? developBass(project, sung, sections, bar, pulse) : 0;
   const recorded = band && applyRecordedPhrasing(source, leadPart, options, project, band, sections, phraseSeconds);
+  const pulseBass = band && options.vocalWriting === 'ensemble-2' && options.policy === 'local-1'
+    ? project.parts.find(v => v.role === 'bass') : undefined;
+  const releases = pulseBass ? releaseBassPulses(pulseBass, source.tempo, phraseLimitSeconds(options.difficulty)) : 0;
   const report = inspectArrangement(project);
   if (!sourceBass.length) report.warnings.push('没有可用的独立低音轨，Bass 由可用和弦的根音或转位低音支撑。');
   if (!writtenChords.length) report.warnings.push('源谱没有可用的和弦标记，伴唱使用推断和弦，请对照原曲。');
   report.changes = [
+    ...(releases ? ['Bass 在连续短音中留了 ' + releases + ' 次换气，原有起拍不动。'] : []),
+    ...(picked ? ['Bass 在 ' + picked + ' 小节与拨弦分担正拍和提前的弱起。'] : []),
+    ...(riff ? ['Bass 在 ' + riff + ' 小节以反复听到的低音落点分句，保留提前换和弦的切分和回到踏音的弱起。'] : []),
+    ...(pedals ? ['Bass 在 ' + pedals + ' 处反复音型上换气或接唱和弦共同音，保留后面的弱拍。'] : []),
+    ...(fifths ? ['保留连续拨弦的节拍，Bass 在 ' + fifths + ' 处用五度回应根音。五度是新写的声部。'] : []),
     `Solo 保留已选主旋律的 ${leadNotes.length} 个发声音符、起拍和时值。`,
     ...(recorded?.articulations ? [`按分轨低音安排可唱的八度，内声部接住 ${recorded.articulations} 处伴奏重音。`] : []),
     ...(recorded?.replies ? [`合唱声部接唱了 ${recorded.replies} 句与主唱对齐的和声候选。`] : []),

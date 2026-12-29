@@ -22,7 +22,7 @@ class _Record(BaseModel):
 
 
 class Point(_Record):
-    section: Literal['S', 'A', 'T', 'B', 'O', 'V']
+    section: Literal['S', 'A', 'T', 'M', 'B', 'O', 'V']
     partIds: list[Identifier] = Field(min_length=1, max_length=100)
     noteId: Identifier | None = None
     beat: Position

@@ -57,6 +57,25 @@ async function importDraft(page: Page, project = recording()) {
   return { project, click };
 }
 
+test('skipping a blank count never turns the end of the drums into the end of the song', async ({ page }) => {
+  const p = recording(90);
+  p.chords = p.chords.slice(1);
+  for (const v of p.parts) v.notes = v.notes.filter(n => n.start >= 4 && n.start < 32);
+  const { click } = await importDraft(page, p);
+  const dialog = page.getByRole('dialog', { name: '阿卡贝拉编配' });
+  const choices = dialog.getByRole('radiogroup', { name: '编配长度' });
+  const short = choices.getByRole('radio', { name: /跳过开头/ });
+  await expect(short).toBeChecked();
+  await expect(choices).not.toContainText('唱至第');
+  await choices.getByRole('radio', { name: /保留全曲/ }).check();
+  await short.check();
+  await dialog.getByRole('checkbox', { name: /按录音底稿试编/ }).check();
+  await click('生成阿卡贝拉谱');
+  await expect(page.getByRole('tab', { name: /阿卡贝拉/ })).toHaveAttribute('aria-selected', 'true');
+  const draft = await exportedProject(page);
+  expect(draft.arrangement?.measureMap).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+});
+
 test('an interrupted vocal check is visible before the user chooses singers', async ({ page }) => {
   const project = recording();
   delete project.source.analysis!.independentVocals;
@@ -70,9 +89,16 @@ test('an interrupted vocal check is visible before the user chooses singers', as
 test('recording draft offers two leads and keeps the measured overlap through the real worker and export', async ({
   page,
 }) => {
+  await page.addInitScript(() => localStorage.setItem('coro.choir-counts.v1',
+    JSON.stringify({ Solo: 2, S: 2, A: 2, T: 1, B: 1, VP: 1 })));
   const { project, click } = await importDraft(page);
   const dialog = page.getByRole('dialog', { name: '阿卡贝拉编配' });
   await expect(dialog.getByText(/这份底稿未完成叠唱核对/)).toHaveCount(0);
+  await expect(dialog.getByLabel('主唱人数', { exact: true })).toHaveValue('1');
+  await dialog.getByRole('button', { name: /用上次的编制/ }).click();
+  await expect(dialog.getByLabel('主唱人数', { exact: true })).toHaveValue('2');
+  await dialog.getByRole('button', { name: /按这首歌推荐/ }).click();
+  await expect(dialog.getByLabel('主唱人数', { exact: true })).toHaveValue('1');
   await dialog.getByRole('button', { name: /试用双主唱和分部/ }).click();
   await expect(dialog.getByLabel('主唱人数', { exact: true })).toHaveValue('2');
   await expect(dialog.getByLabel('人声打击乐人数', { exact: true })).toHaveValue('1');

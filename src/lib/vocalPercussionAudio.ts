@@ -4,8 +4,24 @@ export const MOUTH_RATE = 24000;
  * the pop VP bank opt in. These short air and tongue sounds have no note
  * target and use identical excitation for offline and live comparisons. */
 export function mouthColor(midi: number, lyric: string | undefined, gate: number): Float32Array | undefined {
-  if (midi !== 37 && midi !== 46) return;
+  if (midi !== 36 && midi !== 37 && midi !== 46) return;
   const text = lyric?.trim().toLowerCase();
+  if (midi === 36 && text === 'p') {
+    // Closed lips part briefly. Low-pass the air burst instead of triggering
+    // a second pitched kick so the approaching downbeat keeps its weight.
+    const size = Math.floor(MOUTH_RATE * Math.min(gate, .075));
+    if (!(size > 2)) return;
+    const wave = new Float32Array(size);
+    let seed = 47, low = 0, body = 0;
+    for (let i = 0; i < size; i++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      low += .39 * (seed / 2147483648 - 1 - low);
+      body += .26 * (low - body);
+      wave[i] = Math.min(1, i / 18, (size - i - 1) / 48) *
+        (.5 * low + .86 * body) * Math.exp(-i / (MOUTH_RATE * .014));
+    }
+    return wave;
+  }
   const hiss = midi === 46 && text === 'tsi';
   if (!hiss && !(midi === 37 && text === 'ka')) return;
   const size = Math.floor(MOUTH_RATE * Math.min(gate, hiss ? .178 : .085));

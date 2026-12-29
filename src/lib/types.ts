@@ -333,6 +333,9 @@ export interface SourceInfo {
       bpm: number;
       offsetSeconds: number;
       bars: Array<{ start: number; pitches: number[][]; chords: ChordEvent[];
+        strum?: { version:'strum-attacks-1'; offsets:number[]; chroma:number[] };
+        /** Sounding key, relative strength, observed onset in recording ms (null for a sustain). */
+        piano?: { version: 'keyboard-gestures-1'; keys: [number, number, number | null][][] };
         bass: Array<VocalAnchor & { velocity: number }> }>;
     };
     /** Chord stabs on the selected recording's bass clock, not sung notes. */
@@ -380,6 +383,19 @@ export interface SourceInfo {
       bpm: number;
       offsetSeconds: number;
       phrases: VocalLayer[];
+      /** Two independently supported pitches after the paired voice releases. */
+      releaseTurns?: Array<{
+        guide: VocalAnchor;
+        pickup: number;
+        notes: Array<{
+          start: number;
+          duration: number;
+          midi: number;
+          sourceStartMs: number;
+          sourceEndMs: number;
+          supportFrames: number;
+        }>;
+      }>;
       /** Partial upper contours for composing answers, never singer assignments. */
       upperTurns?: Array<Pick<VocalLayer, 'anchors' | 'backingAnchors'> & {
         notes: Array<Omit<VocalLayer['notes'][number], 'pairedFrames'> & { independentFrames: number }>;
@@ -428,8 +444,11 @@ export interface SourceInfo {
     confirmedBranchPhrases?: {version:'listener-branch-phrases-1'; phrases:ConfirmedBranchPhrase[]};
     /** Only for reversing an explicit local spelling edit. Not acoustic evidence or a new singer assignment. */
     graceSpellings?: {version:'reviewed-grace-spelling-1'; pairs:Array<{partId:string; prefix:NoteEvent; host:NoteEvent; donor?:NoteEvent}>};
+    /** Optional offline ASR. Placed only on the same attack after form and lead assignment. */
+    sungWords?: { version: 'sung-words-1'; partId: 'game-vocals'; uploadSha256: string;
+      words: Array<{noteId:string; text:string; start:number; duration:number; midi:number; support:number}> };
     leadEventAnchors?: { version: 'lead-event-anchors-1'; partId: 'game-vocals'; uploadSha256: string;
-      notes: Array<{noteId: string; midi: number; startMs: number; endMs: number}> };
+      notes: Array<{noteId: string; midi: number; startMs: number; endMs: number; vowelFrom?: string}> };
     /** Other pitched material on the separated foreground branch, not a replacement melody. */
     leadIdentityDisputes?: {version:'lead-identity-disputes-1';partId:'game-vocals';
       intervals:Array<{startBeat:number;endBeat:number;startSeconds:number;endSeconds:number;reason:'competing-line';noteIds:string[];leadBranchPitches:number[];evidence:string[]}>;
@@ -478,14 +497,21 @@ export interface EnsembleProfile {
   S: number;
   A: number;
   T: number;
+  /** A low harmony singer, independent of bass divisi. */
+  Bar?: 0 | 1;
   B: number;
   VP: 0 | 1;
-  ranges?: Partial<Record<ChoirVoice | 'Solo', [number, number]>>;
+  ranges?: Partial<Record<ChoirVoice | 'Solo' | 'Bar', [number, number]>>;
 }
 
 export interface ArrangementFeedback extends MeasureLock {
   kind: 'busy' | 'empty' | 'fragmented' | 'repeated' | 'harmony' | 'difficult';
   partId?: string;
+}
+
+export interface RecordingIntro {
+  empty: number;
+  repeat?: MeasureLock;
 }
 
 export interface ArrangementOptions {
@@ -494,8 +520,14 @@ export interface ArrangementOptions {
   policy?: 'local-1';
   /** Explicit opt-in on new drafts. Historical versions retain their writing. */
   vocalWriting?: 'ensemble-1' | 'ensemble-2';
+  /** Frozen on recommendation. Only applies while the recorded anchors still match. */
+  recordingFeel?: 'strummed' | 'flowing' | 'pedal';
   upperMelody?: boolean;
   trimIntroBars?: number;
+  /** Whole bars on the recording clock, chosen before generating any voices. */
+  recordingIntro?: RecordingIntro;
+  /** Last source bar before a verified spoken-only coda. Absent keeps all speech. */
+  omitNarrationAfter?: number;
   /** Additional singers within each SATB section. */
   divisi?: Array<'S' | 'A' | 'T' | 'B'>;
   /** When split voices reunite, sing the active line for whole resting bars. */
@@ -620,6 +652,9 @@ export interface ScoreProject {
     feedback?: ArrangementFeedback[];
     /** Locked ranges use the displayed arrangement's measure numbers. */
     locks?: MeasureLock[];
+    /** Playback of one measured vowel after cuts. Score positions only, without recording data. */
+    sungGrid?: 'straight-sixteenth';
+    recordedTurns?: Array<{ head: string; tail: string; start: number; pivot: number; end: number; from: number; to: number }>;
     /** Source measure by displayed bar; null or a missing tail entry marks a newly added bar. */
     measureMap?: Array<number | null>;
   };

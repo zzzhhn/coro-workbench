@@ -16,6 +16,7 @@ from .comping import comping_cues
 from .game import transcribe_lead
 from .lead_event_anchors import attach_lead_event_anchors
 from .lead_phrase_review import attach_lead_phrase_review
+from .local_words import attach as attach_sung_words
 from .rhythm import fit_beat_grid
 from .rhythm_section import describe_section, resolve_section, set_draft_levels
 from .score_rhythm import VERSION as RHYTHM_VERSION, infer_part_rhythm
@@ -23,6 +24,9 @@ from .stem_harmony import resolve_accompaniment
 from .storage import JobStatus, atomic_json, read_json
 from .vocal_focus import resolve_foreground
 from .vocal_pair_review import attach as attach_vocal_pair_review
+from .vocal_plateau import recover_repeated_attacks
+from .vocal_recovery import refine_attacks
+from .release_turns import attach_release_turns
 
 VERSION = 'recording-arrangement-draft-1'
 
@@ -99,7 +103,8 @@ def transcribe_arrangement_draft(directory: Path, project: dict, request: dict, 
     else:
         source['warnings'].append('伴奏和弦证据不足，底稿将这层留空。')
     describe_section(project, section, from_stems=True)
-    bind_colours(project, harmony.pop('colours', None))
+    bind_colours(project, harmony.pop('colours', None), harmony.get('strumAttacks'),
+                 harmony.get('keyboardGestures'))
     cues = comping_cues(harmony, parts, rhythm_audits, grid, chords)
     if cues:
         source['analysis']['comping'] = cues
@@ -135,5 +140,18 @@ def transcribe_arrangement_draft(directory: Path, project: dict, request: dict, 
     set_draft_levels(project)
     project = attach_lead_phrase_review(directory, project, status)
     project = attach_lead_event_anchors(directory, project, request.get('uploadSha256'))
+    # Use the decoder's clock before binding either pair review or words to a pitch.
+    corrections = []
+    project = recover_repeated_attacks(directory, project, corrections)
+    if corrections:
+        receipt['repeatedAttackCorrections'] = corrections
     project = attach_vocal_pair_review(directory, project, request.get('uploadSha256'))
+    project = attach_sung_words(directory, project, request, status)
+    # Word recognition uses the original decoder clock. Only now is it safe
+    # to separate two pitches of one syllable or reject a wordless echo.
+    refinements = []
+    project = refine_attacks(directory, project, refinements)
+    project = attach_release_turns(directory, project)
+    if refinements:
+        receipt['leadAttackRefinements'] = refinements
     return project, receipt

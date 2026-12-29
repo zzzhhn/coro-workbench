@@ -41,12 +41,128 @@ function describe(notes: NoteEvent[]) {
 }
 type Bar = ReturnType<typeof describe>;
 
+// When the singer already supplies the syncopation, the beatboxer can
+// mark the pulse or leave a breath after the last kick of a turnaround.
+// Derive the steady foot from this kit. A tom fill or a swing feel wins.
+function riffPocket(bars: Bar[], i: number, low: NoteEvent[], gap: number) {
+  const bar = bars[i];
+  if (!bar.safe || !low.length || low.some(n=>!n.id.startsWith('riff-b-')) || bar.swing) return;
+  const straight = (b: Bar) => b.safe && !b.swing && b.notes.every(n => Number.isInteger(n.start*4)) &&
+    b.hands.every(n => n.midi === 42 || n.midi === 46 || n.midi === 38 && n.velocity < .62);
+  // The same bass anticipation can have a different snare flourish each
+  // time. Only reduce it if the kick pattern itself establishes the break.
+  const lastKick = bar.feet.at(-1);
+  const push = lastKick && at(lastKick,1.5) && bar.feet.some(n=>at(n,.75)) && bar.backs.some(n=>at(n,1));
+  const recurring = !!push && low.some(n=>at(n,1.5) && n.duration>=1) &&
+    bar.hands.every(n=>n.midi===42 || n.midi===46 || n.midi===38 && n.start%4>=2) &&
+    bar.hands.filter(n=>n.midi===38).length<=1 &&
+    bars.filter(b=>b.key===bar.key && straight(b) && b.backs.some(n=>at(n,1))).length>=3;
+  // If the fill itself is irregular, keep its attacks on the recording
+  // clock. Move just the crowded kick to the nearest open hat position
+  // under the bass vowel. Do not attach a recording id to a moved hit.
+  const crowded = bar.feet.find(n=>bar.backs.some(b=>b.start>n.start && b.start-n.start<gap-eps));
+  if (!recurring && crowded && bar.hands.some(n=>n.midi===38 || !Number.isInteger(n.start*4)) &&
+      bar.notes.every(n=>!n.sourceTuplet && n.midi!==37) && low.some(n=>n.start<=crowded.start &&
+        n.start+n.duration>=crowded.start+.25-eps)) {
+    const shift = Math.floor(crowded.start)+.5;
+    const hat = bar.hands.find(n=>n.start===shift && n.midi===42);
+    if (shift < crowded.start && bar.feet.length>=2 && !bar.notes.some(n=>n!==hat && n!==crowded &&
+        Math.abs(n.start-shift)<gap-eps)) {
+      const sequence = bar.notes.filter(n=>n!==hat).map(n=>n===crowded ? {...n,start:shift}:n);
+      return sequence.map((n,j)=>{
+        const midi=n.midi as Drum;
+        return {id:'pocket-fill-'+i+'-'+j,start:n.start,midi,velocity:n.velocity,origin:'arranged',
+          lyric:syllables[midi],duration:Math.min(.5,(sequence[j+1]?.start??4*i+4)-n.start),
+          ...(n.start===shift ? {} : {sourceRef:n.sourceRef??n.id})} satisfies NoteEvent;
+      });
+    }
+  }
+  if (!recurring && (!straight(bar) || !bar.feet.length || !bar.backs.length)) return;
+  const near = bars.slice(Math.max(0,i-4),i+5).filter(b => straight(b) && b.backs.length===2);
+  const model = near.filter(b => b.feet.length===2 && at(b.feet[0],0) && at(b.feet[1],2));
+  if (!recurring && ((model.length<2 && !(crowded && model.length && low.some(n=>at(n,1.5)))) ||
+      !near.some(b => b.hands.length>=2))) return;
+  const release = recurring || push && low.some(n => at(n,1.5)) && near.some(b => b !== bar && b.key === bar.key);
+  if (!release && !bar.backs.some(n => at(n,3)) && !bar.notes.some(n => n.start%4>=2.5)) return;
+  const strokes: NoteEvent[] = [];
+  for (let beat=0;beat<(release?2:4);beat+=.5) {
+    const foot = beat===0 || beat===(release?1.5:2);
+    const midi: Drum = foot ? 36 : Number.isInteger(beat) ? 38 : 42;
+    const hit = bar.notes.find(n => n.midi===midi && at(n,beat));
+    strokes.push({id:'pocket-'+i+'-'+beat*12, midi,start:4*i+beat,duration:.5,
+      lyric:syllables[midi],velocity:hit?.velocity ?? (foot?.61:midi===38?.55:.33),origin:'arranged',
+      ...(hit ? {sourceRef:hit.sourceRef ?? hit.id} : {})});
+  }
+  return strokes;
+}
+
+// One mouth cannot always release a kick in time for the next snare.
+// If Bass actually sings the anticipation through the pulse, give VP a
+// less crowded foot pattern heard repeatedly in the same run. Only the
+// choice of feet changes: provenance is looked up in the *local* kit.
+function shareFoot(bars: Bar[], index: number, low: NoteEvent[], gap: number) {
+  const straight = (b?: Bar) => b?.safe && b.backs.length === 2 && b.hands.length &&
+    b.hands.every(n => n.midi === 42 || n.midi === 46) &&
+    b.notes.every(n => Number.isInteger(n.start * 4));
+  const bar = bars[index];
+  if (!low.length || !straight(bar)) return;
+  const { feet, backs } = bar;
+  const j = feet.findIndex(n => backs.some(b => b.start > n.start && b.start - n.start < gap - eps));
+  if (j < 1) return;
+  const push = feet[j - 1], tight = feet[j];
+  const pulse = Math.floor(tight.start);
+  if (push.start !== pulse - .5 || !low.some(n => n.midi != null && n.velocity > 0 &&
+      Math.abs(n.start - push.start) <= .125 && n.start + n.duration >= pulse + .25)) return;
+  const near: Bar[] = [];
+  for (const step of [-1, 1]) for (let d = 1; d <= 6; d++) {
+    const b = bars[index + d * step];
+    if (!straight(b)) break;
+    near.push(b);
+  }
+  if (!near.some(b => b.key === bar.key)) return;
+  const result = [...feet];
+  result.splice(j - 1, 2, { ...tight, start: pulse, velocity: Math.min(push.velocity, tight.velocity) });
+  if (near.filter(b => b.feet.length === result.length &&
+      b.feet.every((n, i) => at(n, result[i].start % 4))).length >= 2) return result;
+}
+
+// A soft pickup into a strong foot can be sung with a dry lip release.
+// Listen for recurring pairs, not a lone syncopation or two equal kicks.
+// Keep the drum identity and timing in the score and MIDI export.
+function lipPickups(p: ScoreProject, bars: Bar[], line: NoteEvent[]) {
+  const pairs = bars.map(({ safe, feet, backs }, i) => {
+    if (!safe || backs.length || feet.filter(n => Number.isInteger(n.start)).length < 3) return [];
+    const next = bars[i + 1];
+    const anchors = [...feet, ...(next?.safe ? next.feet.slice(0, 1) : [])];
+    return feet.filter((n, j) => {
+      const strong = anchors[j + 1];
+      return strong && Number.isInteger(strong.start) && strong.start - n.start <= .5 &&
+        !Number.isInteger(n.start) && n.velocity <= .75 * strong.velocity;
+    });
+  });
+  const light = new Set(pairs.flatMap((group, i) =>
+    group.length >= 2 && (pairs[i - 1]?.length >= 2 || pairs[i + 1]?.length >= 2)
+      ? group.map(n => n.id) : []));
+  if (!light.size) return line;
+  let count = 0;
+  const result = line.map((n, i) => {
+    const next = line[i + 1];
+    if (!light.has(n.sourceRef ?? '') || !kick(n) || !next || !kick(next) ||
+        next.start !== Math.ceil(n.start) || n.sourceTuplet || n.articulation) return n;
+    count++;
+    return { ...n, lyric: 'p' };
+  });
+  if (count) p.arrangement!.report.changes.push('VP 将 ' + count + ' 个轻弱起改用短唇音 p，正拍保留底鼓 B。');
+  return result;
+}
+
 // Only reduce a run where the kit repeatedly states both backbeats.
 // Foot patterns identify related bars without assuming a verse length or
 // even that two consecutive bars share a feel. Silence is not missing data.
-function pocket(bars: Bar[], index: number, beforeVoice: boolean, triplets: boolean) {
+function pocket(bars: Bar[], index: number, beforeVoice: boolean, triplets: boolean, shared?: NoteEvent[]) {
   const bar = bars[index];
-  const { notes, feet, hands, backs, safe } = bar;
+  const { notes, hands, backs, safe } = bar;
+  const feet = shared ?? bar.feet;
   if (!safe || !notes.length) return;
   const near = bars
     .slice(Math.max(0, index - 4), index + 5)
@@ -212,8 +328,7 @@ function pocket(bars: Bar[], index: number, beforeVoice: boolean, triplets: bool
   return strokes;
 }
 
-// Give up a subdivision, never a kick or a backbeat. Reconsider a whole
-// bar if it would crowd a retained stroke just outside it.
+// Reconsider a whole bar if it would crowd a retained stroke just outside it.
 export function steadyPocket(p: ScoreProject, kit: ScorePart, line: NoteEvent[]) {
   const options = p.arrangement?.options;
   if (
@@ -235,14 +350,19 @@ export function steadyPocket(p: ScoreProject, kit: ScorePart, line: NoteEvent[])
     return result;
   };
   const bars = bucket(kit.notes).map(describe);
+  line = lipPickups(p, bars, line);
   if (bars.filter((b) => b.safe && b.backs.length === 2 && b.hands.length).length < 4) return line;
   const original = bucket(line);
   const gap = ((options.difficulty === 'advanced' ? 0.115 : 0.165) * p.tempo) / 60;
   if (gap > 0.5) return line;
   const reduced: NoteEvent[] = [];
-  let written = 0;
+  const bass = options.difficulty === 'medium' && !kit.muted && kit.volume > 0
+    ? p.parts.find(v => v.role === 'bass' && !v.muted && v.volume > 0) : undefined;
+  const low = bucket(bass?.notes ?? []);
+  let written = 0, paired = 0;
   for (let i = 0; i < bars.length; i++) {
-    const phrase = pocket(bars, i, i * 4 < firstLead, gap <= 1 / 3);
+    const shared = shareFoot(bars, i, low[i], gap);
+    const phrase = riffPocket(bars, i, low[i], gap) ?? pocket(bars, i, i * 4 < firstLead, gap <= 1 / 3, shared);
     const prev = reduced.at(-1);
     const next = original[i + 1]?.[0];
     if (
@@ -254,6 +374,7 @@ export function steadyPocket(p: ScoreProject, kit: ScorePart, line: NoteEvent[])
       (!phrase.length || !next || next.start - phrase.at(-1)!.start >= gap - eps)
     ) {
       reduced.push(...phrase);
+      if (shared) paired++;
       written++;
     } else reduced.push(...original[i]);
   }
@@ -290,5 +411,6 @@ export function steadyPocket(p: ScoreProject, kit: ScorePart, line: NoteEvent[])
   p.arrangement!.report.changes.push(
     'VP 按反复出现的底鼓和军鼓组织了 ' + written + ' 小节。弱拍和过门为单人口技改写，留出换气。',
   );
+  if (paired) p.arrangement!.report.changes.push('有 ' + paired + ' 小节由 Bass 唱切分，VP 改用附近反复出现的底鼓节奏，给军鼓留出收音时间。');
   return reduced.filter((n) => n.velocity > 0);
 }

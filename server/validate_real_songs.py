@@ -11,6 +11,7 @@ from pathlib import Path
 
 from . import config
 from .audio_quality import improve_project, note_quality
+from .experiment_storage import require_space
 from .pipeline import analyze_audio
 from .storage import JobStatus, atomic_json, utc_now
 
@@ -35,11 +36,14 @@ def main() -> None:
     songs = sorted(args.audio_dir.glob("*.mp3"))
     if not songs:
         raise SystemExit("No local MP3 inputs. This command never downloads user songs.")
+    splits = [("full", 0, 300)] if args.full else [("development", 0, args.development_seconds), ("holdout", args.holdout_start, args.holdout_seconds)]
+    require_space(config.DATA_DIR, len(songs) * sum(length for _, _, length in splits),
+                  len(songs) * len(splits))
     report = {"createdAt": utc_now(), "scope": "Mechanical behavior and independent model-consistency evaluation on user recordings; no annotated ground truth, no human listening acceptance.", "fullSongMode": args.full, "inputs": [{"filename": song.name, "sha256": sha256(song)} for song in songs], "results": []}
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    splits = [("full", 0, 300)] if args.full else [("development", 0, args.development_seconds), ("holdout", args.holdout_start, args.holdout_seconds)]
     for song in songs:
         for split, start, length in splits:
+            require_space(config.DATA_DIR, length)
             job_id = uuid.uuid4().hex
             directory = config.DATA_DIR / job_id
             directory.mkdir(parents=True)

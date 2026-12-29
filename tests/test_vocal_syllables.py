@@ -62,6 +62,34 @@ def take(root, bpm=120, pitch=55, offset=-.25, *, second=True, slur=False):
                 pair=dict(stemSha256=hashes, lead=[]), check=lambda: None)
 
 
+@pytest.mark.parametrize('together', [True, False])
+def test_one_decoder_register_flicker_only_changes_an_independent_untexted_line(tmp_path, together):
+    args = take(tmp_path, bpm=96, second=False)
+    if not together:
+        harmony = dict(args['lead'], f0=np.full_like(args['lead']['time'], 130.81))
+        path = tmp_path / 'backing' / 'vocals-fcpe.npz'
+        np.savez(path, **harmony)
+        atomic_json(path.with_name('score-evidence.json'), dict(contourSha256=file_sha256(path)))
+    n, r = args['notes'][30], args['clock'][30]
+    n['duration'] = 1
+    r['sourceEndSeconds'] = r['scoreEndSeconds'] = args['clock'][31]['sourceEndSeconds']
+    args['notes'][30:32] = [dict(n, duration=.125, midi=n['midi']-12),
+                            dict(n, start=n['start']+.125, duration=.875, id='tail')]
+    cut = r['sourceStartSeconds'] + .125*60/96
+    args['clock'][30:32] = [dict(r, scoreEndSeconds=cut, sourceEndSeconds=cut),
+                            dict(r, noteId='tail', sourceIds=['tail'], scoreStartSeconds=cut, sourceStartSeconds=cut)]
+    before = deepcopy((args['notes'], args['clock']))
+    out, clock, _, update = vocal_syllables.refine(**args, isolated=([], []))
+    assert (args['notes'], args['clock']) == before
+    assert update['syllables']['path'] == ('joint' if together else 'foreground')
+    if together:
+        assert 'sungPhrasing' not in update
+    else:
+        assert out[30] == n and clock[30] == dict(r, sourceIds=[n['id'], 'tail'])
+        assert len(out) == len(clock) == update['scoreNotes'] == 63
+        assert update['sungPhrasing']['moves'][0]['kind'] == 'register'
+
+
 @pytest.mark.parametrize('bpm,pitch,offset', [(120, 55, -.25), (98, 63, .13)])
 def test_second_consonant_in_one_gate_has_its_own_clock(tmp_path, bpm, pitch, offset):
     args = take(tmp_path, bpm, pitch, offset)

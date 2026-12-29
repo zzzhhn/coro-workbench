@@ -216,7 +216,7 @@ def _receipts(report, before, timing, notes, clock, matches):
                 refrainSwitches=passages)
 
 
-def refine(directory, notes, clock, grid, meter, mixed, lead, report, pair, check):
+def refine(directory, notes, clock, grid, meter, mixed, lead, report, pair, check, *, isolated=None):
     if (not mixed or not lead or not eligible(grid, meter, notes, clock, report['phaseSeconds'])
             or report.get('manualNoteEdits') != 0 or report.get('referenceNotesUsed') is not False):
         return None
@@ -262,6 +262,28 @@ def refine(directory, notes, clock, grid, meter, mixed, lead, report, pair, chec
     if updates:
         extra['beforeRecovery'] = report['phraseRecovery']
         extra['beforeSwitches'] = report.get('refrainSwitches', [])
+    if independent and not opening and isolated is not None:
+        # Keep the two paths separate: a second singer on the same pitch
+        # can be a genuine answer. Reuse this measurement before anchors.
+        from . import sung_phrasing, short_vowels
+        check()
+        stage = {**report, **updates, 'syllables': extra}
+        after, times, proof = sung_phrasing.articulate(field, output, timeline, stage, isolated)
+        if proof.get('moves'):
+            old = {n['id']: n for n in output}
+            rows = {r['noteId']: r for r in timeline}
+            carried = _receipts(stage, old, rows, after, times, {})
+            if carried:
+                proof.update(beforeRecovery=stage['phraseRecovery'], beforeSwitches=stage.get('refrainSwitches', []))
+            proof.update(mixedContourSha256=extra['mixedContourSha256'], incoming=len(output), outgoing=len(after))
+            updates.update(carried, sungPhrasing=proof)
+            output, timeline = after, times
+        reserved = {e['noteId'] for e in stage.get('phraseRecovery', {}).get('events', [])}
+        output, timeline, vowels = short_vowels.recover(directory, field, output, timeline, check,
+                                                       protected=reserved)
+        if vowels:
+            extra['detachedVowels'] = vowels
+            extra['added'] += len(vowels)
     selected = {n['id'] for n in output}
     updates.update(scoreNotes=len(output), syllables=extra,
                    foregroundUsed=sum(n['id'] in selected for n in pair['lead']))

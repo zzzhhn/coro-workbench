@@ -3,14 +3,29 @@ import { arrangementMethods } from './arrangementEngines';
 import { arrangeWrittenChoir } from './writtenChoir';
 import { arrangeGroove } from './arrangeGroove';
 import { arrangeJazzBallad } from './arrangeJazzBallad';
-import { arrangeLyrical } from './arrangeLyrical';
+import { arrangeLyrical, lyricalSectionChanges } from './arrangeLyrical';
 import { arrangeDivisi } from './arrangeDivisi';
-import { fillSectionUnisons } from './sectionUnison';
+import { fillSectionUnisons, isBaritone } from './sectionUnison';
+import { keepRecordedTurns } from './vowelTurns';
+import { placeSungWords } from './sungWords';
 import { relayLead } from './leadRelay';
 import { assignDuets } from './independentVocals';
-import { writeRecordingParts } from './recordingParts';
+import { voiceDividedVowels, writeRecordingParts } from './recordingParts';
+import { pulsePass, writePulseChoir } from './recordingPulse';
+import { riffChords } from './recordingRiff';
+import { strumChoir } from './strumSection';
+import { keyboardChoir } from './keyboardSection';
+import { sharePads } from './sectionChords';
+import { compactKeyboardBreaks } from './keyboardInterludes';
 import { sketchHarmony, vocalSketch } from './vocalSketch';
 import { ensembleVP, vocalPercussionPart } from './arrangeVocalPercussion';
+import { addBaritone } from './baritone';
+import { shortenOpening } from './recordingIntro';
+import { narrationBoundary } from './recordingOutro';
+import { settleHeldOutro } from './recordingRelease';
+import { closeBeforeNarration } from './narrationCadence';
+import { relayAnswerTail } from './answerRelay';
+import { measuredGroove, singableGrid } from './sungGrid';
 import type {
   ArrangementOptions,
   ArrangementReport,
@@ -34,7 +49,7 @@ import { scoreClock } from './scoreClock';
 import { arrangeV2 as arrangeSoloSatb } from './arrangeV2';
 import { arrangeSourceChant } from './arrangeSourceChant';
 import { compactSourceInterludes, type InterludeContext } from './arrangeSourceInterludes';
-import { applyFormCuts, remapFormSections } from './arrangementForm';
+import { applyFormCuts, remapFormSections, type FormCut } from './arrangementForm';
 import { harmonyNoteDuration, minimumHarmonySeconds, planHarmonySlots } from './harmonyRhythm';
 import { upperMelody } from './arrangementAdvisor';
 import { relinkCopiedMelody } from './noteConnections';
@@ -492,13 +507,15 @@ function endAfterBar(draft: ScoreProject, last: number, context?: InterludeConte
   const report = inspectArrangement(project);
   const before = new Set(inspectArrangement(draft).warnings);
   report.warnings.push(...meta.report.warnings.filter(w => !before.has(w)));
-  report.changes = [...meta.report.changes, `第 ${last} 小节末收音，原曲总谱保留 ${draft.measures} 小节。`];
+  report.changes = [...meta.report.changes, meta.options.omitNarrationAfter
+    ? `省略片尾旁白。原曲总谱保留全部 ${draft.measures} 小节。`
+    : `第 ${last} 小节末收音，原曲总谱保留 ${draft.measures} 小节。`];
   meta.report = report;
   return project;
 }
 
 export function arrangeForVoices(source: ScoreProject, options: ArrangementOptions, interludeContext?: InterludeContext): ScoreProject {
-  return applySectionUnison(arrangeIndependentParts(source, options, interludeContext), options);
+  return finishVocalDraft(arrangeIndependentParts(source, options, interludeContext), options);
 }
 
 /** Versioned drafts still need their locked phrases and singer ranges restored
@@ -535,8 +552,24 @@ export function arrangeIndependentParts(source: ScoreProject, options: Arrangeme
   const context = protectedSpans.length ? {
     ...interludeContext, protectedSpans: [...(interludeContext?.protectedSpans ?? []), ...protectedSpans],
   } : interludeContext;
-  const draft = arrangeMaterial(material, leadPartId === options.leadPartId ? options : { ...options, leadPartId },
-    context, protectedSpans.length ? source : material);
+  const pads=new Set<string>();
+  let draft = arrangeMaterial(material, leadPartId === options.leadPartId ? options : { ...options, leadPartId },
+    context, protectedSpans.length ? source : material, protectedSpans, pads);
+  if (options.omitNarrationAfter !== undefined) {
+    const last = options.omitNarrationAfter;
+    if (!part || options.preset !== 'solo-satb' || options.vocalWriting !== 'ensemble-2' ||
+        options.grooveEndBar !== undefined || draft.measures !== source.measures ||
+        narrationBoundary(source, part) !== last)
+      throw Error('片尾或主唱已变化，请重新选择编配长度。');
+    // Only the corroborated speaking events may cross the normal Solo
+    // protection. A new pitched line, locked span or tie must still veto it.
+    const seam = last * beatsPerBar(source);
+    const narration = new Set(part.notes.filter(n => n.start >= seam && n.vocalDelivery === 'spoken').map(n => n.id));
+    const parts = draft.parts.map(p => p.role !== 'lead' ? p : {
+      ...p, notes: p.notes.filter(n => n.start < seam || n.vocalDelivery !== 'spoken' || !narration.has(n.id)),
+    });
+    draft = endAfterBar({ ...draft, parts }, last, context);
+  }
   if (options.ensemble?.Solo === 2 && options.preset === 'solo-satb' && options.engine !== 'written-choir') {
     const prior = new Set(inspectArrangement(draft).warnings);
     relayLead(draft);
@@ -549,7 +582,7 @@ export function arrangeIndependentParts(source: ScoreProject, options: Arrangeme
       (options.vocalWriting || options.ensemble?.Solo === 2)) {
     const lead = draft.parts.filter(p => p.role === 'lead').length > 1 ? 'Solo A/B' : 'Solo';
     const choir = draft.parts.filter(p => p.role === 'harmony' || p.role === 'bass')
-      .map(p => p.shortName[0]).join('');
+      .map(p => isBaritone(p) ? 'Bar' : p.shortName[0]).join('');
     const kit = draft.parts.some(p => p.role === 'percussion') ? '+VP' : '';
     draft.title = draft.title.replace(/ · Solo\+[SATB]+(\+VP)?$/, ` · ${lead}+${choir}${kit}`);
   }
@@ -562,17 +595,53 @@ export function arrangeIndependentParts(source: ScoreProject, options: Arrangeme
     };
     report.warnings.push(leadOwnershipWarning(report.leadOwnership));
   }
-  return draft;
+  const form=shortenOpening(source, compactKeyboardBreaks(source,draft,context), context?.protectedSpans);
+  const settled=settleHeldOutro(source,form,context?.protectedSpans);
+  const shortened=closeBeforeNarration(settled, context?.protectedSpans, options.policy === 'local-1');
+  const grid = !context?.protectedSpans?.length &&
+    (shortened.arrangement?.sungGrid === 'straight-sixteenth' || measuredGroove(shortened));
+  if (shortened!==draft || pads.size || grid) {
+    const {report}=shortened.arrangement!;
+    const prior=new Set(inspectArrangement(draft).warnings);
+    // Let singers trade whole pads on the final score clock. A phrase
+    // discarded in the middle of the break cannot relieve a long rest.
+    if (pads.size) sharePads(shortened,pads);
+    if (grid) {
+      shortened.parts = shortened.parts.map(v => v.role === 'lead' ? v :
+        singableGrid(v, 4 * shortened.measures,shortened.tempo));
+      shortened.arrangement!.sungGrid = 'straight-sixteenth';
+      report.changes.push('低音和鼓的细碎时差按十六分音符整理，保留三连音与原主唱录音落点。');
+    }
+    const next=inspectArrangement(shortened);
+    Object.assign(report,next,{changes:report.changes,
+      warnings:[...report.warnings.filter(w=>!prior.has(w)), ...next.warnings]});
+  }
+  placeSungWords(source, shortened, leadPartId);
+  keepRecordedTurns(source, shortened, leadPartId);
+  if(relayAnswerTail(source,shortened,interludeContext?.protectedSpans)){
+    const {report}=shortened.arrangement!;
+    Object.assign(report,inspectArrangement(shortened),{changes:report.changes});
+  }
+  return shortened;
+}
+
+/** Both entry points reach this after form edits and any locked bars. */
+export function finishVocalDraft(draft: ScoreProject, options: ArrangementOptions) {
+  const meta = draft.arrangement;
+  if (meta?.options.engine === 'lyrical' && meta.plan) {
+    meta.report.changes.push(...lyricalSectionChanges(meta.plan.sections, meta.measureMap));
+  }
+  return applySectionUnison(draft, options);
 }
 
 export function applySectionUnison(draft: ScoreProject, options: ArrangementOptions) {
   if (options.engine !== 'written-choir' && options.divisi?.length && options.sectionUnison !== false)
-    return reuniteDivisi(draft).project;
+    return reuniteDivisi(draft, options.vocalWriting === 'ensemble-2').project;
   return draft;
 }
 
-export function reuniteDivisi(input: ScoreProject) {
-  const result = fillSectionUnisons(input);
+export function reuniteDivisi(input: ScoreProject, betweenLeads = false) {
+  const result = fillSectionUnisons(input, betweenLeads);
   const { project, additions } = result;
   if (!additions.length || !project.arrangement) return result;
   const previous = project.arrangement.report;
@@ -588,7 +657,7 @@ export function reuniteDivisi(input: ScoreProject) {
 }
 
 function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, interludeContext: InterludeContext | undefined,
-  formSource: ScoreProject): ScoreProject {
+  formSource: ScoreProject, withheldLead: FormCut[], pads:Set<string>): ScoreProject {
   if (options.engine === 'written-choir') {
     const copy = arrangeWrittenChoir(source, options);
     copy.arrangement!.report = { ...inspectArrangement(copy), changes: copy.arrangement!.report.changes };
@@ -611,7 +680,8 @@ function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, inte
     }
     // Preserve engine notices but replace the inspection of a single
     // continuous Solo once its phrases have been given to actual singers.
-    const prior = options.vocalWriting === 'ensemble-2' ? new Set(inspectArrangement(base).warnings) : undefined;
+    const prior = options.vocalWriting === 'ensemble-2' || options.ensemble?.Bar
+      ? new Set(inspectArrangement(base).warnings) : undefined;
     assignDuets(source,base,interludeContext?.protectedSpans);
     const project = arrangeDivisi(base, options.divisi ?? [], source, interludeContext?.protectedSpans);
     const vp = options.vocalWriting ? ensembleVP(source,project,options,sketch)
@@ -631,7 +701,16 @@ function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, inte
     }
     if (prior) {
       for (const warning of inspectArrangement(project).warnings) prior.add(warning);
-      writeRecordingParts(source, project, interludeContext?.protectedSpans);
+      // A version lock is restored per singer after voicing. Removing it
+      // here changes the chord choices on either side of an accepted bar.
+      if (options.vocalWriting === 'ensemble-2' && !writePulseChoir(source, project)) {
+        voiceDividedVowels(project, withheldLead);
+        writeRecordingParts(source, project, interludeContext?.protectedSpans);
+        riffChords(source,project);
+        strumChoir(source,project);
+        keyboardChoir(source, project, withheldLead, pads);
+      }
+      addBaritone(project);
       const { report } = project.arrangement!;
       const inspection = inspectArrangement(project);
       const notices = report.warnings.filter(w => !prior.has(w));
@@ -966,7 +1045,7 @@ export function inspectArrangement(project: ScoreProject): ArrangementReport {
       violations,
     };
   });
-  // A solo may sit inside or below the backing texture; only adjacent backing voices must not cross.
+  // Check adjacent backing voices. An assigned moving response can briefly pass a chord tone.
   const backing = parts.filter((part) => part.role !== 'lead');
   for (let index = 1; index < backing.length; index++) {
     const upper = backing[index - 1];
@@ -979,7 +1058,8 @@ export function inspectArrangement(project: ScoreProject): ArrangementReport {
           (other) =>
             hasPitch(other) &&
             overlaps(other, note.start, note.start + note.duration) &&
-            other.midi < note.midi!,
+            other.midi < note.midi! &&
+            !(meta?.options.groovePhrasing === 'pulse' && pulsePass(other, note, upper, lower, project.tempo)),
         )
       )
         crossings++;

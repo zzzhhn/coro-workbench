@@ -25,6 +25,14 @@ describe('chord vocabulary shared with the OMR text layer', () => {
     expect(parseChord('B66')).toBeUndefined();
     expect(parseChord('Verse')).toBeUndefined();
   });
+  it('keeps the minor sixth and ninth distinct from a slash bass through MusicXML', () => {
+    const p = createBlankProject();
+    expect(pcs('Ebm6/9')).toEqual([3, 6, 10, 0, 5]);
+    p.chords = [{ start: 0, duration: 4, symbol: 'Ebm6/9', pitches: parseChord('Ebm6/9')!.pitches }];
+    const xml = toMusicXml(p);
+    expect(xml).toContain('<kind text="m6/9">minor-sixth</kind>');
+    expect(fromMusicXml(xml).chords[0]).toMatchObject({ symbol: 'Ebm6/9', pitches: p.chords[0].pitches });
+  });
   it('keeps the printed suffix and writes a standard kind through MusicXML', () => {
     const p = createBlankProject();
     p.chords = ['FMaj7', 'F6', 'C+', 'G#dim7', 'Dm7b5', 'D7/F#'].map((symbol, index) => ({

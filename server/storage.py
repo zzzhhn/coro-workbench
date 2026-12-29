@@ -62,19 +62,29 @@ class JobStatus:
         current = read_json(self.path)
         # Inference and evidence are final; the worker still owns this job.
         # Storage optimization must never turn a good analysis into a failure.
-        if current.get("status") == "running" and current.get("id") == self.directory.name:
+        owned = current.get("status") == "running" and current.get("id") == self.directory.name
+        shared = 0
+        if owned:
             try:
                 from .audio_storage import share_generated_wavs
                 shared = share_generated_wavs(self.directory)
                 if shared:
-                    logging.getLogger(__name__).info("Coro shared %d logical WAV bytes via copy-on-write", shared)
+                    logging.getLogger(__name__).info("Coro shared %d logical bytes via copy-on-write", shared)
             except Exception:
-                logging.getLogger(__name__).warning("Optional WAV sharing skipped", exc_info=True)
+                logging.getLogger(__name__).warning("Optional storage sharing skipped", exc_info=True)
         self.check_cancelled()
         current.update(status="complete", progress=100, stage="complete", message="分析完成，请校对节拍、音高和乐器候选。", project=project, updatedAt=utc_now())
         atomic_json(self.path, current)
         from .pipeline_manifest import record
         record(self.directory, "complete", 100, "complete")
+        if owned and JOB_ID.fullmatch(self.directory.name) and (self.directory / "request.json").is_file():
+            try:
+                from .experiment_storage import usage
+                snapshot = usage(self.directory)
+                snapshot.update(measuredAt=utc_now(), clonedLogicalBytes=shared)
+                atomic_json(self.directory / "storage-usage.json", snapshot)
+            except Exception:
+                logging.getLogger(__name__).warning("Optional storage report skipped", exc_info=True)
 
     def fail(self, message: str) -> None:
         if self.cancel_path.exists():

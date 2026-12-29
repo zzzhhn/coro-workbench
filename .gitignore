@@ -23,6 +23,8 @@ playwright-report/
 evidence/
 output/
 work/
+reference/
+tests/private-*
 /docs/*
 !/docs/SETUP.md
 !/docs/DEVELOPMENT.md

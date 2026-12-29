@@ -9,6 +9,7 @@ import {
 } from '../src/lib/arrangementVersions';
 import {
   assignDuets,
+  carriesReprise,
   currentVocalLayers,
   octaveLeads,
   overlapsVocalLayer,
@@ -29,6 +30,32 @@ const extra = (p: ScoreProject) => line(p).filter((n) => n.vocalTask === 'counte
 const shape = (line: NoteEvent[]) => line.map((n) => [n.start, n.duration, n.midi, n.lyric, n.vocalDelivery]);
 const end = (n: Pick<NoteEvent, 'start' | 'duration'>) => n.start + n.duration;
 const clone = <T>(value: T) => JSON.parse(JSON.stringify(value)) as T;
+
+it.each(['same', 'new lyric', 'missing guide', 'unpaired', 'shifted', 'edited', 'muted'])(
+  'compares two independent statements before foregrounding a returning voice (%s)', (caseName) => {
+    const p = recording(100);
+    const [lead, backing] = p.parts;
+    const phrase = (first: number, id: string) => [60, 62, 64, 62].map((midi, i) => ({
+      id: id + i, midi, start: first + i / 2, duration: .5, velocity: .75, origin: 'transcribed' as const,
+    }));
+    const call = { ...phrase(16, 'answer')[0], duration: 2, midi: 72 };
+    lead.notes = [...phrase(4, 'first'), call];
+    const tune = phrase(16, 'tune');
+    backing.notes = [...phrase(4, 'partner'), ...tune];
+    p.source.analysis!.independentVocals!.phrases = [{
+      branch: 'backing', kind: 'duet', anchors: [structuredClone(call)], backingAnchors: structuredClone(tune),
+      notes: tune.map(n=>({...n, supportFrames: 6, pairedFrames: caseName==='unpaired' ? 1 : 4,
+        sourceStartMs:n.start*600, sourceEndMs:end(n)*600})),
+    }];
+    if (caseName==='missing guide') backing.notes.shift();
+    if (caseName==='new lyric') lead.notes[2].lyric = 'home';
+    if (caseName==='shifted') p.tempo++;
+    if (caseName==='edited') lead.notes[1].origin='manual';
+    if (caseName==='muted') backing.muted=true;
+    const [layer] = currentVocalLayers(p, lead);
+    expect(carriesReprise(p,lead,layer)).toBe(caseName==='same');
+  },
+);
 
 function write(p: ScoreProject, members = roster) {
   const options = recommendDraft(p, p.parts[0], members);
@@ -565,6 +592,28 @@ describe('Independent voices in a real first draft', () => {
     phrase.notes[1].observed = false;
     phrase.notes[5].midi = 65;
     expect(unclaimedPhrases([phrase], layers)).toEqual([]);
+  });
+
+  it.each([88, 112])('leaves room for a lower recorded attack before tying the middle vowel at %i', tempo => {
+    const source = recording(tempo);
+    const [lead, guide] = source.parts;
+    const layers = source.source.analysis!.independentVocals!.phrases;
+    for (const n of guide.notes) n.midi = 60;
+    for (const l of layers) l.notes[0].midi = l.backingAnchors[0].midi = 60;
+    const saved = clone(source);
+    const score = write(source);
+    expect(shape(tune(score))).toEqual(shape(lead.notes));
+    expect(extra(score).map(n => [n.sourceRef, n.start, n.duration, n.midi])).toEqual(
+      guide.notes.map(n => [n.id, n.start, n.duration, n.midi]));
+    for (const note of extra(score)) {
+      const here = score.parts.filter(v => v.role === 'harmony').flatMap(v => v.notes)
+        .filter(n => n.start < end(note) && end(n) > note.start);
+      expect(here.length).toBeGreaterThan(0);
+      expect(here.every(n => Math.abs(n.midi! - note.midi!) > 1)).toBe(true);
+    }
+    expect(source).toEqual(saved);
+    guide.notes[0].duration -= .25;
+    expect(extra(write(source)).map(n => n.start)).toEqual([20.5]);
   });
 
   it('retains both musical lines once across relay, divisi, save and normal regeneration', () => {

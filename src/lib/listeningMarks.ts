@@ -1,11 +1,11 @@
 import { beatsPerBar } from './music';
-import { sectionOf } from './sectionUnison';
+import { isBaritone, sectionOf } from './sectionUnison';
 import { sourceMeasureNumbers } from './arrangementForm';
 import { scoreClock } from './scoreClock';
 import { assetDigest } from './projectBundle';
 import type { ScorePart, ScoreProject } from './types';
 
-export const listeningKeys = { S: '女高', A: '女低', T: '男高', B: '男低', O: '主唱', V: 'VP' } as const;
+export const listeningKeys = { S: '女高', A: '女低', T: '男高', M: '男中', B: '男低', O: '主唱', V: 'VP' } as const;
 export type ListeningKey = keyof typeof listeningKeys;
 export const sections = Object.keys(listeningKeys) as ListeningKey[];
 
@@ -13,6 +13,7 @@ export function listeningSection(part: ScorePart): ListeningKey | undefined {
   if (part.role === 'lead') return 'O';
   if (part.role === 'percussion') return 'V';
   if (part.role === 'bass') return 'B';
+  if (isBaritone(part)) return 'M';
   const group = sectionOf(part)?.group;
   if (group && Object.hasOwn(listeningKeys, group)) return group as ListeningKey;
 }
@@ -83,7 +84,12 @@ export function listeningTimeline(
   const recording = source.originalAudio;
   const sections = new Map(p.parts.map((part) => [part.id, listeningSection(part)]));
   function locate(time: number) {
-    const beat = Math.min(end - 1e-6, Math.max(0, time));
+    // A downbeat can return just below the barline after seconds → beats,
+    // particularly across two recording maps stored in microseconds. Resolve
+    // that rounding before consulting the map on either side of a cut.
+    const pulse = Math.round(time / unit) * unit;
+    const exact = Math.abs(clock.seconds(time) - clock.seconds(pulse)) <= 0.000002 ? pulse : time;
+    const beat = Math.min(end - 1e-6, Math.max(0, exact));
     const index = Math.floor(beat / length);
     const local = beat - index * length;
     const mapped = mapping[index];

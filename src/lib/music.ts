@@ -2,10 +2,10 @@ import { lookupSymbol, signatureAt, validStaffSymbol } from './symbolTools';
 import { canSpeak } from './vocalDelivery';
 import { canReadLyrics, lyricReadings } from './lyricReadings';
 import { frozenFormPlan } from './auditionPlan';
-import { arrangementMethods, validEnsemble, validWrittenSections } from './arrangementEngines';
+import { arrangementMethods, validEnsemble, validRecordingIntro, validWrittenSections } from './arrangementEngines';
 import * as ToneMidi from '@tonejs/midi';
 import { normalizeMidiNotation, projectArrangementNotation } from './midiNotation';
-import { musicXmlKind, parseChord } from './chordSymbols';
+import { musicXmlKind, parseChord, withoutSlashBass } from './chordSymbols';
 import type { Midi as MidiType } from '@tonejs/midi';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { parseMidi, writeMidi } from 'midi-file';
@@ -139,8 +139,11 @@ export function transposeKey(key: string, semitones: number): string {
   if (pc < 0) pc = FLAT_NAMES.indexOf(root);
   if (root === 'Cb') pc = 11;
   const names = semitones < 0 || (FIFTHS[normalized] ?? 0) < 0 ? FLAT_NAMES : SHARP_NAMES;
-  const result = names[(((pc + semitones) % 12) + 12) % 12] + (minor ? 'm' : '');
-  return result in FIFTHS ? result : SHARP_NAMES[(((pc + semitones) % 12) + 12) % 12] + (minor ? 'm' : '');
+  const target = (((pc + semitones) % 12) + 12) % 12;
+  const suffix = minor ? 'm' : '';
+  const result = names[target] + suffix;
+  const alternate = names === SHARP_NAMES ? FLAT_NAMES : SHARP_NAMES;
+  return result in FIFTHS ? result : alternate[target] + suffix;
 }
 
 function projectShell(kind: ScoreProject['source']['kind'], title: string): ScoreProject {
@@ -576,10 +579,15 @@ export function validateProject(project: ScoreProject): string[] {
       !optionalText(options.vpSourceId) ||
       (options.ensemble !== undefined && !validEnsemble(options.ensemble)) ||
       (options.policy !== undefined && options.policy !== 'local-1') ||
+      (options.recordingFeel !== undefined && !['strummed', 'flowing', 'pedal'].includes(options.recordingFeel)) ||
       (options.vocalWriting !== undefined && options.vocalWriting !== 'ensemble-1' && options.vocalWriting !== 'ensemble-2') ||
       (options.upperMelody !== undefined && typeof options.upperMelody !== 'boolean') ||
       (options.sectionUnison !== undefined && typeof options.sectionUnison !== 'boolean') ||
       (options.trimIntroBars !== undefined && (!Number.isSafeInteger(options.trimIntroBars) || options.trimIntroBars < 1 || options.trimIntroBars > 2048)) ||
+      (options.recordingIntro !== undefined && (!validRecordingIntro(options.recordingIntro) || !!options.trimIntroBars)) ||
+      (options.omitNarrationAfter !== undefined && (!Number.isSafeInteger(options.omitNarrationAfter) ||
+        options.omitNarrationAfter < 1 || options.omitNarrationAfter > 2048 || options.grooveEndBar !== undefined ||
+        options.vocalWriting !== 'ensemble-2' || options.preset !== 'solo-satb')) ||
       (options.divisi !== undefined && (!Array.isArray(options.divisi) || options.divisi.length > 4 ||
         options.divisi.some(voice => !['S', 'A', 'T', 'B'].includes(voice)) || new Set(options.divisi).size !== options.divisi.length)) ||
       (options.balladPhrasing !== undefined && options.balladPhrasing !== 'source-phrases' &&
@@ -1585,11 +1593,11 @@ function xmlHarmony(chord: ChordEvent, offset: number, divisions: number): strin
     return `<harmony><root><root-step text="">C</root-step></root><kind text="N.C.">none</kind><offset>${Math.round(offset * divisions)}</offset></harmony>`;
   const match = chord.symbol.match(/^([A-G])([#b]?)(.*)$/);
   if (!match) return '';
-  const suffix = match[3].split('/')[0];
+  const suffix = withoutSlashBass(match[3]);
   // The printed suffix stays in kind@text; the kind value is what other programs play.
   const kind = musicXmlKind(suffix);
   const bass = chord.symbol.match(/\/([A-G])([#b]?)$/);
-  const addedNinth = ['add9', 'add2', 'm(add9)'].includes(suffix)
+  const addedNinth = ['add9', 'add2', 'm(add9)', '6/9', '69', 'm6/9'].includes(suffix)
     ? '<degree><degree-value>9</degree-value><degree-alter>0</degree-alter><degree-type>add</degree-type></degree>' : '';
   return `<harmony><root><root-step>${match[1]}</root-step>${match[2] ? `<root-alter>${match[2] === '#' ? 1 : -1}</root-alter>` : ''}</root><kind text="${xmlText(suffix)}">${kind}</kind>${bass ? `<bass><bass-step>${bass[1]}</bass-step>${bass[2] ? `<bass-alter>${bass[2] === '#' ? 1 : -1}</bass-alter>` : ''}</bass>` : ''}${addedNinth}<offset>${Math.round(offset * divisions)}</offset></harmony>`;
 }

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createDemoProject } from '../src/lib/demo';
 import { ensembleVP } from '../src/lib/arrangeVocalPercussion';
 import { vocalPhrases } from '../src/lib/vocalBreathing';
+import { steadyPocket } from '../src/lib/recordedPocket';
 import type { ArrangementOptions, NoteEvent, ScorePart } from '../src/lib/types';
 
 const options: ArrangementOptions = {
@@ -14,6 +15,25 @@ const options: ArrangementOptions = {
   percussion: true,
   transpose: 0,
 };
+
+it.each([true, false])('lets the low riff hold a recurring break but preserves a one-off fill (%s)', recurring => {
+  const {p,kit} = song(92);
+  p.measures = 11;
+  const bass:ScorePart = {...kit,id:'voice-b',role:'bass',notes:[],volume:.8,muted:false};
+  p.parts.push(bass);
+  kit.notes=[];
+  for(let i=0;i<p.measures;i++){
+    const turn=i===5 || recurring && [1,3,7].includes(i);
+    const hits=turn ? [[0,36],[.5,42],[.75,36],[1,38],[1.5,36], i===5?[2.375,38]:[3,38]] :
+      [[0,36],[.5,42],[1,38],[1.5,42],[2,36],[3,38]];
+    for (const [t,midi] of hits)kit.notes.push({id:'drum-'+i+'-'+t,origin:'transcribed', start:i*4+t,duration:.125,midi,velocity:.75});
+    if(turn)bass.notes.push({id:'riff-b-'+i,origin:'arranged',start:i*4+1.5,duration:1.5,midi:46,velocity:.7});
+  }
+  const voice=steadyPocket(p,kit,kit.notes);
+  const close=voice.filter(n=>n.start>=20 && n.start<24);
+  expect(close.some(n=>n.start===22.375)).toBe(!recurring);
+  if(recurring)expect(close.map(n=>n.start)).toEqual([20,20.5,21,21.5]);
+});
 
 function song(tempo: number, count = 18) {
   const p = createDemoProject();
@@ -79,6 +99,22 @@ function song(tempo: number, count = 18) {
 
 const feet = (events: NoteEvent[]) => events.filter((n) => n.midi === 36).map((n) => n.start);
 describe('one singer, repeated source groove', () => {
+  it.each([.5, .75])('distinguishes a soft lip pickup at +%s from repeated full kicks', offset => {
+    const { kit, write } = song(80, 6);
+    kit.notes = Array.from({ length: 24 }, (_, beat) => [0, offset].map(at => ({
+      id: 'foot-' + (beat + at), start: beat + at, midi: 36, duration: at ? 1 - offset : offset,
+      velocity: at && beat < 16 ? .45 : .82, origin: 'transcribed' as const,
+    }))).flat();
+    kit.notes[17].origin = 'manual';
+    const original = structuredClone(kit.notes);
+    const notes = write();
+    expect(kit.notes).toEqual(original);
+    expect(notes.map(n => [n.start, n.midi, n.sourceRef])).toEqual(original.map(n => [n.start, n.midi, n.id]));
+    expect(notes.filter(n => n.lyric === 'p').map(n => n.start))
+      .toEqual(Array.from({ length: 7 }, (_, i) => i + offset));
+    expect(notes.filter(n => Number.isInteger(n.start) || n.start >= 8).every(n => n.lyric === 'B')).toBe(true);
+  });
+
   it.each([86, 105, 116])('leaves real air without moving a swung kick at %i bpm', (tempo) => {
     const { kit, write } = song(tempo);
     const original = structuredClone(kit.notes);

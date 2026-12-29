@@ -1,6 +1,6 @@
 import type { ArrangementOptions, NoteEvent, ScorePart, ScoreProject } from './types';
 import type { JazzSlot } from './jazzComping';
-import { parseChord } from './chordSymbols';
+import { parseChord, withoutSlashBass } from './chordSymbols';
 import { hasPitch } from './vocalDelivery';
 import { awkwardVocalLeap } from './vocalBreathing';
 import { currentPhrases, distributePhrases, handOffPhrases } from './sungPhrases';
@@ -257,7 +257,7 @@ export function writeVocalReplies(
       left.end === slot.start &&
       left.section.id === slot.section.id &&
       Math.floor(left.start / 4) === Math.floor(slot.start / 4) &&
-      left.symbol.split('/')[0] === slot.symbol.split('/')[0]
+      withoutSlashBass(left.symbol) === withoutSlashBass(slot.symbol)
     ) {
       left.end = slot.end;
     } else spans.push({ ...slot });

@@ -25,6 +25,15 @@ function score() {
   return { source, project };
 }
 
+it('can flag the baritone separately from either the bass or tenor, even on a legacy score', () => {
+  const { source, project } = score();
+  project.parts.push({ ...project.parts[2], id: 'voice-b2', role: 'harmony', name: 'Baritone · 男中', shortName: 'Bar.' });
+  const { point } = listeningTimeline(project, source);
+  expect(point('M', 2, true, project.parts)?.partIds).toEqual(['voice-b2']);
+  expect(point('T', 2, true, project.parts)?.partIds).toEqual(['voice-t']);
+  expect(point('B', 2, true, project.parts)?.partIds).toEqual(['voice-b']);
+});
+
 it('keeps the score, reference and audio clocks distinct across cuts, inserts and an unaligned coda', () => {
   const { source, project } = score();
   project.tempo = 90;
@@ -47,6 +56,21 @@ it('keeps the score, reference and audio clocks distinct across cuts, inserts an
   const compound = listeningTimeline(project, source, 2);
   expect(compound.locate(0.5)).toMatchObject({ beatInBar: 2, from: 0, to: 1.5 });
   expect(compound.locate(compound.end).to).toBe(compound.end);
+});
+
+it('keeps a seek or a saved time on the first beat after a cut, without moving a real pickup', () => {
+  const { source, project } = score();
+  project.tempo = 76;
+  project.measures = 4;
+  project.arrangement!.measureMap = [1, 2, 3, 9];
+  const { locate, clock, point } = listeningTimeline(project, source);
+  const next = clock.seconds(12);
+  expect(locate(clock.beat(next))).toMatchObject({ bar: 4, beatInBar: 1, sourceBar: 9 });
+  // Position saved as seconds with six decimals (12 quarters at 76 BPM).
+  expect(point('O', clock.beat(9.473684), false, project.parts)).toMatchObject({
+    beat: 12, bar: 4, sourceBar: 9, sourceSeconds: 15,
+  });
+  expect(locate(clock.beat(next - 0.0001))).toMatchObject({ bar: 3, sourceBar: 3 });
 });
 
 it('keeps an audition journal for mix changes but isolates edited scores', async () => {

@@ -11,9 +11,10 @@ import numpy as np
 import soundfile as sf
 from scipy.fft import rfft
 
-from .backing_spectrum import FPS, pitch_at
+from .backing_spectrum import FPS, pitch_at, sustained_100hz
+from .lead_recovery import _rows
 
-VERSION = 'stereo-registers-6'
+VERSION = 'stereo-registers-8'
 
 
 def record(report, registers):
@@ -136,7 +137,10 @@ def _peaks(spec, mix, rows, midi, scale):
 
 
 def _observe(spec, mix, rows, midi, scale):
-    mid, side, strength, drift, present, level = _peaks(spec, mix, rows, midi, scale)
+    return _relations(*_peaks(spec, mix, rows, midi, scale))
+
+
+def _relations(mid, side, strength, drift, present, level):
     relative = strength/np.maximum(level[:, None], 1.e-4)
     wide = side**2/np.maximum(strength**2, 1.e-12)
     both = np.all(present[:, :2] & (relative[:, :2] > .14), axis=1) & (level > 1.e-3)
@@ -157,7 +161,7 @@ def _observe(spec, mix, rows, midi, scale):
     # Decide which layer is foreground only after finding both. A higher
     # pitch in the sides does not displace a centred lower melody.
     upper = mid[:, 1] > mid[:, 0]
-    r = np.arange(len(rows))
+    r = np.arange(len(mid))
     principal = upper.astype(int)
     pad = 1-principal
     centred = ((wide[r, principal] < .37) & (mid[r, principal] > 1.2*mid[r, pad]))
@@ -476,7 +480,14 @@ def _extend(anchors, notes, timing, region, linked, origin, beat):
             row = timing[note['id']]
             t, u = row['sourceStartSeconds'], row['sourceEndSeconds']
             start, stop = origin+note['start']*beat, origin+(note['start']+note['duration'])*beat
+            # A later duet can overlap the end of the preceding syllable.
+            # To change that syllable's octave, require the centre singer
+            # already within half an analysis window of its recorded attack.
+            # Only the observed clock can locate a consonant before the grid.
+            late_entry = (step < 0 and note.get('midi') != region['main']
+                          and not _in_span(region.get('centre', ()), t, t+2/FPS+1e-9))
             if (not _editable(note, linked, region) or not _connected(left, right, timing, beat)
+                    or late_entry
                     or min(u, stop)-max(t, start) < 4/FPS
                     or not _continues(region, t, u) or not _continues(region, start, stop)):
                 current = None
@@ -641,3 +652,161 @@ def align_entrances(notes, clock, grid, regions, backing, mixed, report):
     if identities(check) != identities(audit) or check['changes'] != audit['changes'] or check['holds'] != audit['holds']:
         return resolved, clock, audit
     return updated, timeline, {**check, 'entrances': entries}
+
+
+def _replies(notes, timing):
+    """A short stepwise answer between two higher sung anchors.
+
+    Only consider a whole excursion that would lose both octave jumps.
+    Never lift the first few notes and leave a new jump inside the answer.
+    """
+    for i in range(1, len(notes) - 4):
+        left, first = notes[i - 1:i + 1]
+        x, y = timing[left['id']], timing[first['id']]
+        if (not 8 <= left['midi'] - first['midi'] <= 16
+                or x['sourceEndSeconds'] - x['sourceStartSeconds'] < .6
+                or y['sourceStartSeconds'] - x['sourceEndSeconds'] > .4):
+            continue
+        for j in range(i + 1, len(notes)):
+            last, right = notes[j - 1:j + 1]
+            step = right['midi'] - last['midi']
+            stop = timing[last['id']]['sourceEndSeconds']
+            rest = timing[right['id']]['sourceStartSeconds'] - stop
+            if rest < -.001 or stop - y['sourceStartSeconds'] > 6:
+                break
+            if 8 <= step <= 16:
+                if j - i >= 4 and rest < 1.6:
+                    yield i, j
+                break
+            if abs(step) > 5 or rest > .30:
+                break
+
+
+def _trace_octaves(voice, mix, rows, low, scale, locked):
+    """Summarize two-register evidence on the actual vowel, not on a grid cell."""
+    peaks = _peaks(voice, mix, rows, low, scale)
+    both, series, position, independent, high, sustain = _relations(*peaks)
+    mid, _, _, drift, present, level = peaks
+    clear = both & series & position & independent
+    forward = sustain & high
+    audible = present[:, 1] & (mid[:, 1] > .45 * mid[:, 0]) & (mid[:, 1] > .20 * level)
+    if (audible.mean() < .55 or (clear & ~high).any() or (sustain & ~high).mean() > .33):
+        return None
+    if not locked and forward.mean() >= .40:
+        # Attacks and releases produce false detuning even in a single
+        # perfectly harmonic sound. Require continuous evidence inside it.
+        separated = sustained_100hz((clear & high)[3:-3], .04)
+        return 'distinct' if separated else 'centred'
+    # One internal vowel may briefly blend in the centre. A loud overtone,
+    # or a whole syllable whose odd partials lock to the carrier, cannot
+    # bridge it. Require a *local* run of two diverging harmonic series
+    # with the same drift inside each series, present in the recording.
+    f, g, third, fourth = drift[:, :4].T
+    split = (both & series & independent & audible & present[:, :4].all(axis=1)
+             & (abs(f - third) < .09) & (abs(g - fourth) < .09)
+             & (abs(f - g) > .065) & (abs(third - fourth) > .08)
+             & ((g - f) * (fourth - third) > 0))
+    if sustained_100hz(split[3:-3], .04):
+        return 'overlap'
+    return None
+
+
+def _reply_proof(voice, original, phrase, timing):
+    # A 160 ms window resolves the lower partials. Step on the vowel's
+    # own clock so leading silence cannot move it between analysis frames.
+    rate = voice.samplerate
+    hop = round(.01 * rate)
+    size = 2 * round(.08 * rate)
+    fft = 1 << (size * 2 - 1).bit_length()
+    proof = []
+    for n in phrase:
+        row = timing[n['id']]
+        start, stop = row['sourceStartSeconds'], row['sourceEndSeconds']
+        first = round(start * rate) - size // 2
+        count = round((stop-start)*rate/hop)
+        if (first < 0 or not 16 <= count <= 100
+                or first + size + (count-1)*hop > min(voice.frames, original.frames)):
+            return None
+        signals = [_slices(f, first, size, hop, count, fft) for f in (voice, original)]
+        lock = _unison(voice, n['midi'], True, start, stop)
+        state = _trace_octaves(*signals, np.arange(count), np.full(count, n['midi']), fft/rate, lock)
+        if not state:
+            return None
+        proof.append(state)
+    anchors = [i for i, name in enumerate(proof) if name == 'distinct']
+    if len(anchors) < 3 or len({phrase[i]['midi'] for i in anchors}) < 2 or proof.count('overlap') > 1:
+        return None
+    if 'overlap' in proof:
+        i = proof.index('overlap')
+        if i - 1 not in anchors or i + 1 not in anchors:
+            return None
+    return proof
+
+
+def short_replies(directory, notes, clock, mixed, audit, check, switches=()):
+    """Follow an established high melody through a measured octave double.
+
+    This selects one register. It never creates a second singer or a new
+    attack and never assigns an interval from another passage.
+    """
+    if not mixed or not _rows((notes, clock)):
+        return notes
+    timing = {r['noteId']: r for r in clock}
+    blocked = {e['noteId'] for e in audit['changes']}
+    blocked.update(k for e in audit['pairs'] for k in e.get('anchors', []))
+    blocked.update(n['tieTo'] for n in notes if n.get('tieTo'))
+    slurs = {n['slurTo']: n['id'] for n in notes if n.get('slurTo')}
+
+    def allowed(n, unit=()):
+        if n['id'] in slurs and slurs[n['id']] not in unit:
+            return False
+        if n.get('slurTo') in unit:
+            n = dict(n, slurTo=None)
+        return (_plain(n, blocked) and not n.get('locked') and not n.get('sourceTuplet')
+                and not n.get('tuplet') and timing[n['id']].get('wordId') is None)
+
+    changes, proofs = {}, []
+    for i, j in _replies(notes, timing):
+        check()
+        whole = notes[i - 1:j + 1]
+        if not all(map(allowed, whole)):
+            continue
+        phrase = notes[i:j]
+        ceiling = max(whole[0]['midi'], whole[-1]['midi'])
+        if any(not 40 <= n['midi'] <= min(66, ceiling - 10) for n in phrase):
+            continue
+        for edge in (whole[0], whole[-1]):
+            x = timing[edge['id']]
+            f0 = pitch_at(mixed, np.arange(x['sourceStartSeconds'], x['sourceEndSeconds'], .01))
+            if (abs(f0 - edge['midi']) < .65).sum() < max(5, len(f0) * .45):
+                break
+        else:
+            with (sf.SoundFile(directory/'stem-vocals.wav') as voice,
+                  sf.SoundFile(directory/'analysis.wav') as original):
+                if (voice.channels != 2 or original.channels != 2 or voice.samplerate != original.samplerate
+                        or not 12000 <= voice.samplerate <= 96000
+                        or abs(voice.frames-original.frames) > voice.samplerate*.05):
+                    return notes
+                proof = _reply_proof(voice, original, phrase, timing)
+            if proof:
+                proofs.append(dict(left=whole[0]['id'], right=whole[-1]['id'],
+                                   notes=[n['id'] for n in phrase], evidence=proof))
+                for n in phrase:
+                    changes[n['id']] = dict(noteId=n['id'], before=n['midi'], after=n['midi'] + 12)
+    if not changes:
+        return notes
+    if switches:
+        from .vocal_retake import confirmed_returns
+        blocked.update(changes)
+        with (sf.SoundFile(directory/'stem-vocals.wav') as voice,
+              sf.SoundFile(directory/'analysis.wav') as original):
+            by_id = {n['id']: n for n in notes}
+            for trace in confirmed_returns(notes, timing, list(proofs), switches, allowed, voice, original, check):
+                proofs.append(trace)
+                blocked.update(trace['notes'])
+                for key in trace['notes']:
+                    pitch = by_id[key]['midi']
+                    changes[key] = dict(noteId=key, before=pitch, after=pitch+12)
+    audit['shortReplies'] = proofs
+    audit['changes'].extend(changes.values())
+    return [dict(n, midi=changes[n['id']]['after']) if n['id'] in changes else n for n in notes]

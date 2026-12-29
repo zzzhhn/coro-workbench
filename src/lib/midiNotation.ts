@@ -1,4 +1,5 @@
 import type { NoteEvent, ScorePart, ScoreProject } from './types';
+import { writtenGroove } from './sungGrid';
 
 const EPSILON = 1e-6;
 // Written values Coro can engrave without inventing tuplets: 32nds plus eighth-note triplets.
@@ -273,6 +274,7 @@ export function projectMeasuredLeadPart(solo: ScorePart, barLength: number, scor
  * An isolated off-grid backing note without a matching source anchor is left alone.
  */
 export function projectArrangementNotation(project: ScoreProject): ScoreProject {
+  if (project.source.kind === 'audio') return writtenGroove(project);
   const written = projectMeasuredSoloNotation(project);
   if (written === project) return project;
   const rawLead = project.parts.find(p => p.id === 'solo')!;

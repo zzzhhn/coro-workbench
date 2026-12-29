@@ -67,6 +67,39 @@ def test_kick_evidence_does_not_move_a_hat_or_fill_a_missing_pulse(tmp_path):
     assert len(report['recovered']) == len(ATTACKS)
 
 
+@pytest.mark.parametrize('gain,bright', [(1., .16), (.15, .25)])
+@pytest.mark.parametrize('control', ['kick', 'tom', 'tick', 'flat', 'isolated'])
+def test_masked_body_needs_decay_and_independent_examples(tmp_path, gain, bright, control):
+    # An unrelated bright attack just as the foot comes down can win
+    # the first 20 ms. The low body is a better witness for that drum.
+    t = np.arange(round(.28*RATE))/RATE
+    signal = np.zeros(10*RATE)
+    tone = lambda hz, decay: np.sin(2*np.pi*hz*t) * np.exp(-decay*t)
+    masked = tuple(at+4.6 for at in ATTACKS)
+    clean = ATTACKS if control != 'isolated' else ATTACKS[:1]
+    for at in (*clean, *masked):
+        body = .32*tone(59, 15)
+        shell = .48*tone(199, 75)
+        if at in masked:
+            shell = .20*tone(199, 14 if control == 'tom' else 75) + bright*tone(1320, 38)
+            if control == 'tick':
+                body = .32*tone(59, 165)
+            if control == 'flat':
+                body = .32*tone(59, 0)
+        i = round(at*RATE)
+        signal[i:i+len(t)] = gain*(body+shell)
+    path = tmp_path/'combined.wav'
+    sf.write(path, signal, RATE)
+    hits, info = resolve_hits([], path, from_stem=True)
+    recovered = [e['start'] for e in hits if e['midi'] in KICK and e['start']>4.6]
+    assert recovered == pytest.approx(masked if control == 'kick' else [], abs=.025)
+    if control == 'kick':
+        assert sum(e['midi'] in KICK for e in hits) == len(clean)+len(masked)
+        restored = [e for e in info['recovered'] if e.get('reason') == 'masked_kick_body']
+        assert len(restored) == len(masked)
+        assert all(4 <= e['otherAttacks'] <= len(clean) for e in restored)
+
+
 @pytest.mark.parametrize('count, decay, expected', [(6, 23, True), (2, 23, False), (6, 6, False)])
 def test_two_bright_bands_need_recurring_decay_not_just_a_loud_transient(tmp_path, count, decay, expected):
     path = strokes(tmp_path, 'kick', ATTACKS)
@@ -86,6 +119,28 @@ def test_two_bright_bands_need_recurring_decay_not_just_a_loud_transient(tmp_pat
     if expected:
         assert all(e['otherAttacks'] >= 3 for e in recovered)
         assert [e['start'] for e in events if e['midi'] == 38] == pytest.approx(accents, abs=.025)
+
+
+@pytest.mark.parametrize('count, noise, decay, expected', [
+    (8, .08, 11, True), (2, .08, 11, False), (8, 0, 11, False),
+    (8, .08, 1, False), (8, .08, 90, False),
+])
+def test_ringing_snare_needs_a_recurring_noise_tail_and_shell(tmp_path, count, noise, decay, expected):
+    # The shell dominates the noisy head of the snare, even in the low band.
+    # No regular beat grid, and no stroke in the long gap.
+    t = np.arange(round(RATE * .28)) / RATE
+    tone = lambda hz: np.sin(2 * np.pi * hz * t)
+    body = .3 * tone(184) + .16 * tone(78)
+    burst = noise * (tone(1280) + tone(6230))
+    audio = np.zeros(RATE * 5)
+    for at in ATTACKS[:count]:
+        i = round(at * RATE)
+        audio[i:i+len(t)] = (body + burst) * np.exp(-decay * t)
+    path = tmp_path / 'drums.wav'
+    sf.write(path, audio, RATE)
+    hits, _ = resolve_hits([], path, from_stem=True)
+    assert [e['start'] for e in hits if e['midi'] == 38] == pytest.approx(ATTACKS if expected else [], abs=.025)
+    assert not any(e['midi'] in KICK for e in hits)
 
 
 def varied_kit(tmp_path, bpm, *, decay=14, subdivisions=7, clicks=8, hats=7, offset=0):

@@ -1,5 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createBlankProject } from '../src/lib/demo';
+import { recording } from './fixtures/vocalRecording';
+import { vocalPhrases } from '../src/lib/vocalBreathing';
 import { choirFor, recommendDraft, rememberChoir, smallChoir } from '../src/lib/arrangementAdvisor';
 import { validEnsemble } from '../src/lib/arrangementEngines';
 import { generateRecommendedVersion } from '../src/lib/arrangementVersions';
@@ -101,4 +103,29 @@ it('does not invent a cue in the middle of an unbroken sentence', () => {
   expect(leads(p)).toHaveLength(1);
   expect(melody(p)).toEqual(melody(s));
   expect(p.arrangement!.report.warnings.join('')).toContain('交接');
+});
+
+it.each(['gap', 'held', 'linked'])('relays an overlong recorded phrase without a syllable clock (%s)', cue => {
+  const s = recording(80);
+  const lead = s.parts[0];
+  s.parts = [lead, ...s.parts.slice(2)];
+  delete s.source.analysis!.independentVocals;
+  lead.notes = Array.from({ length: 32 }, (_, i): NoteEvent => ({
+    id: 'v' + i, start: i / 2, duration: .5, midi: 60 + 2 * (i % 3), velocity: .7, origin: 'transcribed',
+  }));
+  if (cue === 'held') {
+    lead.notes.splice(15, 1);
+    lead.notes[14].duration = 1;
+  } else {
+    lead.notes[15].duration = .25;
+    if (cue === 'linked') lead.notes[15].slurTo = lead.notes[16].id;
+  }
+  const p = generateRecommendedVersion(s, recommendDraft(s, lead, pair)).project;
+  expect(melody(p)).toEqual(melody(s));
+  expect(leads(p)).toHaveLength(cue === 'linked' ? 1 : 2);
+  if (cue !== 'linked') {
+    expect(leads(p)[1].notes[0].start).toBe(8);
+    for (const singer of leads(p))
+      expect(vocalPhrases(singer.notes, p.tempo).every(r => (r.end - r.start) * 60 / p.tempo <= 10)).toBe(true);
+  }
 });

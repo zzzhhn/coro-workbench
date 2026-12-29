@@ -36,12 +36,37 @@ def _pair(ref, take, tolerance, octave=False):
     return [(int(i), int(j)) for i, j in zip(rows, cols) if legal[i, j]]
 
 
-def compare(ref, take, tolerance=.125):
+def _ordered_pairs(ref, take, tolerance):
+    """Non-crossing alignment for a single line, then minimize onset error."""
+    if any(b['start'] < a['start'] for line in (ref, take) for a, b in zip(line, line[1:])):
+        raise ValueError('Ordered evaluation needs chronological attacks')
+    # Keep a back-pointer only for legal matches. Equal scores share history.
+    prev = [(0, 0., None)] * (len(take) + 1)
+    for i, a in enumerate(ref):
+        row = [prev[0]]
+        for j, b in enumerate(take):
+            best = prev[j + 1] if prev[j + 1][:2] >= row[-1][:2] else row[-1]
+            dt = abs(a['start'] - b['start'])
+            # JSON clocks rounded to microseconds can straddle the inclusive boundary.
+            if dt <= tolerance + 1e-6 and a['midi'] == b['midi']:
+                hits, error, path = prev[j]
+                if (hits + 1, error - dt) > best[:2]:
+                    best = (hits + 1, error - dt, (i, j, path))
+            row.append(best)
+        prev = row
+    path, pairs = prev[-1][2], []
+    while path:
+        i, j, path = path
+        pairs.append((i, j))
+    return pairs[::-1]
+
+
+def compare(ref, take, tolerance=.125, *, ordered=False):
     _validate(ref)
     _validate(take)
     if not ref or not math.isfinite(tolerance) or not 0 <= tolerance <= 1:
         raise ValueError('Provide a nonempty reference and an onset tolerance in [0, 1] seconds')
-    pairs = _pair(ref, take, tolerance)
+    pairs = (_ordered_pairs if ordered else _pair)(ref, take, tolerance)
     matched = {i for i, _ in pairs}
     used = {j for _, j in pairs}
     missed = [i for i in range(len(ref)) if i not in matched]

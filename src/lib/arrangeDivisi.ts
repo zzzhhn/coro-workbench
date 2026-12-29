@@ -195,7 +195,7 @@ export function arrangeDivisi(project: ScoreProject, divisions: readonly DivisiV
   const options = project.arrangement?.options;
   const separate = options?.engine === 'groove' && options.vocalSplit === 'upper' && divisions.includes('S')
     && project.parts.some(p => p.id === 'solo') && !project.parts.some(p => p.id === 'voice-s2');
-  const priorWarnings = separate ? new Set(inspectArrangement(project).warnings) : undefined;
+  const priorWarnings = project.arrangement?.report.warnings.length ? new Set(inspectArrangement(project).warnings) : undefined;
   if (separate || (source && options?.vocalWriting === 'ensemble-2'))
     project = { ...project, parts: structuredClone(project.parts), arrangement: structuredClone(project.arrangement) };
   const written = separate ? splitWrittenVocals(project, VOICES.S.range) : undefined;
@@ -232,6 +232,7 @@ export function arrangeDivisi(project: ScoreProject, divisions: readonly DivisiV
     const report = project.arrangement.report;
     const relayChanges = relays.length
       ? [`S2 接唱 ${relays.length} 句，节奏取自 ${[...new Set(relays.map(p => p.track))].join('、')}。`] : [];
+    const notices = report.warnings.filter(w => !priorWarnings?.has(w));
     if (written?.count) {
       if (added.has('voice-s2')) {
         const first = parts.get('voice-s')!;
@@ -245,18 +246,19 @@ export function arrangeDivisi(project: ScoreProject, divisions: readonly DivisiV
       if (written.unmapped) inspection.warnings.push(`原谱有 ${written.unmapped} 个叠唱音超出可用声部，请核对。`);
       const changes = [`Solo 唱上声线（${solo.notes.length} 音）。原谱叠唱分出 ${written.count} 音，S2 承接 ${written.second.length} 音，另有 ${extra} 个独立伴唱音。`,
         ...relayChanges, ...report.changes.slice(1)];
-      const notices = report.warnings.filter(w => !priorWarnings?.has(w));
       next.arrangement = { ...project.arrangement, report: { ...inspection, changes,
         warnings: [...new Set([...inspection.warnings, ...notices])] } };
       return next;
     }
-    const inspection = inspectArrangement({ ...next, parts: [...added.values()] });
+    // Inspect neighbours in score order. S2 and A2 may never be adjacent;
+    // checking just the added staves invents crossings and misses real ones.
+    const inspection = inspectArrangement(next);
     next.arrangement = { ...project.arrangement, report: {
       ...report,
-      warnings: [...new Set([...report.warnings, ...inspection.warnings])],
+      warnings: [...new Set([...notices, ...inspection.warnings])],
       changes: [...report.changes, ...relayChanges, `分部：${[...added.values()].map(({ shortName }) => shortName).join('、')} 在有和弦依据的段落加入。`],
-      ranges: [...report.ranges, ...inspection.ranges],
-      breathing: [...(report.breathing ?? []), ...(inspection.breathing ?? [])],
+      ranges: [...report.ranges, ...inspection.ranges.filter(r => added.has(r.partId))],
+      breathing: [...(report.breathing ?? []), ...(inspection.breathing ?? []).filter(r => added.has(r.partId))],
     } };
   }
   return next;

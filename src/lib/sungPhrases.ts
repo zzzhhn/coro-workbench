@@ -9,7 +9,7 @@ import type {
 import type { JazzSlot } from './jazzComping';
 import { hasPitch } from './vocalDelivery';
 import { awkwardVocalLeap } from './vocalBreathing';
-import { parseChord } from './chordSymbols';
+import { parseChord, withoutSlashBass } from './chordSymbols';
 
 type Singer = 'S' | 'A' | 'T';
 type Pitched = NoteEvent & { midi: number };
@@ -485,10 +485,10 @@ function interpretFigures(
       !spans.length ||
       spans[0].start > entry ||
       spans.at(-1)!.end < start + 2 ||
-      spans.some((c) => c.symbol.split('/')[0] !== spans[0].symbol.split('/')[0])
+      spans.some((c) => withoutSlashBass(c.symbol) !== withoutSlashBass(spans[0].symbol))
     )
       continue;
-    const chord = parseChord(spans[0].symbol.split('/')[0]);
+    const chord = parseChord(withoutSlashBass(spans[0].symbol));
     if (!chord?.pitches.length) continue;
     const tones = new Set(chord.pitches.map((p) => p % 12));
     const voices = [...fixed, ...placed.flatMap((p) => p.notes)].filter((n) => overlap(n, range) > eps);

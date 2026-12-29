@@ -2,17 +2,17 @@ import { FieldSelect } from './rehearsal/GlideSelect';
 import { SpeakerHigh } from '@phosphor-icons/react';
 import { Fragment, useRef, useState } from 'react';
 import { RangeAudition } from './rehearsal/flow/RangeAudition';
-import { sectionsSATB } from '../lib/arrangementEngines';
+import { choirSize } from '../lib/recordingChoir';
 import { pitchName } from '../lib/music';
 import type { EnsembleProfile } from '../lib/types';
 
-const voices = ['Solo', ...sectionsSATB] as const;
-const labels = { Solo: '主唱', S: '女高', A: '女低', T: '男高', B: '男低', VP: '人声打击乐' };
-const typical = { Solo: [48, 79], S: [60, 77], A: [55, 69], T: [50, 65], B: [40, 55] } as const;
+const voices = ['Solo', 'S', 'A', 'T', 'Bar', 'B'] as const;
+const labels = { Solo: '主唱', S: '女高', A: '女低', T: '男高', Bar: '男中', B: '男低', VP: '人声打击乐' };
+const typical = { Solo: [48, 79], S: [60, 77], A: [55, 69], T: [50, 65], Bar: [43, 60], B: [40, 55] } as const;
 type Props = { profile: EnsembleProfile; disabled: boolean; onChange: (value: EnsembleProfile) => void };
 
 export function ChoirSetup({ profile, disabled, onChange }: Props) {
-  const total = voices.reduce((n, v) => n + profile[v], profile.VP as number);
+  const total = choirSize(profile);
   return (
     <fieldset className="choir-setup" disabled={disabled}>
       <legend>
@@ -27,10 +27,10 @@ export function ChoirSetup({ profile, disabled, onChange }: Props) {
             <input
               aria-label={labels[v] + '人数'}
               type="number"
-              min={v === 'VP' ? 0 : 1}
-              max={v === 'VP' ? 1 : v === 'Solo' ? 2 : 99}
+              min={v === 'VP' || v === 'Bar' ? 0 : 1}
+              max={v === 'VP' || v === 'Bar' ? 1 : v === 'Solo' ? 2 : 99}
               step={1}
-              value={profile[v]}
+              value={profile[v] ?? 0}
               onChange={(e) => {
                 const value = e.target.valueAsNumber;
                 if (Number.isInteger(value) && e.target.validity.valid) onChange({ ...profile, [v]: value });
@@ -52,7 +52,7 @@ export function ChoirRanges({ profile, disabled, onChange, onListen }: Props & {
       <summary>歌手音域</summary>
       {disabled && <p className="range-locked">已有锁定段落，可试唱，解锁后可修改音域。</p>}
       <div className="range-head" aria-hidden="true"><span>自定义</span><span>最低音</span><span>最高音</span></div>
-      {voices.map((v) => {
+      {voices.filter(v => v !== 'Bar' || profile.Bar).map((v) => {
         const range = profile.ranges?.[v];
         const bounds = range ?? typical[v];
         const candidate = trying?.voice === v ? trying.end : undefined;

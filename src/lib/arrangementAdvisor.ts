@@ -1,4 +1,8 @@
 import { describeScore } from './arrangementBrief';
+import { withoutSlashBass } from './chordSymbols';
+import { movingLine } from './lyricalBass';
+import { keyboardBreaks } from './keyboardInterludes';
+import { strummedPulse, pedalGroove } from './recordingBass';
 import { readComping } from './jazzComping';
 import { readPhraseGroove } from './phraseGroove';
 import { hasVocalReplies } from './vocalReplies';
@@ -9,6 +13,10 @@ import { mapArrangementBeat } from './arrangementForm';
 import { initialArrangementOptions, isSourceChant } from './arrangementDefaults';
 import { sectionsSATB, validEnsemble } from './arrangementEngines';
 import { vpSources } from './arrangeVocalPercussion';
+import { recordingChoir } from './recordingChoir';
+import { vocalPulse } from './recordingPulse';
+import { recordingIntro } from './recordingIntro';
+import { narrationBoundary } from './recordingOutro';
 import { beatsPerBar } from './music';
 import type {
   ArrangementOptions,
@@ -29,19 +37,21 @@ export function choirFor(previous?: ArrangementOptions): EnsembleProfile {
     if (previous.vpSourceId) p.VP = 1;
     return p;
   }
+  return savedChoir() ?? { ...smallChoir };
+}
+export function savedChoir(): EnsembleProfile | undefined {
   try {
     const saved = JSON.parse(localStorage.getItem(key) ?? 'null');
     if (validEnsemble(saved))
-      return { Solo: saved.Solo, S: saved.S, A: saved.A, T: saved.T, B: saved.B, VP: saved.VP };
+      return { Solo: saved.Solo, S: saved.S, A: saved.A, T: saved.T, ...(saved.Bar && { Bar: saved.Bar }), B: saved.B, VP: saved.VP };
   } catch {
     /* Local preferences are optional. */
   }
-  return { ...smallChoir };
 }
 export function rememberChoir(profile: EnsembleProfile) {
-  const { Solo, S, A, T, B, VP } = profile;
+  const { Solo, S, A, T, Bar, B, VP } = profile;
   try {
-    localStorage.setItem(key, JSON.stringify({ Solo, S, A, T, B, VP }));
+    localStorage.setItem(key, JSON.stringify({ Solo, S, A, T, Bar, B, VP }));
   } catch {
     /* private browsing */
   }
@@ -195,7 +205,7 @@ export function analyzeSong(project: ScoreProject, lead: ScorePart) {
     tailEnd: drops ? lastPulse : undefined,
     intro: repeatedIntro(project, bar, line[0]?.start ?? 0),
     chordChanges: project.chords.filter((c) => c.pitches.length).length,
-    inversions: project.chords.filter((c) => c.symbol.includes('/')).length,
+    inversions: project.chords.filter((c) => withoutSlashBass(c.symbol) !== c.symbol).length,
   };
 }
 export type SongAnalysis = ReturnType<typeof analyzeSong>;
@@ -217,7 +227,7 @@ function layeredPulse(project: ScoreProject, lead: ScorePart) {
 export function recommendDraft(
   project: ScoreProject,
   lead: ScorePart,
-  ensemble: EnsembleProfile,
+  ensemble: EnsembleProfile = recordingChoir(project, lead)?.profile ?? { ...smallChoir },
   a = analyzeSong(project, lead),
 ) {
   let o = initialArrangementOptions(project, lead);
@@ -277,6 +287,15 @@ export function recommendDraft(
   if (voices) o.vocalWriting = recording && project.source.analysis?.quality?.arrangementDraftVersion
     ? 'ensemble-2' : 'ensemble-1';
   if (sketch) o.engine = 'v2';
+  if (o.vocalWriting === 'ensemble-2' && o.engine === 'groove' && o.groovePhrasing === 'pulse') {
+    const bass = project.parts.find(part => part.id === o.bassPartId && part.role === 'bass');
+    if (bass && strummedPulse(project, bass).size) o.recordingFeel = 'strummed';
+    else if (bass && pedalGroove(project, bass).length) o.recordingFeel = 'pedal';
+  }
+  if (o.vocalWriting === 'ensemble-2' && o.engine === 'lyrical' && o.balladPhrasing === 'source-phrases' && movingLine(project)) {
+    o.recordingFeel = 'flowing';
+    if (keyboardBreaks(project,lead.id).length) o.sourceInterludes='compact';
+  }
   const split = sectionsSATB.filter(
     (v) =>
       ensemble[v] > 1 &&
@@ -295,6 +314,27 @@ export function recommendDraft(
     o.vpSourceId = a.drums.id;
   } else if (ensemble.VP && sketch) o.percussion = true;
   if (reliable && a.intro) o.trimIntroBars = a.intro;
+  if (o.vocalWriting === 'ensemble-2') {
+    o.recordingIntro = recordingIntro(project, lead);
+    const last = narrationBoundary(project, lead);
+    if (last && !o.grooveEndBar) o.omitNarrationAfter = last;
+    // A drum pickup can put the first downbeat one bar into the score,
+    // before the captured file even starts. Trim only whole empty measures
+    // outside the actual music, retaining the map back to the recording.
+    const bass=project.parts.find(v=>v.id===o.bassPartId && v.role==='bass');
+    if (!last && !o.recordingIntro && !o.recordingFeel && bass && o.engine==='groove' &&
+        o.groovePhrasing==='pulse' && ensemble.Solo===1 && split.length &&
+        vocalPulse(project,lead,bass)) {
+      const events=[...project.chords, ...project.parts.flatMap(v=>v.notes)];
+      const firstBeat=events.reduce((min,n)=>Math.min(min,n.start),Infinity);
+      const finalBeat=events.reduce((max,n)=>Math.max(max,n.start+n.duration),0);
+      const empty=Math.floor(firstBeat/4);
+      const origin=project.originalAudio?.offsetSeconds;
+      if (empty>0 && origin!=null && origin<0 && Math.abs(origin*project.tempo/60+empty*4)<1)
+        o.trimIntroBars=empty;
+      if (finalBeat>0 && Math.ceil(finalBeat/4)<project.measures) o.grooveEndBar=Math.ceil(finalBeat/4);
+    }
+  }
   return { ...o, ensemble, policy: 'local-1' as const };
 }
 

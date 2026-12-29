@@ -2,6 +2,7 @@ import type { NoteEvent, ScorePart, ScoreProject } from './types';
 import { GRACE_ATTACK, ORIGINAL_ATTACK, type PerformedNote } from './graceNotes';
 import { validateProject } from './music';
 import { noteAttackAccent, noteGateRatio, notePlaybackLevel } from './dynamics';
+import { closingRelease, heldExpression } from './symbolPerformance';
 import { performanceNotes } from './performance';
 import { scoreClock } from './scoreClock';
 import { prepareChoirLoop } from './choirSustain';
@@ -10,6 +11,7 @@ import { mouthColor, MOUTH_RATE, spokenAttack, vocalStroke } from './vocalPercus
 import { speakRhythm, SPEECH_RATE } from './spokenVoice';
 import { carryVowels, mouthAttack, POP_LOOP, popEnvelope, popSample, vowelShape } from './popVoice';
 import { onsetPreviewEnvelope, type OnsetPreviewClip } from './onsetPreview';
+import { connectVowelTurns, turnEnvelope } from './vowelTurns';
 
 type Context = AudioContext | OfflineAudioContext;
 type Bank = Record<string, string>;
@@ -107,9 +109,11 @@ function sampleFor(part: ScorePart, midi: number, lyric?: string): [string, numb
   return part.instrument === 'pop_voice' ? popSample(part.role, midi, lyric) : [bankFor(part), midi];
 }
 
-function soundingNotes(project: ScoreProject, part: ScorePart) {
+function soundingNotes(project: ScoreProject, part: ScorePart, joinTurns = true) {
   const events = performanceNotes(part, project.tempo, project.measures * quarterBeats(project), project.key);
-  return part.instrument === 'pop_voice' ? carryVowels(events) : events;
+  if (part.instrument !== 'pop_voice') return events;
+  // Carrying text first would turn an inherited vowel into a second written word.
+  return carryVowels(joinTurns ? connectVowelTurns(project, part, events) : events);
 }
 
 export function metronomeGrid(project: Pick<ScoreProject, 'timeSignature'>): {
@@ -230,9 +234,9 @@ function noise(context: Context): AudioBuffer {
   return buffer;
 }
 
-function syllableNoise(context: Context, destination: AudioNode, note: NoteEvent,
+function syllableNoise(context: Context, destination: AudioNode, note: NoteEvent, role: ScorePart['role'],
   time: number, level: number, duration: number): AudioScheduledSourceNode[] {
-  const burst = mouthAttack(note);
+  const burst = mouthAttack(note, role);
   if (!burst) return [];
   const length = Math.min(duration * .32, burst.length);
   const air = context.createBufferSource();
@@ -260,6 +264,7 @@ function scheduleNote(
   duration: number,
   offsetSeconds = 0,
   onset?: ReadonlyArray<{ seconds: number; cents: number }>,
+  clock?: Pick<ReturnType<typeof scoreClock>, 'seconds'>,
 ): AudioScheduledSourceNode[] {
   if (note.midi === null || duration <= 0) return [];
   const volume = notePlaybackLevel(note);
@@ -296,6 +301,7 @@ function scheduleNote(
   const clamped = Math.max(21, Math.min(108, root));
   source.buffer = buffer;
   source.playbackRate.value = Math.pow(2, (note.midi - clamped) / 12);
+  onset ??= turnEnvelope(note, offsetSeconds, duration);
   if (onset?.length) {
     source.detune.setValueAtTime(onset[0].cents, time);
     for (const point of onset) source.detune.linearRampToValueAtTime(point.cents, time + point.seconds);
@@ -328,8 +334,9 @@ function scheduleNote(
   const gate = note.articulation === undefined || note.articulation === 'accent' ? .94 : noteGateRatio(note);
   const shape = pop ? popEnvelope(duration, gate, note) : undefined;
   const attack = shape?.attack ?? Math.min(sustained ? 0.045 : 0.005, ornamental ? duration * .2 : Infinity);
-  const hold = shape?.hold ?? Math.max(attack, duration * gate);
-  const release = shape?.release ?? (ornamental ? Math.min(.025, duration * .35) : bank === 'acoustic_grand_piano' ? 0.2 : 0.09);
+  const tail = clock && sustained && !ornamental ? closingRelease(part, note, clock, offsetSeconds, duration) : 0;
+  const hold = tail ? duration - tail : shape?.hold ?? Math.max(attack, duration * gate);
+  const release = tail || (shape?.release ?? (ornamental ? Math.min(.025, duration * .35) : bank === 'acoustic_grand_piano' ? 0.2 : 0.09));
   gain.gain.setValueAtTime(0, time);
   gain.gain.linearRampToValueAtTime(
     attackVolume,
@@ -356,8 +363,16 @@ function scheduleNote(
     }
     source.connect(formant).connect(gain);
   } else source.connect(gain);
-  gain.connect(destination);
-  source.onended = () => { formant?.disconnect(); gain.disconnect(); };
+  const expression = clock && sustained && !ornamental ? heldExpression(part, note, clock, offsetSeconds, hold) : [];
+  const contour = expression.length ? context.createGain() : undefined;
+  if (contour) {
+    gain.connect(contour).connect(destination);
+    for (const [i, point] of expression.entries()) {
+      if (i === 0) contour.gain.setValueAtTime(point.factor, time + point.time);
+      else contour.gain.linearRampToValueAtTime(point.factor, time + point.time);
+    }
+  } else gain.connect(destination);
+  source.onended = () => { formant?.disconnect(); contour?.disconnect(); gain.disconnect(); };
   const offset =
     sustained && offsetSeconds
       ? source.loopStart
@@ -365,7 +380,7 @@ function scheduleNote(
   source.start(time, offset);
   source.stop(time + hold + release + 0.01);
   return pop && !offsetSeconds && !ornamental
-    ? [source, ...syllableNoise(context, destination, note, time, attackVolume, hold)]
+    ? [source, ...syllableNoise(context, destination, note, part.role, time, attackVolume, hold)]
     : [source];
 }
 
@@ -773,6 +788,7 @@ export class PlaybackEngine {
           Math.max(now, time),
           Math.max(0, clock.seconds(noteEnd) - clock.seconds(start) - lateness),
           clock.seconds(start) - clock.seconds(note.start) + lateness,
+          undefined, clock,
         ),
       );
     }
@@ -995,6 +1011,7 @@ export async function renderProjectAudioBuffer(
         note,
         clock.seconds(note.start) + 0.015,
         clock.seconds(note.start + note.duration) - clock.seconds(note.start),
+        0, undefined, clock,
       );
   }
   const buffer = await context.startRendering();
@@ -1013,7 +1030,8 @@ export async function renderOnsetPreviewBuffers(project: ScoreProject, part: Sco
     written: new OfflineAudioContext(1, frames, sampleRate),
     measured: new OfflineAudioContext(1, frames, sampleRate),
   };
-  const notes = soundingNotes(project, part)
+  // This comparison addresses individual note IDs, including either side of a turn.
+  const notes = soundingNotes(project, part, false)
     .filter(note => note.midi !== null && note.start < clip.to && note.start + note.duration > clip.from);
   const needed = new Map<string, [string, number]>();
   for (const note of notes) {
@@ -1035,7 +1053,7 @@ export async function renderOnsetPreviewBuffers(project: ScoreProject, part: Sco
       const start = Math.max(from, attack);
       const length = Math.min(end, release) - start;
       const envelope = mode === 'measured' && note.id === clip.note.id ? points : undefined;
-      scheduleNote(context, gain, part, note, .015 + start - from, length, start - attack, envelope);
+      scheduleNote(context, gain, part, note, .015 + start - from, length, start - attack, envelope, clock);
     }
   }
   const [written, measured] = await Promise.all([contexts.written.startRendering(), contexts.measured.startRendering()]);

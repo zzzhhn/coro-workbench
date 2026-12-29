@@ -94,3 +94,41 @@ def test_cancel_while_searching_for_low_voice(monkeypatch):
         raise Cancelled()
     with pytest.raises(Cancelled):
         resolve(monkeypatch, {'other': chord_stem()}, line(), check=stop)
+
+
+def picked(shift=0, upper=(4, 10), held=False):
+    bank = np.zeros((16*FPS, TOP-BASE+1), np.float32)
+    # A short brush above a re-attacked low string. Neither is legato.
+    for i, bottom in enumerate([53]*4 + [55]*4 + [48]*4):
+        a = 100+16*i
+        bank[a:a+(16 if held else 10), bottom+shift-BASE] = 28
+        for interval in upper:
+            bank[a+3:a+13, bottom+shift+interval-BASE] = 16
+    return bank
+
+
+@pytest.mark.parametrize(('role', 'shift'), [('guitar', 0), ('piano', -3)])
+def test_regularly_plucked_lower_voice_survives_the_change_of_instrument(role, shift):
+    from server.accompaniment_bass import exposed_bass
+    events = line(shift)
+    found = exposed_bass({role: picked(shift)}, events, .64, lambda: None, offset=.16)
+    assert [n['midi'] for n in found] == [53+shift]*4 + [55+shift]*4 + [48+shift]*4
+    assert all(n['sourceId'] == role and n['evidenceOrigins'] == [VERSION] for n in found)
+    assert [(n['start'], n['end']) for n in found[:2]] == [(4., 4.4), (4.64, 5.04)]
+
+
+@pytest.mark.parametrize('case', ['sustain', 'partials', 'same-stem-rival', 'other-stem', 'isolated', 'occupied'])
+def test_no_pulse_by_grid_alone(case):
+    from server.accompaniment_bass import exposed_bass
+    events = line()
+    stem = picked(held=case == 'sustain', upper=(12, 19, 24) if case == 'partials' else (4, 10))
+    spectra = {'other': stem}
+    if case == 'same-stem-rival':
+        stem[100:292, 43-BASE] = 26
+    if case == 'other-stem':
+        spectra['piano'] = picked(-4)
+    if case == 'isolated':
+        stem[160:] = 0
+    if case == 'occupied':
+        events.append({**events[-1], 'start': 3., 'end': 13.})
+    assert exposed_bass(spectra, events, .64, lambda: None, offset=.16) == []

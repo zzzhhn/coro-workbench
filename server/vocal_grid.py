@@ -19,7 +19,9 @@ from .storage import read_json
 MIX, LEAD, BACKING = range(3)
 RATE = 16000
 HOP = 80
+VOICE_OFFSET = .18
 FPS = RATE // HOP
+BAND_EDGES = np.geomspace(320, 7200, 40) - 225
 
 
 def contour_digest(track):
@@ -35,7 +37,7 @@ def _spectrum(signal, check):
     frames = np.lib.stride_tricks.sliding_window_view(np.pad(signal, 320), 640)[::HOP]
     window = np.hanning(640).astype('f')
     hz = np.arange(513)[:, None] * (RATE / 1024)
-    edges = np.geomspace(320, 7200, 40) - 225
+    edges = BAND_EDGES
     up, down = (hz - edges[:-2]) / np.diff(edges)[:-1], (edges[2:] - hz) / np.diff(edges)[1:]
     weights = np.maximum(0, np.minimum(up, down)).astype('f')
     power = np.empty((len(frames), weights.shape[1]), 'f')
@@ -80,7 +82,10 @@ def _features(signal, times, step, check):
     pos = np.rint((times + .02) * FPS).astype(int)[:, None]
     search = np.clip(pos + np.arange(width) - width//2, 0, len(onset)-1)
     peak = search[np.arange(len(times)), onset[search, 0].argmax(axis=1)] / FPS
-    return np.column_stack((edge, body)), timbre, peak
+    # The windows around neighbouring beats do not cover every decoder
+    # attack at slow tempi. Retain a single transient channel (5 ms) so a
+    # short consonant between two windows can still veto a note merge.
+    return np.column_stack((edge, body)), timbre, peak, onset[:, 0].copy()
 
 
 def _voiced(times, step, track):
@@ -92,7 +97,7 @@ def _voiced(times, step, track):
             or abs(tm[0]) > .02 or abs(tm[-1] - times[-1]) > step + .025):
         raise ValueError('Mismatched singing clock')
     pitches = 69 + 12 * np.log2(np.maximum(f0, 1) / 440)
-    ts = times[:, None] + np.arange(.18 * step, step * 1.08, hop)
+    ts = times[:, None] + np.arange(VOICE_OFFSET * step, step * 1.08, hop)
     ix = np.searchsorted(tm, ts).clip(0, len(tm)-1)
     valid = (act[ix] >= .48) & (f0[ix] > 50) & (abs(ts - tm[ix]) <= hop * 1.1)
     return np.where(valid, pitches[ix], 0.)
@@ -127,7 +132,8 @@ class VocalGrid:
         n = np.sum(self.voiced > 0, axis=2)
         self.core = np.take_along_axis(ordered, (n // 2)[:, :, None], axis=2)[:, :, 0]
         self.core[n < 2] = 0
-        self.curve, self.vowel, self.peak = map(np.array, zip(*(features(self.t, self.step, i) for i in range(3))))
+        curves, vowels, peaks, self.transients = zip(*(features(self.t, self.step, i) for i in range(3)))
+        self.curve, self.vowel, self.peak = map(np.array, (curves, vowels, peaks))
         self.activity = self.curve[:, :, 0]
         self.novel = np.linalg.norm(np.diff(self.vowel, axis=1, prepend=self.vowel[:, :1]), axis=2)
 
