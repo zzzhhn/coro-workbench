@@ -46,6 +46,37 @@ def example():
     return notes, timing, dict(vocals=stream1, lead=deepcopy(stream1))
 
 
+@pytest.mark.parametrize('issue', ['none', 'occupied', 'no-gap', 'outside'])
+def test_after_breath_needs_a_free_attack_inside_the_following_word(issue):
+    notes, clock, _ = example()
+    bounds = [(1, 1.4), (1.4, 1.96), (2.3, 2.7), (2.7, 2.94), (2.95, 3.3)]
+    for row, (a, b) in zip(clock, bounds):
+        row.update(sourceStartSeconds=a, sourceEndSeconds=b, scoreStartSeconds=a)
+    if issue == 'occupied':
+        notes[-1]['lyric'] = 'keep'
+    if issue == 'no-gap':
+        clock[1]['sourceEndSeconds'] = 2.28
+    if issue == 'outside':
+        clock[-1]['sourceStartSeconds'] = 3.22
+    s = stream((' 天空', 1.32, 2.56), (' 蓝', 2.56, 3.15))
+    out = align_words(notes, clock, {'vocals': s, 'lead': deepcopy(s)})
+    assert [r['noteId'] for r in out if r['basis'] == 'after-breath'] == (
+        ['2', '3', '4'] if issue == 'none' else [])
+
+
+def test_redistribute_an_internal_boundary_only_with_a_complete_undivided_phrase():
+    notes, timing, _ = example()
+    timing[1]['sourceEndSeconds'] = 1.68
+    timing[2]['sourceStartSeconds'] = 1.69
+    s = stream((' 雨后', .6, 1.40), (' 路边', 1.40, 2.5))
+    streams = {'vocals': s, 'lead': deepcopy(s)}
+    got = align_words(notes, timing, streams)
+    assert [(r['noteId'], r['text']) for r in got] == list(zip('0123', '雨后路边'))
+    assert not any(r['text'] in '雨后' for r in align_words(notes[:3], timing[:3], streams))
+    notes[1]['lyric'] = 'keep'
+    assert not align_words(notes, timing, streams)
+
+
 def test_after_a_gap_first_word_owns_first_attack_and_uses_recording_clock():
     notes, timing, streams = example()
     state = deepcopy((notes, timing, streams))
@@ -106,6 +137,19 @@ def project():
         source=dict(kind='audio', analysis=dict(leadEventAnchors=a, game=game)),
     )
     return p, clock, streams
+
+
+def test_an_isolated_spoken_pickup_needs_three_matching_channels_and_retains_its_delivery():
+    p, t, s = project()
+    notes = p['parts'][0]['notes']
+    notes[2].update(vocalDelivery='spoken', duration=.5, start=2.5)
+    notes[1]['duration'] = .5
+    assert not any(r['noteId'] == '2' for r in local.suggestions(p, UPLOAD, 'vocal', t, s))
+    s['analysis'] = deepcopy(s['lead'])
+    rows = local.suggestions(p, UPLOAD, 'vocal', t, s)
+    label = local.with_suggestions(p, rows)['source']['analysis']['sungWords']
+    assert next(w for w in label['words'] if w['noteId'] == '2')['spoken']
+    assert notes[2]['vocalDelivery'] == 'spoken'
 
 
 def test_upload_stem_event_binding_and_no_music_changes():

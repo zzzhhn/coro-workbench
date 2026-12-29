@@ -40,6 +40,19 @@ function generate(p: ReturnType<typeof clip>) {
   return generateRecommendedVersion(p, recommendDraft(p, p.parts[0])).project;
 }
 
+it('binds a spoken pickup only to the same delivery with unanimous evidence', () => {
+  const p = clip();
+  const word = p.source.analysis!.sungWords!.words[1];
+  p.parts[0].notes[1].vocalDelivery = 'spoken';
+  word.spoken = true;
+  const read = () => generate(p).parts[0].notes.find(n => n.id === word.noteId)?.lyric;
+  expect(read()).toBeFalsy();
+  word.support = 3;
+  expect(read()).toBe('seed');
+  delete p.parts[0].notes[1].vocalDelivery;
+  expect(read()).toBeFalsy();
+});
+
 it('writes only to original Solo attacks after routing; the same score without text sounds the same', () => {
   const source = clip();
   const input = structuredClone(source);

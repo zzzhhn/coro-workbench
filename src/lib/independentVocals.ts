@@ -251,10 +251,10 @@ export function currentVocalLayers(source: ScoreProject, lead: ScorePart): Vocal
 
 /** These contours are not additional duet events. Keep a complete current
  * pair of source staves, including the rests underneath the proposed turn. */
-export function currentUpperTurns(source: ScoreProject, lead: ScorePart) {
+export function currentUpperTurns(source: ScoreProject, lead: ScorePart, field: 'upperTurns' | 'stackedTurns' = 'upperTurns') {
   const data = source.source.analysis?.independentVocals, grid = source.source.analysis?.rhythm;
   if (source.source.kind !== 'audio' || !grid || data?.version !== 'independent-vocals-1' ||
-      !Array.isArray(data.upperTurns) || data.upperTurns.length > source.measures * 4 ||
+      !Array.isArray(data[field]) || data[field].length > source.measures * 4 ||
       data.partId !== lead.id || lead.roleSource === 'manual' || data.bpm !== grid.bpm || data.bpm !== source.tempo ||
       !Number.isFinite(data.offsetSeconds) || data.offsetSeconds !== grid.offsetSeconds) return [];
   const guide = source.parts.find(v => v.id === data.backingPartId && v.role === 'harmony');
@@ -263,7 +263,7 @@ export function currentUpperTurns(source: ScoreProject, lead: ScorePart) {
   const manual = source.parts.filter(v => v.role === 'harmony' || v.role === 'lead')
     .flatMap(v => v.notes.filter(n => v.roleSource === 'manual' || n.origin === 'manual'));
   const seconds = (b: number) => data.offsetSeconds + b*60/data.bpm;
-  return data.upperTurns.filter(t => {
+  return data[field].filter(t => {
     if (!t || !Array.isArray(t.notes) || t.notes.length < 3 || t.notes.length > 32) return false;
     if (!t.notes.every((n, i) => n && typeof n.id === 'string' && !!n.id && Number.isInteger(n.start*4) &&
         n.start >= 0 && n.duration >= .25 && n.duration <= 2.25 && Number.isInteger(n.duration*4) &&

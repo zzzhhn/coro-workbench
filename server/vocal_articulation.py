@@ -361,6 +361,21 @@ def _releases(f, line, *, foreground_only=False):
         if i < 1 or after >= len(f.t):
             continue
         length = end-i
+        # A short neighbour may crest and release within the first
+        # subdivision. Don't sustain a synthetic vowel over the breath
+        # before a fresh attack back on the previous pitch.
+        if (length == 2 and not n.reason and j and end == after and notes[j-1].end == i
+                and not notes[j-1].spoken and notes[j-1].midi == following.midi
+                and 1 <= abs(n.midi-following.midi) <= 3 and min(f.activity[:2, after]) > 10
+                and max(abs(f.raw[:2, i]-n.midi)) < .65 and not np.any(f.raw[:2, i+1])):
+            crest, gap = f.voiced[:2, i], f.voiced[:2, i+1]
+            if (np.max(abs(crest[:, :3]-following.midi)) < .65
+                    and np.min(np.sum(abs(crest-n.midi) < .65, axis=1)) >= 3
+                    and np.max(np.mean(gap > 0, axis=1)) <= .25
+                    and not np.any(abs(gap-n.midi) < .65)):
+                n.end -= 1
+                n.reason = 'vowel-release'
+                continue
         # A final fricative can share the note decoder's gate. When both
         # vocal tracks have gone unvoiced and dropped well below the onset,
         # leave room for the consonant before the next strong attack.

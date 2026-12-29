@@ -221,6 +221,7 @@ def with_suggestions(project, rows):
             midi=n['midi'],
             start=n['start'],
             duration=n['duration'],
+            **({'spoken': True} if n.get('vocalDelivery') == 'spoken' else {}),
         )
         for r in rows
         for n in [notes[r['noteId']]]

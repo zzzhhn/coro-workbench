@@ -1,7 +1,7 @@
 import { carriesReprise, currentVocalLayers, vocalAnchorsMatch } from './independentVocals';
 import { keyPitchNames, pitchName } from './music';
 import { currentColours, ends, pc, type Colour } from './recordingColours';
-import { backingPickup, recurringFigures, repeatedHarmony } from './recordingFigure';
+import { backingPickup, recurringFigures, repeatedHarmony, stackedHarmony } from './recordingFigure';
 import { measuredGroove } from './sungGrid';
 import type { ChordEvent, NoteEvent, ScorePart, ScoreProject } from './types';
 import { hasPitch } from './vocalDelivery';
@@ -657,6 +657,7 @@ function revoice(
   }
   const guide = source.parts.find((v) => v.id === source.source.analysis?.independentVocals?.backingPartId);
   const counters = new Set<number>();
+  const descants = new Set<number>();
   if (
     guide?.role === 'harmony' &&
     guide.roleSource === 'model' &&
@@ -720,6 +721,30 @@ function revoice(
         })),
       );
       counters.add(at);
+    }
+    // Measured lines and established recurring gestures keep their singers.
+    // Yield at an existing answer rather than doubling its first syllable.
+    for (const line of stackedHarmony(source, lead)) {
+      const start = line[0].start;
+      const stop = ends(line.at(-1)!);
+      const bar = Math.floor(start / 4) * 4;
+      if (!active.has(bar) || figures.has(bar) || counters.has(bar) || descants.has(bar) || stop > bar + 4 ||
+          fixed.slice(0, 2).some(row => row.some(n => overlap(n, start, stop) > 0))) continue;
+      const notes: Pitch[] = [];
+      for (const n of line) {
+        const midi = n.midi + shift;
+        if (midi < lo || midi > hi) break;
+        const clash = [...melody, ...fixed.slice(2).flat()].filter(m => overlap(m, n.start, ends(n)) > 0 &&
+          (midi - m.midi < 2 || midi - m.midi === 13));
+        const release = Math.min(ends(n), ...clash.map(m => m.start));
+        if (release - n.start >= .25)
+          notes.push({ id: 'pulse-' + n.id, start: n.start, duration: release - n.start,
+            midi, origin: 'arranged', vocalTask: 'countervoice', lyric: notes.length ? 'oo' : 'Oo', velocity: .6 });
+        if (release < ends(n)) break;
+      }
+      if (new Set(notes.map(n => n.midi)).size < 2) continue;
+      fixed[1].push(...notes);
+      descants.add(bar);
     }
   }
   const last = [...frames.keys()].at(-1)!;
@@ -803,7 +828,7 @@ function revoice(
     // Reserve all recorded replies first. The second desk can sustain
     // through the short chords of the first desk or answer in the gaps.
     for (const [j, v] of voices.entries()) {
-      const figure = figures.has(start) || counters.has(start);
+      const figure = figures.has(start) || counters.has(start) || descants.has(start);
       if ((j === 1 && figure) || (divided && j === soloist)) continue;
       const i = desks[j];
       const partner = voices.findIndex((_, h) => desks[h] === i && h !== j);
@@ -903,7 +928,14 @@ function revoice(
             fitsStack(m) &&
             neighbours.every((n) => Math.abs(n.midi - m) <= (n.midi > hi || m > hi ? 5 : 9)),
         );
+        // An inner hold that shadows a lead attack is quite different
+        // from two singers resolving together on a passing syllable.
+        const exposed = pad && !finish && partner >= 0 && i > 0 && divided;
+        const doubled = (m: number) => active.reduce(
+          (t, n) => t + (m === n.midi ? Math.max(0, overlap(n, at, stop)) : 0), 0);
         const cost = (m: number) =>
+          (exposed ? 8 * Math.max(0, doubled(m) - .5) +
+            4 * Math.max(0, Math.abs(m - (prev?.midi ?? m)) - 5) : 0) +
           (finish ? 3 : 1.35) * Math.abs(m - target) +
           0.25 * Math.abs(m - (prev?.midi ?? m)) +
           // The first pad after a counterline should land within a fourth
@@ -934,6 +966,27 @@ function revoice(
           return;
         if (changesQuality && at < start + 2 && stop > start + 2 && pc(midi - shift) === chord.tones[1]) {
           duration = start + 2 - at;
+        }
+        if (exposed && doubled(midi) >= .75) {
+          // If the chord has no better inversion, let the moving singer
+          // take over. Keep a real sung phrase on one side of the breath.
+          const same = [...active, ...responses[soloist]].filter(n => n.midi === midi && overlap(n, at, at + duration) > 0);
+          const before = Math.floor(Math.min(...same.map(n => n.start)) * 4) / 4 - at;
+          const resume = Math.ceil(Math.max(...same.map(ends)) * 4) / 4;
+          if (before >= 1 && before >= at + duration - resume) duration = before;
+          else if (at + duration - resume >= 1) {
+            duration = at + duration - resume;
+            at = resume;
+          }
+        }
+        // Don't trade the short supporting vowel before an answer for
+        // a large last-moment jump. Give the answering singer a breath.
+        if (exposed) {
+          const next = fixed[j].find(n => n.start >= at + duration && n.start - at - duration <= 1);
+          if (next && Math.abs(next.midi - midi) >= 7) {
+            duration = Math.min(duration, next.start - 1.25 - at);
+            if (duration < 1) return;
+          }
         }
         const crossing = peers.some(
           ({ h, n }) => (j - h) * (midi - n.midi) > 0 && overlap(n, at, at + duration) > 0,
@@ -1017,7 +1070,7 @@ function revoice(
   }
   for (const [j] of parts.entries()) parts[j] = joinPads(parts, j, pickups, melody, p, voices[j]);
   if (parts.some((line) => !line.length)) return;
-  return { parts, chords, tail, replies, passing, figures: figures.size, counters: counters.size };
+  return { parts, chords, tail, replies, passing, figures: figures.size, counters: counters.size, descants: descants.size };
 }
 
 // Run only on the new generated accompaniment. Accepted bars, range edits,
@@ -1112,6 +1165,7 @@ export function writePulseChoir(source: ScoreProject, p: ScoreProject) {
     ...(plan.replies ? ['女高根据录音里的短句，在主唱的空档接唱了 ' + plan.replies + ' 句。'] : []),
     ...(plan.figures ? ['女高二部在 ' + plan.figures + ' 个小节中接唱了伴奏里反复出现的高音短句。'] : []),
     ...(plan.counters ? ['女高二部在 ' + plan.counters + ' 个小节中接唱了反复出现的伴唱线条。'] : []),
+    ...(plan.descants ? ['女高二部在 ' + plan.descants + ' 个小节里根据录音中主唱上方的声音编写了应答。'] : []),
     ...(plan.passing ? ['接唱时允许应答声部短暂越过和弦声部，铺底声部保持原来的音区。'] : []),
     ...reaches,
     ...(plan.tail ? ['分部从末句的最后一个重音延续到收尾。'] : []),

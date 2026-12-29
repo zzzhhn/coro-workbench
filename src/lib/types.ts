@@ -286,6 +286,9 @@ export interface BackingPhrase {
 }
 
 type VocalAnchor = Pick<NoteEvent, 'id' | 'start' | 'duration' | 'midi' | 'vocalDelivery'>;
+export type UpperContour = Pick<VocalLayer, 'anchors' | 'backingAnchors'> & {
+  notes: Array<Omit<VocalLayer['notes'][number], 'pairedFrames'> & { independentFrames: number; reattack?: boolean }>;
+};
 export interface VocalLayer {
   kind: 'duet' | 'harmony' | 'response';
   /** Paired: both decoders heard the attack; the partner pitch comes
@@ -397,9 +400,9 @@ export interface SourceInfo {
         }>;
       }>;
       /** Partial upper contours for composing answers, never singer assignments. */
-      upperTurns?: Array<Pick<VocalLayer, 'anchors' | 'backingAnchors'> & {
-        notes: Array<Omit<VocalLayer['notes'][number], 'pairedFrames'> & { independentFrames: number }>;
-      }>;
+      upperTurns?: UpperContour[];
+      /** Additional candidates above a moving lower guide. Not a soloist or a duet. */
+      stackedTurns?: UpperContour[];
     };
     backingPhrases?: {
       version: 'sung-phrases-1';
@@ -446,7 +449,7 @@ export interface SourceInfo {
     graceSpellings?: {version:'reviewed-grace-spelling-1'; pairs:Array<{partId:string; prefix:NoteEvent; host:NoteEvent; donor?:NoteEvent}>};
     /** Optional offline ASR. Placed only on the same attack after form and lead assignment. */
     sungWords?: { version: 'sung-words-1'; partId: 'game-vocals'; uploadSha256: string;
-      words: Array<{noteId:string; text:string; start:number; duration:number; midi:number; support:number}> };
+      words: Array<{noteId:string; text:string; start:number; duration:number; midi:number; support:number; spoken?:boolean}> };
     leadEventAnchors?: { version: 'lead-event-anchors-1'; partId: 'game-vocals'; uploadSha256: string;
       notes: Array<{noteId: string; midi: number; startMs: number; endMs: number; vowelFrom?: string}> };
     /** Other pitched material on the separated foreground branch, not a replacement melody. */

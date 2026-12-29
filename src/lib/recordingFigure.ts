@@ -2,6 +2,40 @@ import type { NoteEvent, ScorePart, ScoreProject } from './types';
 import { hasPitch } from './vocalDelivery';
 import type { Colour } from './recordingColours';
 import { currentPhrases } from './sungPhrases';
+import { currentUpperTurns } from './independentVocals';
+
+/** The guide can only follow one singer. A one-off upper line is useful
+ * when a second measured part is already moving below the same attacks.
+ * Require independent support at each step, including after a breath. */
+export function stackedHarmony(source: ScoreProject, lead: ScorePart) {
+  const lower = currentPhrases(source, lead).filter(p => p.kind === 'parallel');
+  if (!lower.length) return [];
+  return currentUpperTurns(source, lead, 'stackedTurns').flatMap(({ notes, anchors }) => {
+    const sung = new Map(anchors.map(a => [a.start, a]));
+    if (!notes.every(n => {
+      const a = sung.get(n.start);
+      return a?.midi != null && !a.vocalDelivery && a.duration === n.duration &&
+        n.midi - a.midi >= 2 && n.midi - a.midi <= 9 && n.independentFrames >= 2;
+    })) return [];
+    const moving = lower.some(p => {
+      const paired = p.notes.filter(n => {
+        const a = sung.get(n.start);
+        return n.observed && a?.midi != null && a.midi - n.midi >= 2 &&
+          notes.some(m => m.start === n.start && m.midi - n.midi !== 12);
+      });
+      return paired.length >= 2 && new Set(paired.map(n => n.midi)).size >= 2;
+    });
+    if (!moving) return [];
+    // Repeated measurements on the same vowel are one sung note.
+    const line: { id: string; start: number; duration: number; midi: number }[] = [];
+    for (const { id, start, duration, midi, reattack } of notes) {
+      const last = line.at(-1);
+      if (!reattack && last && last.midi === midi && last.start + last.duration === start) last.duration += duration;
+      else line.push({ id, start, duration, midi });
+    }
+    return [line];
+  });
+}
 
 type Gesture = { start: number; at: number; pitches: number[]; held: boolean; bass: number };
 

@@ -7,6 +7,57 @@ import pytest
 
 from server.backing_spectrum import BASE, TOP, FPS
 from server.vocal_layers import decode
+from server.upper_turns import stacked_turns
+
+
+@pytest.mark.parametrize('shift', [0, 4])
+def test_backing_stack_needs_two_live_fundamentals_and_independent_partials(shift):
+    tracks = {k: np.zeros((FPS*2, TOP-BASE+1)) for k in
+              ('lead', 'vocals', 'backing', 'original', 'instrument')}
+    tune = [line(str(i), i, 1, m+shift) for i, m in enumerate([58, 60, 62])]
+    upper = [62+shift, 64+shift, 65+shift]
+    for n, m in zip(tune, upper):
+        clock = (np.arange(FPS*2)/FPS-.2)*2
+        mask = (clock >= n['start']) & (clock < n['start']+1)
+        for k in ('lead', 'vocals', 'original'):
+            tracks[k][mask, n['midi']-BASE] = 4
+        for k in ('backing', 'vocals', 'original'):
+            tracks[k][mask, m-BASE] = 4
+            tracks[k][mask, m-BASE+12] = 2
+    def run():
+        return stacked_turns(tune, tracks, .2, .5, 1., {m % 12 for m in upper}, lambda: None)
+    found, = run()
+    assert [n['midi'] for n in found] == upper
+    assert found[0]['sourceStartMs'] >= 200
+    for k, offset in [('backing', -12), ('instrument', 0), ('lead', 0), ('vocals', 12)]:
+        old = tracks[k].copy()
+        tracks[k][:, upper[1]-BASE+offset] = 0 if offset == 12 else 5
+        assert not run()
+        tracks[k] = old
+    tune[1]['origin'] = 'manual'
+    assert not run()
+    assert not stacked_turns(tune, {}, 0, .5, 1., set(), lambda: None)
+
+
+def test_stack_same_pitch_only_reattacks_after_a_release_in_both_vocal_tracks():
+    tracks = {k: np.zeros((FPS*3, TOP-BASE+1)) for k in
+              ('lead', 'vocals', 'backing', 'original', 'instrument')}
+    tune = [line(str(i), i, 1, m) for i, m in enumerate([58, 60, 61])]
+    for n, m in zip(tune, [62, 65, 65]):
+        idx = slice(round(n['start']*.6*FPS), round((n['start']+1)*.6*FPS))
+        for k in ('lead', 'vocals', 'original'):
+            tracks[k][idx, n['midi']-BASE] = 4
+        for k in ('backing', 'vocals', 'original'):
+            tracks[k][idx, m-BASE] = 4
+            tracks[k][idx, m-BASE+12] = 2
+    def split():
+        found, = stacked_turns(tune, tracks, 0, .6, 1., {2, 5}, lambda: None)
+        return found[-1].get('reattack')
+    assert not split()
+    tracks['backing'][round(1.2*FPS), 65-BASE] = 0
+    assert not split()
+    tracks['vocals'][round(1.2*FPS), 65-BASE] = 0
+    assert split()
 
 
 def line(label, start, duration, pitch, **extra):
