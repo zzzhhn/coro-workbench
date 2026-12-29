@@ -234,9 +234,9 @@ function noise(context: Context): AudioBuffer {
   return buffer;
 }
 
-function syllableNoise(context: Context, destination: AudioNode, note: NoteEvent,
+function syllableNoise(context: Context, destination: AudioNode, note: NoteEvent, role: ScorePart['role'],
   time: number, level: number, duration: number): AudioScheduledSourceNode[] {
-  const burst = mouthAttack(note);
+  const burst = mouthAttack(note, role);
   if (!burst) return [];
   const length = Math.min(duration * .32, burst.length);
   const air = context.createBufferSource();
@@ -380,7 +380,7 @@ function scheduleNote(
   source.start(time, offset);
   source.stop(time + hold + release + 0.01);
   return pop && !offsetSeconds && !ornamental
-    ? [source, ...syllableNoise(context, destination, note, time, attackVolume, hold)]
+    ? [source, ...syllableNoise(context, destination, note, part.role, time, attackVolume, hold)]
     : [source];
 }
 

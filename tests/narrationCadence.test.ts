@@ -48,7 +48,8 @@ it('closes a loop on a supported bass arrival, keeping the note across the barli
   for (const part of next.parts.slice(1, 4)) {
     const n = part.notes.at(-1)!;
     expect(n.start + n.duration).toBe(47.5);
-    expect(part.symbols).toEqual([{ staff: 1, tool: 'diminuendo', beat: 46, endBeat: 47.5 }]);
+    expect(part.symbols).toEqual([{ staff: 1, tool: 'diminuendo', beat: 46, endBeat: 47.5 },
+      ...(part === next.parts[1] ? [{ staff: 1, tool: 'tempo-rit', beat: 44, endBeat: 47.5 }] : [])]);
   }
   expect(next.parts[0]).toEqual(p.parts[0]);
   expect(p).toEqual(snapshot);
@@ -57,6 +58,47 @@ it('closes a loop on a supported bass arrival, keeping the note across the barli
 it('maps a carried vowel to its protected source phrase even after an intro cut', () => {
   const p = ending();
   expect(closeBeforeNarration(p, [{ start: 47, end: 48 }])).toBe(p);
+});
+
+it('lets a sustained ninth resolve across the radio cut with a four-bar vocal ending', () => {
+  const p = ending();
+  const [, s, a, b] = p.parts;
+  s.range = [60, 78];
+  a.range = [55, 70];
+  b.range = [36, 53];
+  b.notes[1].midi = 43;
+  s.notes[0].midi = 67;
+  a.notes[0].midi = 62;
+  const t = {
+    ...a,
+    id: 'tenor',
+    range: [50, 65] as [number, number],
+    notes: [{ ...a.notes[0], id: 'section-chord-tenor', midi: 59 }],
+  };
+  p.parts.splice(3, 0, t);
+  p.chords.at(-1)!.pitches = [48, 52, 55, 59, 62];
+  const copy = structuredClone(p);
+  const next = closeBeforeNarration(p, [], true);
+  expect(p).toEqual(copy);
+  expect(next.measures).toBe(15);
+  expect(next.arrangement!.measureMap!.slice(-4)).toEqual([13, null, null, null]);
+  expect(next.parts[0]).toEqual(p.parts[0]);
+  expect(next.parts.at(-1)!.notes.at(-1)!.start).toBe(46);
+  expect(next.parts[1].notes.slice(-2).map((n) => n.midi)).toEqual([62, 60]);
+  expect(next.parts[1].symbols!.at(-1)).toMatchObject({ tool: 'tempo-rit', beat: 56, endBeat: 59.5 });
+  // The dry vocal stops one bar earlier than its echo but the kit is still
+  // playing a full bar. The release must keep its original length.
+  const dry = structuredClone(p);
+  dry.parts[0].notes = [{ ...dry.parts[0].notes[0], id: 'dry-vowel', start: 39, duration: 1, midi: 66 }];
+  const kit = dry.parts.at(-1)!;
+  const beat = kit.notes[0];
+  kit.notes.unshift(...[40, 41, 42, 43].map((start) => ({ ...beat, id: 'vp-hit-' + start, start })));
+  expect(closeBeforeNarration(dry, [], true).measures).toBe(next.measures);
+  kit.notes.splice(0, 4);
+  expect(closeBeforeNarration(dry, [], true).measures).toBe(14);
+  expect(closeBeforeNarration(p, [{ start: 48, end: 52 }], true)).toBe(p);
+  s.range = [69, 78];
+  expect(closeBeforeNarration(p, [], true).measures).toBe(12);
 });
 it.each([
   'lead',

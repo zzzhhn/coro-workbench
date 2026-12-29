@@ -14,7 +14,7 @@ from scipy.fft import rfft
 from .backing_spectrum import FPS, pitch_at, sustained_100hz
 from .lead_recovery import _rows
 
-VERSION = 'stereo-registers-7'
+VERSION = 'stereo-registers-8'
 
 
 def record(report, registers):
@@ -480,7 +480,14 @@ def _extend(anchors, notes, timing, region, linked, origin, beat):
             row = timing[note['id']]
             t, u = row['sourceStartSeconds'], row['sourceEndSeconds']
             start, stop = origin+note['start']*beat, origin+(note['start']+note['duration'])*beat
+            # A later duet can overlap the end of the preceding syllable.
+            # To change that syllable's octave, require the centre singer
+            # already within half an analysis window of its recorded attack.
+            # Only the observed clock can locate a consonant before the grid.
+            late_entry = (step < 0 and note.get('midi') != region['main']
+                          and not _in_span(region.get('centre', ()), t, t+2/FPS+1e-9))
             if (not _editable(note, linked, region) or not _connected(left, right, timing, beat)
+                    or late_entry
                     or min(u, stop)-max(t, start) < 4/FPS
                     or not _continues(region, t, u) or not _continues(region, start, stop)):
                 current = None

@@ -64,6 +64,52 @@ it('distinguishes repeated overlapping phrases from a few pickups and respects a
   expect(recordingChoir(p, lead)?.profile.Solo).toBe(1);
 });
 
+it('divides the upper desk for sparse counterlines with recurring responses, not for empty bars', () => {
+  const p = recording(120);
+  // Five distinct active bars out of 36 fall below the density threshold.
+  p.measures *= 3;
+  p.chords = [0, 48, 96].flatMap((offset) => p.chords.map((c) => ({ ...c, start: c.start + offset })));
+  for (const v of p.parts) {
+    v.notes = [0, 48, 96].flatMap((offset) =>
+      v.notes.map((n) => ({ ...n, id: n.id + '-' + offset, start: n.start + offset })),
+    );
+  }
+  const [lead, guide] = p.parts;
+  const layers = p.source.analysis!.independentVocals!;
+  const example = guide.notes[0];
+  guide.notes = [];
+  layers.phrases = [4, 24, 36, 58, 90].map((start, index) => {
+    const reply = index >= 3;
+    const notes = (reply ? [0, 0.5] : [0]).map((offset) => ({
+      ...example,
+      id: 'layer-' + (start + offset),
+      start: start + offset,
+      midi: offset ? 71 : 69,
+      duration: reply ? 0.5 : index ? 1 : 2,
+    }));
+    guide.notes.push(...notes);
+    return {
+      branch: 'backing',
+      kind: reply ? 'response' : 'duet',
+      backingAnchors: structuredClone(notes),
+      anchors: structuredClone(
+        lead.notes.filter((n) => n.start >= start && n.start < start + notes[0].duration),
+      ),
+      notes: notes.map((n) => ({
+        ...n,
+        sourceStartMs: n.start * 500,
+        sourceEndMs: (n.start + n.duration) * 500,
+        supportFrames: 12,
+        pairedFrames: reply ? 0 : 10,
+      })),
+    };
+  });
+  expect(recommendDraft(p, lead).ensemble).toEqual({ ...smallChoir, S: 2, VP: 1 });
+  expect(recommendDraft(p, lead, smallChoir).ensemble).toEqual(smallChoir);
+  layers.phrases.pop();
+  expect(recommendDraft(p, lead).ensemble).toEqual({ ...smallChoir, VP: 1 });
+});
+
 it('releases the baritone on the beat before a low tenor answer instead of losing both downbeats', () => {
   const source = recording(82);
   const options = recommendDraft(source, source.parts[0], smallChoir);
@@ -92,4 +138,32 @@ it('releases the baritone on the beat before a low tenor answer instead of losin
   const bar = project.parts.find((v) => v.shortName === 'Bar.');
   expect(bar?.notes).toMatchObject([{ start: 0, duration: 1 }]);
   expect([50, 53, 56, 58]).toContain(bar!.notes[0].midi);
+});
+
+it('counts recurring soft backbeats when reliable kicks support the same drum stem', () => {
+  const p = recording();
+  const kit = p.parts.find(v => v.role === 'percussion')!;
+  kit.sourceId = 'drums';
+  const hit = (start: number, midi: number, velocity: number) => ({
+    ...kit.notes[0], id: 'hit-' + start, start, midi, velocity,
+  });
+  const kicks = [16, 24, 32].map(t => hit(t, 36, 0.8));
+  const snaps = [1, 3, 5, 7, 9, 11].map(t => hit(t, 38, 0.34));
+  kit.notes = [...snaps, ...kicks];
+  const before = JSON.stringify(p);
+  const choose = () => recordingChoir(p, p.parts[0])!.profile.VP;
+  expect(choose()).toBe(1);
+  expect(JSON.stringify(p)).toBe(before);
+  kit.notes = [...snaps.slice(1), ...kicks];
+  expect(choose()).toBe(0);
+  kit.notes = [...snaps, ...kicks.slice(1)];
+  expect(choose()).toBe(0);
+  kit.notes = [...snaps.map(n => ({ ...n, start: n.start + 0.5 })), ...kicks];
+  expect(choose()).toBe(0);
+  kit.notes = [...snaps, ...kicks];
+  kit.muted = true;
+  expect(choose()).toBe(0);
+  kit.muted = false;
+  kit.roleSource = 'manual';
+  expect(choose()).toBe(0);
 });

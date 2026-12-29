@@ -115,7 +115,20 @@ function choose(slot: SectionChord, voices: Voice[], lead: Pitch[], bass: Pitch[
       next.push({ cost: s.cost + rest, top, pitches: [...s.pitches, null], heard: s.heard });
       for (const { midi, cost } of choices) {
         const gap = top - midi;
-        if (gap < 2) continue;
+        // The adjacent singer is not the only one who can produce a rub.
+        // A low added tone one semitone below an upper pitch class makes
+        // a minor ninth even with another singer between the two notes.
+        // Preserve major sevenths, written voices and passing attacks.
+        if (
+          gap < 2 ||
+          (pad &&
+            slot.end - slot.start >= 1 &&
+            (s.pitches.some((upper) => upper != null && upper - midi >= 13 && pc(upper - midi) === 1) ||
+              present.some((row) =>
+                row.some((n) => Math.abs(n.midi - midi) >= 13 && pc(Math.abs(n.midi - midi)) === 1),
+              )))
+        )
+          continue;
         const repeat = s.heard & bit(midi);
         const add = repeat ? 6 : -12 + slot.tones.indexOf(pc(midi));
         next.push({

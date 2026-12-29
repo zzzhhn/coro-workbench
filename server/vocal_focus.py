@@ -726,6 +726,11 @@ def resolve_foreground(directory, project, request, status):
                     notes, clock, receipt = checked
                     report.update(receipt)
                     revisions = receipt['sungReturns']
+                    if 'phraseRecovery' in receipt:
+                        recovery = receipt['phraseRecovery']
+                        analysis['quality'].update(leadRecoveryVersion=recovery['version'],
+                                                   leadRecoveredNotes=len(recovery['events']),
+                                                   leadRecoveredPhrases=len(recovery['phrases']))
                     changes = sum(len(revisions[key]) for key in ('responses', 'syllables', 'landings'))
                     if changes:
                         analysis['quality'].update(sungReturnChanges=changes)

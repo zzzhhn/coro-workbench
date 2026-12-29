@@ -122,6 +122,10 @@ export function pianoVoicing(chord: ChordEvent, cells: Cell[], bass: number[], m
           (suspended && [1, 10].includes(d))) &&
         (s.high > 0.6 || s.low >= 2);
     }
+    // Under a minor third, a continuing scale second can be the decaying
+    // top of the last chord. Don't promote it into a second sustained
+    // vowel a semitone away. Keep written minor ninths and the sung line.
+    if (!written && minor && d === 2 && !lead) take = false;
     if (take)
       ranked.push({
         tone,

@@ -122,7 +122,47 @@ def _vocal_evidence(field, slots, ix, shape, vocals, backing):
     return result
 
 
-def _restore(field, notes, clock, slots, events, locked):
+def _exposed(field, notes, clock, locked, vocals, backing):
+    """A whole answer can fall into the backing stem, with no lead left.
+
+    Require an internal rest, a measured breath, and the same connected
+    figure in both raw decodes, right up to the next singer's entrance.
+    No borrowing pitches from other instances of the phrase.
+    """
+    mixed, lead, replies = field.events
+    for i, (left, right) in enumerate(zip(notes, notes[1:])):
+        if left['id'] in locked or right['id'] in locked:
+            continue
+        a, b = clock[i]['sourceEndSeconds'], clock[i + 1]['sourceStartSeconds']
+        if b - a < 2 * field.step * 4 or any(a + .06 < e['end'] and e['start'] < b - .06 for e in lead):
+            continue
+        pairs = [(k, e) for k, e in enumerate(replies) if a + .25 <= e['start'] < b - .06]
+        if len(pairs) < 3 or abs(pairs[-1][1]['end'] - b) > .08:
+            continue
+        ix, events = zip(*pairs)
+        shape = [e['midi'] for e in events]
+        slots = [round((e['start'] - field.t[0] - field.shift) / field.step) for e in events]
+        if (min(shape) < 40 or max(shape) > 88 or len(set(shape)) < 3
+                or max(abs(np.diff(shape))) > 5 or min(np.diff(slots)) < 1
+                or not 0 <= slots[0] < slots[-1] < len(field.t)
+                or any(abs(e['start'] - field.t[j] - field.shift) > .35 * field.step
+                       for j, e in zip(slots, events))
+                or any(abs(u['end'] - v['start']) > .05 for u, v in zip(events, events[1:]))):
+            continue
+        raw = [(k, e) for k, e in enumerate(mixed) if events[0]['start'] - .06 <= e['start'] < b - .06]
+        if len(raw) != len(events) or any(
+            m['midi'] != e['midi'] or abs(m['start'] - e['start']) > .04 or abs(m['end'] - e['end']) > .08
+            for (_, m), e in zip(raw, events)
+        ):
+            continue
+        evidence = _vocal_evidence(field, slots, ix, shape, vocals, backing)
+        if evidence:
+            for row, (k, _) in zip(evidence, raw):
+                row['mixed'] = f'game-{k}'
+            yield slots, evidence
+
+
+def _restore(field, notes, clock, slots, events, locked, *, exposed=False):
     # Only rejoin the answer where the previous singer has released. Never replace
     # an overlapping solo with the refrain.
     last = slots[-1]
@@ -133,14 +173,18 @@ def _restore(field, notes, clock, slots, events, locked):
     a, b = field.t[start], field.t[stop]
     onset = events[0]['start']
     ix = [i for i, n in enumerate(notes) if n['start'] * 4 >= start - 1 and n['start'] * 4 < stop]
-    if not ix:
+    if (exposed and ix) or (not exposed and not ix):
         return
-    subset = notes[ix[0] : ix[-1] + 1]
-    rows = clock[ix[0] : ix[-1] + 1]
+    begin = ix[0] if ix else next((i for i, n in enumerate(notes) if n['start'] * 4 >= stop), len(notes))
+    finish = begin + len(ix)
+    if exposed and not 0 < begin < len(notes):
+        return
+    subset = notes[begin:finish]
+    rows = clock[begin:finish]
     if any(n['id'] in locked for n in subset) or len(ix) > len(slots) + 1:
         return
     # There may be a pickup at the end of the preceding line.
-    pickup = subset[0]['start'] * 4 < start
+    pickup = not exposed and subset[0]['start'] * 4 < start
     offset = 1 if pickup else 0
     held = pickup and subset[0]['start'] + subset[0]['duration'] > start / 4
     if held:
@@ -157,14 +201,14 @@ def _restore(field, notes, clock, slots, events, locked):
         a = field.t[start]
         onset = events[0]['start']
     if (
-        len(ix) - offset < len(slots) - 1
+        (not exposed and len(ix) - offset < len(slots) - 1)
         or len(ix) - offset > len(slots)
         or any(max(0, min(e['end'], b) - max(a, e['start'])) > 0.105 for e in field.events[1])
     ):
         return
-    if ix[0] and (
-        notes[ix[0] - 1]['start'] + notes[ix[0] - 1]['duration'] > start / 4
-        or clock[ix[0] - 1]['sourceEndSeconds'] > onset + 0.001
+    if begin and (
+        notes[begin - 1]['start'] + notes[begin - 1]['duration'] > start / 4
+        or clock[begin - 1]['sourceEndSeconds'] > onset + 0.001
     ):
         return
     paired = {}
@@ -196,13 +240,13 @@ def _restore(field, notes, clock, slots, events, locked):
         cl.append(dict(y, scoreEndSeconds=float(a)))
     for j, (s, e) in enumerate(zip(slots, events)):
         end = slots[j + 1] if j + 1 < len(slots) else stop
-        if ix[-1] + 1 < len(notes) and end > notes[ix[-1] + 1]['start'] * 4:
+        if finish < len(notes) and end > notes[finish]['start'] * 4:
             return
         next_t = (
             events[j + 1]['start']
             if j + 1 < len(slots)
-            else clock[ix[-1] + 1]['sourceStartSeconds']
-            if ix[-1] + 1 < len(notes)
+            else clock[finish]['sourceStartSeconds']
+            if finish < len(notes)
             else np.inf
         )
         if s in paired:
@@ -211,14 +255,13 @@ def _restore(field, notes, clock, slots, events, locked):
             n = dict(n, start=s / 4, duration=(end - s) / 4, midi=e['midi'])
             y = dict(y, sourceIds=list(dict.fromkeys([*y['sourceIds'], e['source']])))
         else:
-            n = dict(
-                subset[0], id=e['source'] + '-return', midi=e['midi'], start=s / 4, duration=(end - s) / 4
-            )
+            base = dict(origin='transcribed', velocity=notes[begin].get('velocity', .7)) if exposed else subset[0]
+            n = dict(base, id=e['source'] + '-return', midi=e['midi'], start=s / 4, duration=(end - s) / 4)
             first = e['start']
             y = dict(
                 noteId=n['id'],
                 wordId=None,
-                sourceIds=[e['source']],
+                sourceIds=[e['mixed'], e['source']] if exposed else [e['source']],
                 vocalPhaseCorrectionSeconds=field.shift,
                 consonantGapCandidate=False,
                 fallback=False,
@@ -240,8 +283,8 @@ def _restore(field, notes, clock, slots, events, locked):
         out.append(n)
         cl.append(y)
     return (
-        notes[: ix[0]] + out + notes[ix[-1] + 1 :],
-        clock[: ix[0]] + cl + clock[ix[-1] + 1 :],
+        notes[:begin] + out + notes[finish:],
+        clock[:begin] + cl + clock[finish:],
         dict(before=subset, oldTimes=rows, after=out, observations=events),
     )
 
@@ -271,4 +314,10 @@ def resolve(directory, field, notes, clock, check):
             notes, clock, proof = result
             locked.update(n['id'] for n in proof['after'])
             moves.append(dict(proof, returns=[float(field.t[x]) for x in witnesses]))
+        for slots, evidence in _exposed(field, notes, clock, locked, vocals, backing):
+            check()
+            result = _restore(field, notes, clock, slots, evidence, locked, exposed=True)
+            if result and _plain_take(field, *result[:2]):
+                notes, clock, proof = result
+                moves.append(dict(proof, returns=[], kind='exposed-answer'))
     return notes, clock, moves

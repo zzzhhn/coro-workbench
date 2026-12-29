@@ -159,7 +159,8 @@ export function generateArrangementVersion(source: ScoreProject, options: Arrang
     next.arrangement = meta;
     meta.measureMap = map.slice(n);
     if (meta.plan) meta.plan.sections = remapFormSections(meta.plan.sections,trimmed.segments,bar);
-    meta.report = { ...inspectArrangement(next), changes:[...meta.report.changes, `重复前奏省去前 ${n} 小节。`] };
+    const message=source.source.kind==='audio' ? `前奏省去开头 ${n} 小节。` : `重复前奏省去前 ${n} 小节。`;
+    meta.report = { ...inspectArrangement(next), changes:[...meta.report.changes, message] };
   }
   const draft = next.arrangement!;
   if (options.policy && !draft.measureMap) draft.measureMap = sourceMeasureNumbers(next);
@@ -335,7 +336,11 @@ function verifyDraft(source: ScoreProject, project: ScoreProject, current?: Scor
 // Preserve the complete source line even when it is singing an answer.
 // Recorded overlays and newly written calls have separate checks above.
 function leadLine(project: ScoreProject) {
-  return project.parts.filter(p => p.role === 'lead').flatMap(p => p.notes)
+  // Include an intact transcribed answer passed to a section singer in
+  // the same pitch, clock and lyric comparison as the rest of the solo.
+  return project.parts.flatMap(p => p.role === 'lead' ? p.notes :
+    (p.role === 'harmony' && !p.muted && p.volume > 0) ? p.notes.filter(n =>
+      n.vocalTask==='lead-response' && n.origin==='transcribed' && n.sourceRef) : [])
     .filter(n => project.arrangement?.options.vocalWriting !== 'ensemble-2' || !additionalSolo(n));
 }
 

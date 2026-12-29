@@ -14,6 +14,21 @@ const arrange = (source: ScoreProject, transpose = 0) => generateArrangementVers
 }).project;
 const choir = (p: ScoreProject) => p.parts.filter(v => v.role === 'harmony').flatMap(v => v.notes);
 
+it('gives split treble replies room without adding another inner attack on each offbeat', () => {
+  const source = recording();
+  source.source.analysis!.quality!.syllableVersion = 'vocal-syllables-1';
+  const options = recommendDraft(source, source.parts[0], { ...smallChoir, S: 2, VP: 1 });
+  const p = generateArrangementVersion(source, options).project;
+  expect(p.parts.some((v) => v.id === 'voice-s2')).toBe(true);
+  const bars = choir(p)
+    .filter((n) => n.vocalTask === 'inner-pulse')
+    .map((n) => Math.floor(n.start / 4));
+  expect(bars.length).toBeGreaterThan(0);
+  expect(new Set(bars).size).toBe(bars.length);
+  expect(p.parts.find((v) => v.role === 'percussion')!.notes.length).toBeGreaterThan(0);
+  expect(validateProject(p)).toEqual([]);
+});
+
 it('reports crossings of the seated choir, not the isolated pair of new staves', () => {
   const source = recording();
   for (const note of source.parts[0].notes) note.midi = note.midi! - 1;

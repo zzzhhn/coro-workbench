@@ -501,3 +501,261 @@ def test_landing_a_scoop_does_not_invent_a_second_word(offset, direction, cue):
         assert len(out) == len(clock) == len(notes) + 1
         assert out[3]['start'] == 0.75 and out[3]['midi'] == m
         assert clock[3]['onsetEvidence'] == 'spectral'
+
+
+def test_soft_interior_consonants_keep_the_pulse_of_a_fast_repeated_word_run():
+    f, notes, clock = single_voice([(62, 1 + i / 4, .25) for i in range(5)] + [(64, 2.25, .5)])
+    f.activity[:2, 5:9] = 3
+    f.novel[:2, 5:9] = 2
+    f.raw[:2, 4:9] = 62
+    f.raw[1, 5] = 0  # only the full vocal captured this syllable
+    out, times, _ = articulate(f, notes, clock, {}, None)
+    assert (out, times) == (notes, clock)
+    f.raw[:] = 0
+    assert len(articulate(f, notes, clock, {}, None)[0]) < len(notes)
+
+
+def test_only_the_end_of_a_scooped_note_has_settled_on_the_decoded_pitch():
+    f, notes, clock = single_voice([(60, 0, .5), (62, .5, .5), (60, 1, .5), (60, 1.5, .5)])
+    f.core[:2, 2] = 60
+    f.voiced[:2, 2] = 60
+    f.raw[:2, 2] = [60, 62]
+    out, _, _ = articulate(f, notes, clock, {}, None)
+    assert out[1]['midi'] == 62
+    f.core[:2, 3] = 60
+    f.voiced[:2, 3] = 60
+    assert articulate(f, notes, clock, {}, None)[0][1]['midi'] == 60
+
+
+@pytest.mark.parametrize('cue', ['scoop', 'separate', 'silence', 'overlap', 'authored'])
+def test_connected_scoop_starts_at_the_consonant_and_preserves_both_sources(cue):
+    f, ns, ts = single_voice([(59, 0, .5), (59, .5, .25), (61, .75, .25), (64, 1, .5)])
+    f.raw[:2, 2:4] = [[59, 61], [61, 0]]
+    f.activity[:2, 3] = 4
+    report = {}
+    if cue == 'separate':
+        f.raw[1, 3] = 61
+    if cue == 'silence':
+        ts[1]['sourceEndSeconds'] -= .095
+    if cue == 'overlap':
+        report = {'phraseRecovery': {'events': [{'noteId': ns[2]['id'], 'pairedAttack': True}]}}
+    if cue == 'authored':
+        ns[1]['slurTo'] = ns[2]['id']
+    out, clock, _ = articulate(f, ns, ts, report, None)
+    if cue != 'scoop':
+        assert (out, clock) == (ns, ts)
+        return
+    assert out == [ns[0], dict(ns[1], duration=.5, midi=61), ns[3]]
+    assert clock[1]['sourceIds'] == ['n-1', 'n-2']
+    assert clock[1]['sourceStartSeconds'] == ts[1]['sourceStartSeconds']
+    assert clock[1]['sourceEndSeconds'] == ts[2]['sourceEndSeconds']
+
+
+def test_corroborated_step_inside_a_dotted_note_with_a_soft_consonant():
+    f, ns, ts = single_voice([(60, 0, .25), (64, .25, .75), (64, 1, .5)])
+    f.raw[:2, 1:3] = [62, 64]
+    f.core[:2, 1] = f.voiced[:2, 1] = 62
+    f.activity[:2, 2] = 5.5
+    ts[1]['sourceIds'] = ['game-1', 'game-2']
+    out, clock, _ = articulate(f, ns, ts, {}, None)
+    assert [(n['midi'], n['duration']) for n in out] == [(60, .25), (62, .25), (64, .5), (64, .5)]
+    assert [t['sourceIds'] for t in clock[1:3]] == [['game-1'], ['game-2']]
+    f.novel[:2, 2] = 0
+    assert articulate(f, ns, ts, {}, None)[:2] == (ns, ts)
+
+
+def test_subdivision_does_not_inherit_the_next_notes_center():
+    f, ns, ts = single_voice([(60, 0, .375), (62, .375, .125), (64, .5, .5), (64, 1, .5)])
+    f.raw[:2, 2] = 64
+    assert articulate(f, ns, ts, {}, None)[0][1]['midi'] == 62
+
+
+@pytest.mark.parametrize('shape', ['after-breath', 'steps', 'weak', 'slide'])
+def test_internal_turn_keeps_one_source_id_only_when_both_plateaus_are_audible(shape):
+    steps = shape == 'steps'
+    start = .25 if steps else 2
+    f, ns, ts = single_voice([(61, 0, .25), (65, start, .75), (65 if steps else 67, start + .75, .5)])
+    i = int(start * 4)
+    f.raw[:2, i] = 65
+    f.core[:2, i] = f.voiced[:2, i] = 63 if steps else 64
+    if shape == 'weak':
+        f.activity[:2, i + 1] = 1
+    if shape == 'slide':
+        f.voiced[1, i, 2:] = 65
+    out, clock, _ = articulate(f, ns, ts, {}, None)
+    if shape in ('weak', 'slide'):
+        assert (out, clock) == (ns, ts)
+        return
+    assert [n['midi'] for n in out] == [61, 63 if steps else 64, 65, ns[-1]['midi']]
+    assert clock[1]['sourceIds'] == clock[2]['sourceIds'] == ['n-1']
+    assert clock[1]['sourceEndSeconds'] == clock[2]['sourceStartSeconds']
+    assert out[1]['duration'] + out[2]['duration'] == ns[1]['duration']
+
+
+@pytest.mark.parametrize('gate', ['slide', 'release', 'syllable', 'rest'])
+def test_short_repeated_tail_before_a_new_pitch_is_not_always_a_new_word(gate):
+    f, ns, ts = single_voice([(63, 0, .25), (61, .25, .5), (61, .75, .25), (63, 1, .5)])
+    f.raw[:2, [1, 3, 4]] = [61, 61, 63]
+    if gate in ('slide', 'rest'):
+        f.voiced[:2, 3, -5:] = [61.2, 61.5, 62, 62.5, 63]
+        f.activity[:2, 4] = 4
+    if gate == 'release':
+        f.voiced[:2, 3, -6:] = 0
+    if gate == 'rest':
+        ts[1]['sourceEndSeconds'] -= .1
+    out, clock, _ = articulate(f, ns, ts, {}, None)
+    if gate in ('syllable', 'rest'):
+        assert (out, clock) == (ns, ts)
+        return
+    assert out == [ns[0], dict(ns[1], duration=.75), ns[3]]
+    assert clock[1]['sourceIds'] == ['n-1', 'n-2']
+
+
+def test_quiet_repeated_attacks_after_a_breath_need_two_decoder_onsets():
+    f, ns, ts = single_voice([(64, 0, .5), (62, 1, .5), (62, 1.5, .5), (64, 2, .5)])
+    f.raw[:2, [4, 6, 8]] = [62, 62, 64]
+    f.activity[:2, 6] = 3
+    f.novel[:2, 6] = 2
+    assert articulate(f, ns, ts, {}, None)[:2] == (ns, ts)
+    f.raw[1, 6] = 0
+    assert len(articulate(f, ns, ts, {}, None)[0]) == 3
+
+
+def test_a_quiet_cell_inside_an_articulated_run_has_both_pitch_and_a_new_vowel():
+    f, ns, ts = single_voice([(64, 0, .25), (64, .25, .25), (64, .5, .25),
+                              (64, .75, .5), (66, 1.25, .25), (66, 1.5, .25)])
+    f.raw[:2, :4] = 64
+    f.novel[:2, 4] = 4
+    f.activity[:2, 4] = 2
+    out, clock, _ = articulate(f, ns, ts, {}, None)
+    assert len(out) == 7 and out[4]['start'] == 1
+    assert clock[4]['sourceStartSeconds'] == clock[3]['sourceEndSeconds']
+    f.novel[1, 4] = 0
+    assert articulate(f, ns, ts, {}, None)[:2] == (ns, ts)
+
+
+def test_ornament_is_not_tuned_to_the_slot_before_it_started():
+    f, ns, ts = single_voice([(60, 0, .625), (61, .625, .125), (60, .75, .25), (62, 1, .5)])
+    f.core[:2, 2] = 60
+    f.raw[:2, 2] = 60
+    f.voiced[:2, 2, -6:] = 61
+    out, _, _ = articulate(f, ns, ts, {}, None)
+    assert out[1]['midi'] == 61
+
+
+@pytest.mark.parametrize('cue', ['settled', 'single-track', 'silence', 'short', 'held'])
+def test_decoder_release_can_extend_beyond_a_shortened_printed_note(cue):
+    f, ns, ts = single_voice([(61, 0, .5), (64, .5, .5), (69, 1.5, .5)])
+    f.voiced[:2, 4] = f.core[:2, 4] = 62
+    ts[1]['sourceEndSeconds'] = ts[2]['sourceStartSeconds']
+    if cue == 'single-track':
+        f.voiced[0, 4] = 0
+    if cue == 'silence':
+        f.core[:2, 4] = 0
+    if cue == 'short':
+        ts[1]['sourceEndSeconds'] = f.t[4] + .04
+    if cue == 'held':
+        f.voiced[:2, 4] = f.core[:2, 4] = 64
+    out, clock, _ = articulate(f, ns, ts, {}, None)
+    if cue != 'settled':
+        assert (out, clock) == (ns, ts)
+        return
+    assert [n['midi'] for n in out] == [61, 64, 62, 69]
+    assert out[2]['start'] == 1 and out[2]['duration'] == .25
+    assert clock[1]['sourceEndSeconds'] == clock[2]['sourceStartSeconds']
+    assert clock[2]['sourceEndSeconds'] == ts[1]['sourceEndSeconds']
+
+
+def test_an_independent_gate_longer_than_the_written_pickup_survives_a_louder_repeat():
+    f, ns, ts = single_voice([(64, 0, .25), (62, .25, .25), (62, .5, .5), (67, 1, .5)])
+    f.raw[:2, 1:3] = 62
+    f.activity[:2, 1] = 5
+    f.curve[:2, 2, 1] = 9
+    ts[1]['sourceStartSeconds'] = .08
+    ts[0]['sourceEndSeconds'] = .08
+    assert articulate(f, ns, ts, {}, None)[:2] == (ns, ts)
+    ts[1]['sourceStartSeconds'] = .16
+    ts[0]['sourceEndSeconds'] = .16
+    assert len(articulate(f, ns, ts, {}, None)[0]) == 3
+
+
+@pytest.mark.parametrize('cue', ['sustain', 'consonant', 'vowel', 'new-pitch', 'continuous'])
+def test_quiet_retrigger_before_the_actual_release_keeps_the_next_attack(cue):
+    f, ns, ts = single_voice([(65, 0, .25), (62, .25, .25), (62, .5, .5), (62, 1, .5)])
+    f.raw[:2, [1, 2, 4]] = 62
+    f.activity[:2, 2:4] = 3
+    f.novel[:2, 2:4] = [7, 3]
+    f.voiced[:2, 3, 5:10] = 0
+    if cue == 'consonant':
+        f.activity[1, 2] = 10
+    elif cue == 'vowel':
+        f.novel[1, 2] = 12
+    elif cue == 'new-pitch':
+        f.voiced[0, 2, -4:] = 64
+    elif cue == 'continuous':
+        f.voiced[:2, 3] = 62
+    out, clock, _ = articulate(f, ns, ts, {}, None)
+    if cue == 'sustain':
+        assert out == [ns[0], dict(ns[1], duration=.75), ns[3]]
+        assert clock[1]['sourceIds'] == ['n-1', 'n-2']
+        assert clock[2] == ts[3]
+    else:
+        assert (out, clock) == (ns, ts)
+
+
+@pytest.mark.parametrize('cue', ['decay', 'singer', 'attack', 'response', 'protected', 'missing', 'no-breath'])
+def test_a_backing_tail_does_not_fill_the_breath_before_the_next_lead_phrase(cue):
+    f, ns, ts = single_voice([(62, 0, .5), (66, .5, .5), (66, 1, .5), (69, 1.5, .5)])
+    f.core[2, 2:6] = 66
+    f.raw[0, 2] = f.raw[2, 1] = 66
+    f.raw[1, 6] = 69
+    f.core[1, 2:6] = [62, 0, 0, 0]
+    f.voiced[1, 2:6] = 0
+    f.activity[:2, 2:6] = 3
+    report = {}
+    if cue == 'singer':
+        f.raw[1, 4] = 66
+    if cue == 'attack':
+        f.activity[0, 2] = 12
+    if cue == 'response':
+        f.core[1, 2] = 0
+    if cue == 'protected':
+        report['phraseRecovery'] = {'events': [{'noteId': ns[1]['id']}]}
+    if cue == 'missing':
+        f.core[2, 2:6] = 0
+    if cue == 'no-breath':
+        f.voiced[1, 2:6] = 66
+    out, clock, proof = articulate(f, ns, ts, report, None)
+    if cue == 'decay':
+        assert out == [ns[0], ns[3]]
+        assert clock == [ts[0], ts[3]]
+        assert proof['moves'][-1]['times'] == ts[1:3]
+    else:
+        assert (out, clock) == (ns, ts)
+
+
+@pytest.mark.parametrize('cue', ['carry', 'consonant', 'different', 'single', 'breath'])
+def test_a_slide_still_on_the_previous_vowel_places_the_new_pitch_at_its_landing(cue):
+    f, ns, ts = single_voice([(62, 0, .5), (62, .5, .25), (64, .75, .5), (67, 1.5, .5)])
+    ns[1]['slurTo'] = ns[2]['id'] = ts[2]['noteId'] = 'n-1-turn'
+    ts[2]['sourceIds'] = ['n-1']
+    f.raw[0, 2] = f.raw[1, 3] = 64
+    f.raw[1, 2] = 62
+    f.activity[:2, 2] = 4
+    if cue == 'consonant':
+        f.activity[1, 2] = 14
+    elif cue == 'different':
+        f.core[0, 2] = 64
+    elif cue == 'single':
+        f.raw[1, 3] = 0
+    elif cue == 'breath':
+        ts[0]['sourceEndSeconds'] -= .1
+    out, clock, _ = articulate(f, ns, ts, {}, None)
+    assert len(out) == 3
+    assert [n['midi'] for n in out] == [62, 64, 67]
+    if cue == 'carry':
+        assert out[0]['duration'] == out[1]['start'] == .75
+        assert clock[0]['sourceEndSeconds'] == clock[1]['sourceStartSeconds'] == ts[2]['sourceStartSeconds']
+        assert clock[1]['sourceIds'] == ts[2]['sourceIds']
+    else:
+        assert out[0]['duration'] == out[1]['start'] == .5

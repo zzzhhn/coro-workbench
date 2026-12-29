@@ -95,6 +95,7 @@ function scoreVisualOptions(notation: HTMLElement, staffWidth: number): AbcVisua
   return {
     add_classes: true,
     responsive: 'resize',
+    expandToWidest: true,
     staffwidth: staffWidth,
     paddingtop: 0,
     paddingbottom: 30,
@@ -105,6 +106,7 @@ function scoreVisualOptions(notation: HTMLElement, staffWidth: number): AbcVisua
     selectionColor: getComputedStyle(notation).getPropertyValue('--score-selection').trim() || '#b45a39',
     selectTypes: ['note'],
     format: {
+      stretchlast: '1',
       titlefont: 'Newsreader 27',
       composerfont: 'DM Sans 11',
       voicefont: 'DM Sans 11',
@@ -204,8 +206,10 @@ export default function ScoreView({
   const singlePart = visiblePartIds?.length === 1;
   const listening = listeningMarks !== undefined;
   const [fitWidth, setFitWidth] = useState<number>();
-  const staffWidth = mobile ? (singlePart ? 300 : 425) : listening && project.parts.length >= 7
-    ? 1390 : Math.max(650, Math.min(1120, width - 48));
+  // The paper scales the whole SVG. Keep the engraving width independent of
+  // the review sidebar so a sparse opening and a dense chorus share a margin.
+  const staffWidth = mobile ? (singlePart ? 300 : 425) : listening
+    ? (project.parts.length >= 7 ? 1390 : 1060) : Math.max(650, Math.min(1120, width - 48));
   const notationProject = useMemo(
     () => ({
       ...project,

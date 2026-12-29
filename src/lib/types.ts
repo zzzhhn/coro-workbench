@@ -383,6 +383,19 @@ export interface SourceInfo {
       bpm: number;
       offsetSeconds: number;
       phrases: VocalLayer[];
+      /** Two independently supported pitches after the paired voice releases. */
+      releaseTurns?: Array<{
+        guide: VocalAnchor;
+        pickup: number;
+        notes: Array<{
+          start: number;
+          duration: number;
+          midi: number;
+          sourceStartMs: number;
+          sourceEndMs: number;
+          supportFrames: number;
+        }>;
+      }>;
       /** Partial upper contours for composing answers, never singer assignments. */
       upperTurns?: Array<Pick<VocalLayer, 'anchors' | 'backingAnchors'> & {
         notes: Array<Omit<VocalLayer['notes'][number], 'pairedFrames'> & { independentFrames: number }>;
@@ -640,6 +653,7 @@ export interface ScoreProject {
     /** Locked ranges use the displayed arrangement's measure numbers. */
     locks?: MeasureLock[];
     /** Playback of one measured vowel after cuts. Score positions only, without recording data. */
+    sungGrid?: 'straight-sixteenth';
     recordedTurns?: Array<{ head: string; tail: string; start: number; pivot: number; end: number; from: number; to: number }>;
     /** Source measure by displayed bar; null or a missing tail entry marks a newly added bar. */
     measureMap?: Array<number | null>;

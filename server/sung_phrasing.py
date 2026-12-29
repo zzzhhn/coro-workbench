@@ -16,7 +16,7 @@ import numpy as np
 from . import sung_edges, vocal_grid
 from .lead_recovery import _rows
 
-VERSION = 'sung-phrasing-6'
+VERSION = 'sung-phrasing-7'
 
 
 def _end(n):
@@ -59,7 +59,21 @@ def _plain_take(field, notes, clock):
     return True
 
 
-def _landing(notes, timing, moves, field=None):
+def _late_landing(field, prev, a, b, timing, protected):
+    """The mixed decoder anticipates the pitch while the previous vowel continues."""
+    j = round(4 * a['start'])
+    pitches = [a['midi'], b['midi']]
+    return (not prev.get('vocalDelivery') and not any(v['id'] in protected for v in (prev, a, b))
+            and prev['midi'] == a['midi'] != b['midi'] and _end(prev) == a['start']
+            and a['duration'] == .25 and a['start'] * 4 == j and j + 1 < len(field.t)
+            and abs(timing[prev['id']]['sourceEndSeconds'] - timing[a['id']]['sourceStartSeconds']) <= .04
+            and max(field.activity[:2, j]) < 7
+            and abs(field.raw[0, j] - b['midi']) < .6
+            and np.max(abs(field.raw[1, j:j + 2] - pitches)) < .6
+            and np.max(abs(field.core[:2, j:j + 2] - pitches)) < .6)
+
+
+def _landing(notes, timing, moves, field=None, *, steady=False, protected=()):
     """Use the landing for a two-plateau pickup within one decoded vowel.
 
     Only freshly inferred turns have the same decoder provenance at both
@@ -73,7 +87,7 @@ def _landing(notes, timing, moves, field=None):
         a = result[-1]
         x, y = timing[a['id']], timing[b['id']]
         returns = (
-            field is not None
+            field is not None and not steady
             and len(result) > 1
             and b['duration'] >= 0.5
             and result[-2]['midi'] == b['midi']
@@ -95,7 +109,7 @@ def _landing(notes, timing, moves, field=None):
             and b['duration'] <= 0.25
             and _end(b) == notes[i + 1]['start']
             and not (
-                field is not None
+                field is not None and not steady
                 and len(result) > 1
                 and result[-2]['midi'] == a['midi']
                 and b['midi'] == notes[i + 1]['midi']
@@ -108,6 +122,17 @@ def _landing(notes, timing, moves, field=None):
             continue
         n = dict(a, midi=b['midi'], duration=_end(b) - a['start'])
         del n['slurTo']
+        if steady and len(result) > 1 and _late_landing(field, result[-2], a, b, timing, protected):
+            prev = result[-2]
+            old = timing[prev['id']]
+            result[-2] = dict(prev, duration=b['start'] - prev['start'])
+            result[-1] = dict(n, start=b['start'], duration=b['duration'])
+            timing[prev['id']] = dict(old, scoreEndSeconds=y['scoreStartSeconds'],
+                                      sourceEndSeconds=y['sourceStartSeconds'])
+            timing[a['id']] = dict(y, noteId=a['id'])
+            moves.append(dict(kind='landing-time', notes=[prev, a, b], times=[old, x, y],
+                              after=result[-1], previous=result[-2]))
+            continue
         timing[a['id']] = dict(x, sourceEndSeconds=y['sourceEndSeconds'], scoreEndSeconds=y['scoreEndSeconds'])
         moves.append(dict(kind='landing', notes=[a, b], times=[x, y], after=n))
         result[-1] = n
@@ -181,6 +206,97 @@ def _repeated_pulse(out, n):
         h['midi'] == n['midi'] and h['duration'] == .5 and _end(h) == n['start'] - r*.5
         for r, h in enumerate(reversed(out[-3:]))
     )
+
+
+def _quick_diction(field):
+    """Keep quiet consonants in runs of distinctly decoded sixteenths.
+
+    Count adjacent attacks, not pitch samples from a sustained vowel.
+    Require three unisons in succession in both decodes and at least
+    four attacks across one beat, allowing one weak syllable to drop out.
+    """
+    raw = field.raw[:2]
+    if raw.shape[1] < 5:
+        return np.zeros(raw.shape[1], dtype=bool)
+    sounded = (raw > 0) & (abs(raw - field.core[:2]) < .8)
+    both = sounded.all(axis=0) & (abs(raw[0] - raw[1]) < .6)
+    repeated = both[1:] & both[:-1] & (abs(np.diff(raw[0])) < .6)
+    dense = np.convolve(sounded.any(axis=0).astype(int), np.ones(5), 'same') >= 4
+    triplet = np.r_[False, repeated[:-1] & repeated[1:], False]
+    centres = dense & (np.convolve(triplet, np.ones(3), 'same') > 0)
+    return (np.convolve(centres, np.ones(5), 'same') > 0) & sounded.any(axis=0)
+
+
+def _connected_scoops(field, notes, timing, protected, diction, moves):
+    """One decoder anticipates the landing, the other splits off a pickup.
+
+    Only collapse the tail of a repeated pitch into the new syllable.
+    Keep an audible second attack, a breath and any independent slur.
+    """
+    out, landed = [], set()
+    for b in notes:
+        if len(out) < 2:
+            out.append(b)
+            continue
+        prev, a = out[-2:]
+        i = round(4 * a['start'])
+        j = i + 1
+        x, y = timing[a['id']], timing[b['id']]
+        turn = (a.get('slurTo') == b['id'] == a['id'] + '-turn'
+                and x['sourceIds'] == y['sourceIds'])
+        if (
+            a['start'] * 4 != i or j >= len(field.t) or diction[i]
+            or a['duration'] != .25 or b['duration'] > .5
+            or _end(prev) != a['start'] or _end(a) != b['start']
+            or prev['midi'] != a['midi'] or not 1 <= abs(a['midi'] - b['midi']) <= 3
+            or a['id'] in protected or b['id'] in protected
+            or a['id'] in landed
+            or (prev['duration'] == .25 and len(out) >= 3
+                and out[-3]['midi'] == a['midi'] and out[-3]['duration'] == .25
+                and _end(out[-3]) == prev['start'])
+            or any(n.get('vocalDelivery') for n in (prev, a, b))
+            or prev.get('slurTo') or b.get('slurTo') or (a.get('slurTo') and not turn)
+            or abs(x['sourceEndSeconds'] - y['sourceStartSeconds']) > .03
+            or not x['sourceIds'] or not y['sourceIds']
+            or min(abs(field.raw[:2, i] - b['midi'])) > .55
+            or max(abs(field.core[:2, j] - b['midi'])) > .6
+            or np.all(field.raw[:2, j] > 0)
+            or (b['duration'] >= .5 and min(field.activity[:2, i]) >= 7
+                and np.any(field.raw[:2, j] > 0))
+            or max(field.activity[:2, j]) >= 7
+            or min(field.curve[:2, j, 1]) >= 4
+        ):
+            out.append(b)
+            continue
+        n = dict(a, midi=b['midi'], duration=_end(b) - a['start'])
+        n.pop('slurTo', None)
+        timing[a['id']] = dict(
+            x, sourceEndSeconds=y['sourceEndSeconds'], scoreEndSeconds=y['scoreEndSeconds'],
+            sourceIds=list(dict.fromkeys(x['sourceIds'] + y['sourceIds'])),
+        )
+        moves.append(dict(kind='scoop', notes=[a, b], times=[x, y], after=n))
+        out[-1] = n
+        landed.add(n['id'])
+    return out, landed
+
+
+def _tail_before_change(field, i, prev, n, after):
+    """The decoder can retrigger on a release or a slide into the next beat."""
+    if (n['duration'] != .25 or prev['duration'] not in (.25, .5)
+            or n['start'] * 4 != i or i % 2 == 0 or i + 1 >= len(field.t)
+            or not 1 <= abs(n['midi'] - after['midi']) <= 5
+            or min(field.activity[:2, i]) < 7):
+        return False
+    tail = field.voiced[:2, i, -7:]
+    landing = field.voiced[:2, i + 1, :4]
+    step = after['midi']
+    slide = (max(field.activity[:2, i + 1]) < 7
+             and np.all(abs(tail[:, -1] - step) < .6)
+             and np.all(abs(landing - step) < .6)
+             and np.all(abs(tail[:, 0] - n['midi']) < .65))
+    released = (min((tail == 0).sum(axis=1)) >= 3 and max(field.curve[:2, i, 1]) < 2
+                and min(field.activity[:2, i + 1]) >= 12)
+    return slide or released
 
 
 def _one_vowel(field, first, second):
@@ -573,13 +689,15 @@ def _pickup(field, i, note, row):
     pair = slice(i, i + 2)
     raw = field.raw[:2, pair]
     pitches = np.rint(raw.mean(axis=0)).astype(int)
+    soft_step = (note['duration'] == .75 and min(field.novel[:2, i + 1]) >= 10
+                 and max(abs(field.core[:2, i] - pitches[0])) < .5)
     if (
         min(pitches) < 36
         or max(pitches) > 88
         or note['midi'] not in pitches
         or not 1 <= abs(pitches[0] - pitches[1]) <= 4
         or abs(raw - pitches).max() > 0.45
-        or min(field.activity[:2, i + 1]) < 7
+        or min(field.activity[:2, i + 1]) < (5 if soft_step else 7)
         or min(field.novel[:2, i + 1]) < 6
         or min(field.activity[:2, i]) < 5
     ):
@@ -594,6 +712,33 @@ def _pickup(field, i, note, row):
     if frames.min() < 4 or frames.max(axis=0).min() < 7:
         return
     return tuple(map(int, pitches))
+
+
+def _sung_step(field, i, left, note, right):
+    """A stable pickup and a new vowel can share a single decoder event.
+
+    Look for a semitone after a breath or the middle of a stepwise
+    ascent/descent into a repeated note. Both contours must settle.
+    """
+    j = i + 1
+    m = note['midi']
+    if (j >= len(field.t) or _end(note) != right['start']
+            or left.get('vocalDelivery') or right.get('vocalDelivery')
+            or min(field.activity[:2, j]) < 5 or min(field.novel[:2, j]) < 8):
+        return
+    first = round(field.core[:2, i].mean())
+    breath = (_end(left) + .75 <= note['start'] and abs(m - first) == 1
+              and abs(right['midi'] - m) in (1, 2) and note['duration'] <= 1)
+    stairs = (left['duration'] == .25 and _end(left) == note['start']
+              and note['duration'] == .75 and right['midi'] == m
+              and 1 <= abs(m - first) <= 2 and 0 < (first - left['midi']) * (m - first) <= 4)
+    if not (breath or stairs) or min(abs(field.raw[:2, i] - m)) > .55:
+        return
+    pitches = np.array([first, m])
+    frames = (abs(field.voiced[:2, i:j + 1] - pitches[:, None]) < .6).sum(axis=-1)
+    if (np.max(abs(field.core[:2, i:j + 1] - pitches)) <= .45
+            and frames[:, 0].min() >= 9 and frames[:, 1].min() >= (14 if breath else 8)):
+        return int(first), m
 
 
 def _continuous_approach(field, j, previous, pitch, onset):
@@ -619,7 +764,35 @@ def _continuous_approach(field, j, previous, pitch, onset):
     )
 
 
-def _inside(field, notes, clock, locked, moves, *, steady=False):
+def _sounding_release(field, n, row, right):
+    """Notation shortened the gate before the last vowel had finished.
+
+    Only the part of the original decoder gate that both tracks still
+    voice can become a release. Never extend the source clock into a gap.
+    """
+    j = round(_end(n) * 4)
+    if (j != _end(n) * 4 or j + 1 >= len(field.t) or right.get('vocalDelivery')
+            or right['start'] - _end(n) < .5 or n['duration'] < .5
+            or row['sourceEndSeconds'] < field.t[j] + field.step
+            or min(field.novel[:2, j]) < 8 or min(field.activity[:2, j]) < 3):
+        return
+    centres = field.core[:2, j]
+    pitch = int(round(centres.mean()))
+    attack = float(field.peak[:2, j].mean())
+    if (not 1 <= abs(pitch - n['midi']) <= 4 or pitch == right['midi']
+            or max(abs(centres - pitch)) > .5 or np.ptp(field.peak[:2, j]) > .035
+            or (abs(field.voiced[:2, j] - pitch) < .65).sum(axis=1).min() < 9
+            or not row['sourceStartSeconds'] + .08 < attack < row['sourceEndSeconds'] - .08):
+        return
+    last = j + 1
+    if (j + 2 < len(field.t) and row['sourceEndSeconds'] >= field.t[j] + 1.75 * field.step
+            and max(abs(field.core[:2, j + 1] - pitch)) <= .5):
+        last += 1
+    tail = dict(n, id=n['id'] + '-release', start=j / 4, duration=(last - j) / 4, midi=pitch)
+    return tail, attack, float(field.t[last])
+
+
+def _inside(field, notes, clock, locked, moves, *, steady=False, diction=None):
     """Recover a second vowel *within* an existing carrier, never in a rest.
 
     In a repeated run a consonant can change the spectrum long before
@@ -640,9 +813,20 @@ def _inside(field, notes, clock, locked, moves, *, steady=False):
         ):
             continue
         left, right = notes[i - 1], notes[i + 1]
+        release = _sounding_release(field, n, row, right) if steady else None
+        if release:
+            tail, attack, end = release
+            out.append(tail)
+            times[-1] = dict(row, sourceEndSeconds=attack, releaseEvidence='next-attack')
+            times.append(dict(row, noteId=tail['id'], sourceStartSeconds=attack, onsetEvidence='spectral',
+                              scoreStartSeconds=row['scoreEndSeconds'], scoreEndSeconds=end))
+            moves.append(dict(kind='sounding-release', notes=[n], times=[row], after=tail))
+            continue
         m = n['midi']
         start = int(n['start'] * 4)
         pickup = _pickup(field, start, n, row) if steady else None
+        if steady and not pickup and len(row['sourceIds']) == 1:
+            pickup = _sung_step(field, start, left, n, right)
         for j in range(start + 1, math.floor(_end(n) * 4)):
             centres = field.core[:2, j]
             pitch = round(centres.mean())
@@ -658,7 +842,14 @@ def _inside(field, notes, clock, locked, moves, *, steady=False):
             ):
                 continue
             split = pickup and j == start + 1 and pitch == pickup[1]
-            if not split and m == pitch:
+            # A quiet repeated consonant between consecutive sixteenths.
+            # Require a local change of vowel on BOTH contours even when
+            # the preceding run is clear. Never subdivide an entire hold.
+            pulse = (diction is not None and diction[start] and pitch == m == left['midi']
+                     and left['duration'] == right['duration'] == .25 and n['duration'] == .5
+                     and _end(left) == n['start'] and _end(n) == right['start']
+                     and 1 <= abs(right['midi'] - m) <= 3 and support >= 8 and shape >= 3)
+            if not split and not pulse and m == pitch:
                 if (
                     n['duration'] != 0.5
                     or left['duration'] != 0.25
@@ -678,7 +869,7 @@ def _inside(field, notes, clock, locked, moves, *, steady=False):
                     continue
                 if not (repeated or moving):
                     continue
-            elif not split and (
+            elif not split and not pulse and (
                 steady
                 or abs((pitch - m + 6) % 12 - 6) < 3
                 or abs(pitch - m) > 10
@@ -716,8 +907,9 @@ def _inside(field, notes, clock, locked, moves, *, steady=False):
                 )
             )
             if split:
-                times[-2]['sourceIds'] = row['sourceIds'][:1]
-                times[-1]['sourceIds'] = row['sourceIds'][1:]
+                if len(row['sourceIds']) == 2:
+                    times[-2]['sourceIds'] = row['sourceIds'][:1]
+                    times[-1]['sourceIds'] = row['sourceIds'][1:]
                 moves[-1].update(kind='pickup', first=first)
             break
     return out, times
@@ -1017,6 +1209,51 @@ def _stressed_pitch(field, i, left, n, right, row):
         return target
 
 
+def _backing_tails(field, notes, clock, locked, moves):
+    """A sustained backing note can take over the mix as the soloist breathes.
+
+    Only release the lead when it is still finishing the previous vowel
+    over that pitch, then goes quiet and returns with a distinct attack.
+    The backing decode remains intact, including its original timestamps.
+    """
+    if field.core.shape[0] < 3 or field.raw.shape[0] < 3:
+        return notes, clock
+    keep = [True] * len(notes)
+    for pos in range(1, len(notes) - 1):
+        left, n = notes[pos - 1:pos + 1]
+        pitch = n['midi']
+        start = round(n['start'] * 4)
+        if (not keep[pos - 1] or _end(left) != n['start'] or abs(left['midi'] - pitch) < 2
+                or left.get('vocalDelivery') or n['id'] in locked
+                or not 1 <= start < len(field.t) - 1 or start != n['start'] * 4
+                or min(abs(field.raw[2, start - 1:start + 1] - pitch)) > .6
+                or abs(field.core[1, start] - field.core[1, start - 1]) > 1.25
+                or abs(field.core[1, start - 1] - left['midi']) > 1.5
+                or abs(field.core[1, start] - pitch) < 1.5):
+            continue
+        end = pos + 1
+        while (end < len(notes) and notes[end]['midi'] == pitch
+               and _end(notes[end - 1]) == notes[end]['start']
+               and notes[end]['start'] < n['start'] + 1
+               and round(4 * notes[end]['start']) < len(field.t)
+               and abs(field.raw[1, round(4 * notes[end]['start'])] - pitch) > .6):
+            end += 1
+        if end == len(notes) or any(v['id'] in locked for v in notes[pos:end]):
+            continue
+        stop = round(4 * notes[end]['start'])
+        if (not start + 2 <= stop <= start + 4 or stop >= len(field.t)
+                or _end(notes[end - 1]) != notes[end]['start'] or notes[end].get('vocalDelivery')
+                or abs(field.raw[1, stop] - notes[end]['midi']) > .6
+                or field.activity[1, stop] < 7 or np.any(field.raw[1, start:stop])
+                or np.max(field.activity[:2, start]) >= 6
+                or np.max(abs(field.core[[0, 2], start:start + 2] - pitch)) > .6
+                or np.mean(field.voiced[1, start:stop] == 0) < .5):
+            continue
+        keep[pos:end] = [False] * (end - pos)
+        moves.append(dict(kind='backing-tail', notes=notes[pos:end], times=clock[pos:end], after=None))
+    return ([n for n, ok in zip(notes, keep) if ok], [t for t, ok in zip(clock, keep) if ok])
+
+
 def articulate(field, notes, clock, report, isolated):
     """Articulate the steady solo path without using the other singer as a vote."""
     if (
@@ -1036,7 +1273,11 @@ def articulate(field, notes, clock, report, isolated):
     linked.update(e['noteId'] for e in recovered if e.get('pairedAttack'))
     asides = _low_asides(field, notes, linked | {e['noteId'] for e in recovered})
     scale = _common(notes)
-    revised = _landing([r['note'] for r in line], timing, moves)
+    protected = asides | {e['noteId'] for e in recovered}
+    revised = _landing([r['note'] for r in line], timing, moves, field, steady=True, protected=protected)
+    diction = _quick_diction(field)
+    revised, landed = _connected_scoops(field, revised, timing, protected, diction, moves)
+    linked.update(landed)
     out = []
     for j, n in enumerate(revised):
         prev = out[-1] if out else None
@@ -1088,7 +1329,25 @@ def articulate(field, notes, clock, report, isolated):
         if key in linked or prev['id'] in linked:
             out.append(n)
             continue
-        if connected and _continuous(field, prev, n, x, y):
+        if (connected and prev['duration'] == n['duration'] == .5 and t * 4 == i
+                and i >= 2 and prev['midi'] == m and min(field.activity[:2, i - 2]) >= 12
+                and max(abs(field.raw[:2, i] - m)) < .55
+                and max(abs(votes - m)) < .55
+                and (len(out) == 1 or _end(out[-2]) < prev['start']
+                     or (run and after['midi'] == m and after['duration'] == .25))):
+            out.append(n)
+            continue
+        if (diction[i] and t * 4 == i and n['duration'] <= .5
+                and np.any(abs(field.raw[:2, i] - m) < .65)
+                and max(abs(votes - m)) < .8):
+            out.append(n)
+            continue
+        # Preserve a short, clearly voiced return from an ornament. It
+        # shouldn't disappear into a further slide towards the next note.
+        returning = (len(out) > 1 and out[-2]['duration'] < .25
+                     and _end(out[-2]) == prev['start'] and i > 0
+                     and min((abs(field.voiced[:2, i - 1] - prev['midi']) < .65).sum(axis=1)) >= 9)
+        if connected and not returning and _continuous(field, prev, n, x, y):
             last = dict(prev, midi=m, duration=_end(n) - prev['start'])
             moves.append(dict(kind='glide', notes=[prev, n], times=[x, y], after=last))
             out[-1] = last
@@ -1115,6 +1374,8 @@ def articulate(field, notes, clock, report, isolated):
             and i + 1 < len(field.t)
             and field.activity[0, i + 1] > attack + 3
             and field.curve[0, i + 1, 1] > 4
+            and not (y['sourceEndSeconds'] - y['sourceStartSeconds'] >= 1.4 * field.step
+                     and max(abs(field.raw[:2, i] - m)) < .55 and max(abs(votes - m)) < .6)
         ):
             last = dict(prev, duration=_end(n) - prev['start'])
             moves.append(dict(kind='approach', notes=[prev, n], times=[x, y], after=last))
@@ -1189,7 +1450,21 @@ def articulate(field, notes, clock, report, isolated):
                 and max(field.novel[:2, i]) < 5 and max(field.activity[:2, i]) < 8
                 and np.all(abs(field.voiced[:2, i-1:i+1]-m) <= .65)):
             quiet = True
-        if fade or (
+        # A soft repeated gate can precede the actual consonant. Require
+        # a steady vowel across the gate, a later release, then a clear
+        # attack on both tracks. Preserve dense syllables and real gaps.
+        if (connected and run and not diction[i] and prev['midi'] == m == after['midi']
+                and prev['duration'] == .25 and n['duration'] == .5
+                and t * 4 == i and i + 2 < len(field.t)
+                and np.max(field.activity[:2, i:i + 2]) < 4
+                and max(field.curve[:2, i, 1]) < 2 and max(field.novel[:2, i]) < 8
+                and np.all(abs(field.voiced[:2, i] - m) < .65)
+                and min((field.voiced[:2, i + 1] == 0).sum(axis=1)) >= 3
+                and min(field.activity[:2, i + 2]) >= 12):
+            quiet = True
+        tail = (connected and run and m == prev['midi'] and after['id'] not in linked
+                and _tail_before_change(field, i, prev, n, after))
+        if fade or tail or (
             connected and m == prev['midi'] and not pulse and (_one_vowel(field, x, y) if micro else quiet)
         ):
             last = dict(prev, duration=_end(n) - prev['start'])
@@ -1210,9 +1485,18 @@ def articulate(field, notes, clock, report, isolated):
             moves.append(dict(kind='arrival', notes=[n], times=[y], after=candidate))
             n = candidate
         elif (
-            n['duration'] <= 0.5
+            n['duration'] <= .5
+            and i < 4 * _end(n)
+            and not (i < t * 4 and np.all(abs(field.voiced[:2, i, -6:] - m) < .65))
             and 0 < abs(target - m) <= 4
             and max(abs(votes - target)) < 0.55
+            # The first sixteenth may still be the approach to a
+            # different, sustained pitch in the second half of the note.
+            and not (n['duration'] == .5 and i + 1 < len(field.t)
+                     and max(abs(field.core[:2, i + 1] - m)) < .6
+                     and (not np.any(field.raw[:2, i + 1] > 0)
+                          or (min(field.activity[:2, i]) >= 16
+                              and max(field.activity[:2, i + 1]) < 9)))
             and target % 12 in scale
             and (
                 min(abs(field.raw[:2, i] - target)) < 0.55
@@ -1225,13 +1509,14 @@ def articulate(field, notes, clock, report, isolated):
             moves.append(dict(kind='center', notes=[n], times=[y], after=candidate))
             n = candidate
         out.append(n)
-    locked = _linked(out) | {n['id'] for n in out if n.get('vocalDelivery')}
+    locked = _linked(out) | landed | {n['id'] for n in out if n.get('vocalDelivery')}
     locked.update(e['noteId'] for e in report.get('phraseRecovery', {}).get('events', []))
     out = _close_tails(field, out, timing, locked, moves)
     times = [timing[n['id']] for n in out]
-    out, times = _inside(field, out, times, locked, moves, steady=True)
+    out, times = _inside(field, out, times, locked, moves, steady=True, diction=diction)
     out, times = _echo_turns(field, out, times, moves)
     _turns(field, out, times, moves)
+    out, times = _backing_tails(field, out, times, locked | _linked(out), moves)
     if not _rows((out, times)):
         raise ValueError('Invalid articulation clock')
     return out, times, dict(version=VERSION, moves=moves, manualNoteEdits=0, referenceNotesUsed=False)

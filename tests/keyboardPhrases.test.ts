@@ -426,6 +426,21 @@ it.each([0, 2, 6])('hears a sus pedal instead of stacking the whole major ninth 
   expect(play(2)).toContain(11);
 });
 
+it.each([0, 5, 7])('does not promote an unmarked second under a minor third (+%i)', (shift) => {
+  const root = 48 + shift;
+  const chord = { start: 0, duration: 2, pitches: [root, root + 3, root + 7, root + 9], symbol: 'm6' };
+  const cells: NonNullable<Colour['piano']>['keys'] = Array.from({ length: 4 }, (_, i) => [
+    [root + 3, 100, i ? null : 0],
+    [root + 9, 85, i ? null : 0],
+    [root + 14, 70, i ? null : 0],
+  ]);
+  const ninth = (root + 2) % 12;
+  expect(pianoVoicing(chord, cells, [root], [])).not.toContain(ninth);
+  expect(pianoVoicing(chord, cells, [root], [root + 14])).toContain(ninth);
+  chord.pitches.push(root + 14);
+  expect(pianoVoicing(chord, cells, [root], [])).toContain(ninth);
+});
+
 it.each([0, 3, 7])('makes room for a ringing ninth in a minor six-nine (+%i)', (shift) => {
   const root = 48 + shift;
   const chord = {

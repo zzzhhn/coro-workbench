@@ -14,6 +14,7 @@ import { initialArrangementOptions, isSourceChant } from './arrangementDefaults'
 import { sectionsSATB, validEnsemble } from './arrangementEngines';
 import { vpSources } from './arrangeVocalPercussion';
 import { recordingChoir } from './recordingChoir';
+import { vocalPulse } from './recordingPulse';
 import { recordingIntro } from './recordingIntro';
 import { narrationBoundary } from './recordingOutro';
 import { beatsPerBar } from './music';
@@ -317,6 +318,22 @@ export function recommendDraft(
     o.recordingIntro = recordingIntro(project, lead);
     const last = narrationBoundary(project, lead);
     if (last && !o.grooveEndBar) o.omitNarrationAfter = last;
+    // A drum pickup can put the first downbeat one bar into the score,
+    // before the captured file even starts. Trim only whole empty measures
+    // outside the actual music, retaining the map back to the recording.
+    const bass=project.parts.find(v=>v.id===o.bassPartId && v.role==='bass');
+    if (!last && !o.recordingIntro && !o.recordingFeel && bass && o.engine==='groove' &&
+        o.groovePhrasing==='pulse' && ensemble.Solo===1 && split.length &&
+        vocalPulse(project,lead,bass)) {
+      const events=[...project.chords, ...project.parts.flatMap(v=>v.notes)];
+      const firstBeat=events.reduce((min,n)=>Math.min(min,n.start),Infinity);
+      const finalBeat=events.reduce((max,n)=>Math.max(max,n.start+n.duration),0);
+      const empty=Math.floor(firstBeat/4);
+      const origin=project.originalAudio?.offsetSeconds;
+      if (empty>0 && origin!=null && origin<0 && Math.abs(origin*project.tempo/60+empty*4)<1)
+        o.trimIntroBars=empty;
+      if (finalBeat>0 && Math.ceil(finalBeat/4)<project.measures) o.grooveEndBar=Math.ceil(finalBeat/4);
+    }
   }
   return { ...o, ensemble, policy: 'local-1' as const };
 }

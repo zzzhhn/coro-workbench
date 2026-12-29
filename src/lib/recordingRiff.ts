@@ -476,6 +476,30 @@ export function riffChords(source: ScoreProject, p: ScoreProject) {
       else slot(f.turn, 4, b.pitches);
     }
   }
+  // A sustained ninth on the record is easy to lose when reducing the
+  // keyboard part to triads. Prefer it over a doubled root only when the
+  // bass supplies that root and the third and seventh are still available.
+  for (const slot of slots) {
+    const chord = p.chords.find((c) => c.start <= slot.start && ends(c) >= slot.end);
+    if (!chord || !slot.band?.length || slot.end - slot.start < 1) continue;
+    const root = pc(chord.pitches[0]),
+      ninth = pc(root + 2);
+    const has = (interval: number) => slot.tones.includes(pc(root + interval));
+    if (
+      !has(0) ||
+      !(has(3) || has(4)) ||
+      !(has(10) || has(11)) ||
+      has(2) ||
+      !includesTone(chord.pitches, ninth) ||
+      !low.some((n) => n.start <= slot.start && ends(n) > slot.start && pc(n.midi!) === root) ||
+      slot.band.filter((row) => row.includes(ninth)).length < Math.max(2, slot.band.length * 0.75) ||
+      melody.some(
+        (n) => n.start < slot.end && ends(n) > slot.start && [0, 1, 11].includes(pc(n.midi! - ninth)),
+      )
+    )
+      continue;
+    slot.tones = [ninth, ...slot.tones.filter((t) => t !== root), root];
+  }
   const count = singChords(p, slots, undefined, source);
   if (count)
     p.arrangement!.report.changes.push('内声部跟随低音的提前换和弦，共同音连唱；保留独立的录音答句。');

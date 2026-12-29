@@ -73,6 +73,7 @@ export async function createVideoPackage(
     const [tune] = abcjs.renderAbc(holder, notation.abc, {
       add_classes: true,
       oneSvgPerLine: true,
+      expandToWidest: true,
       staffwidth: 1650,
       paddingtop: 0,
       paddingbottom: 20,
@@ -80,6 +81,7 @@ export async function createVideoPackage(
       paddingright: 20,
       afterParsing: (tune) => prepareEngravingTune(tune, notation),
       format: {
+        stretchlast: '1',
         voicefont: 'sans-serif 12',
         vocalfont: 'sans-serif 14',
         gchordfont: 'sans-serif 15',

@@ -11,6 +11,7 @@ import { placeSungWords } from './sungWords';
 import { relayLead } from './leadRelay';
 import { assignDuets } from './independentVocals';
 import { voiceDividedVowels, writeRecordingParts } from './recordingParts';
+import { pulsePass, writePulseChoir } from './recordingPulse';
 import { riffChords } from './recordingRiff';
 import { strumChoir } from './strumSection';
 import { keyboardChoir } from './keyboardSection';
@@ -23,6 +24,8 @@ import { shortenOpening } from './recordingIntro';
 import { narrationBoundary } from './recordingOutro';
 import { settleHeldOutro } from './recordingRelease';
 import { closeBeforeNarration } from './narrationCadence';
+import { relayAnswerTail } from './answerRelay';
+import { measuredGroove, singableGrid } from './sungGrid';
 import type {
   ArrangementOptions,
   ArrangementReport,
@@ -594,19 +597,31 @@ export function arrangeIndependentParts(source: ScoreProject, options: Arrangeme
   }
   const form=shortenOpening(source, compactKeyboardBreaks(source,draft,context), context?.protectedSpans);
   const settled=settleHeldOutro(source,form,context?.protectedSpans);
-  const shortened=closeBeforeNarration(settled, context?.protectedSpans);
-  if (shortened!==draft || pads.size) {
+  const shortened=closeBeforeNarration(settled, context?.protectedSpans, options.policy === 'local-1');
+  const grid = !context?.protectedSpans?.length &&
+    (shortened.arrangement?.sungGrid === 'straight-sixteenth' || measuredGroove(shortened));
+  if (shortened!==draft || pads.size || grid) {
     const {report}=shortened.arrangement!;
     const prior=new Set(inspectArrangement(draft).warnings);
     // Let singers trade whole pads on the final score clock. A phrase
     // discarded in the middle of the break cannot relieve a long rest.
     if (pads.size) sharePads(shortened,pads);
+    if (grid) {
+      shortened.parts = shortened.parts.map(v => v.role === 'lead' ? v :
+        singableGrid(v, 4 * shortened.measures,shortened.tempo));
+      shortened.arrangement!.sungGrid = 'straight-sixteenth';
+      report.changes.push('低音和鼓的细碎时差按十六分音符整理，保留三连音与原主唱录音落点。');
+    }
     const next=inspectArrangement(shortened);
     Object.assign(report,next,{changes:report.changes,
       warnings:[...report.warnings.filter(w=>!prior.has(w)), ...next.warnings]});
   }
   placeSungWords(source, shortened, leadPartId);
   keepRecordedTurns(source, shortened, leadPartId);
+  if(relayAnswerTail(source,shortened,interludeContext?.protectedSpans)){
+    const {report}=shortened.arrangement!;
+    Object.assign(report,inspectArrangement(shortened),{changes:report.changes});
+  }
   return shortened;
 }
 
@@ -688,7 +703,7 @@ function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, inte
       for (const warning of inspectArrangement(project).warnings) prior.add(warning);
       // A version lock is restored per singer after voicing. Removing it
       // here changes the chord choices on either side of an accepted bar.
-      if (options.vocalWriting === 'ensemble-2') {
+      if (options.vocalWriting === 'ensemble-2' && !writePulseChoir(source, project)) {
         voiceDividedVowels(project, withheldLead);
         writeRecordingParts(source, project, interludeContext?.protectedSpans);
         riffChords(source,project);
@@ -1030,7 +1045,7 @@ export function inspectArrangement(project: ScoreProject): ArrangementReport {
       violations,
     };
   });
-  // A solo may sit inside or below the backing texture; only adjacent backing voices must not cross.
+  // Check adjacent backing voices. An assigned moving response can briefly pass a chord tone.
   const backing = parts.filter((part) => part.role !== 'lead');
   for (let index = 1; index < backing.length; index++) {
     const upper = backing[index - 1];
@@ -1043,7 +1058,8 @@ export function inspectArrangement(project: ScoreProject): ArrangementReport {
           (other) =>
             hasPitch(other) &&
             overlaps(other, note.start, note.start + note.duration) &&
-            other.midi < note.midi!,
+            other.midi < note.midi! &&
+            !(meta?.options.groovePhrasing === 'pulse' && pulsePass(other, note, upper, lower, project.tempo)),
         )
       )
         crossings++;

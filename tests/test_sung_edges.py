@@ -1,6 +1,8 @@
 """Sung syllables need their own clock and evidence, independent of score references."""
 
+from contextlib import nullcontext
 from copy import deepcopy
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -414,3 +416,123 @@ def test_elastic_phrasing_reaches_reattacks_without_a_syllable_report(monkeypatc
     assert proof['moves'][-1]['kind'] == 'scooped-repeat'
     assert out[1]['midi'] == 64 and out[1]['start'] == 1.75
     assert _plain_take(f, out, times)
+
+
+@pytest.mark.parametrize('conflict', ['none', 'lead', 'pitch', 'onset', 'drone', 'guard', 'faint'])
+def test_exposed_answer_needs_two_agreeing_decodes_and_a_real_gap(monkeypatch, conflict):
+    from server import sung_answers
+
+    f, ns, rows = voice((62, 0, .5), (64, 4, 1))
+    phrase = [dict(start=a, end=b, midi=m) for a, b, m in
+              [(1.2, 1.6, 64), (1.6, 2., 66), (2., 3.2, 69)]]
+    f.events[0] = deepcopy(phrase)
+    f.events[2] = phrase
+    if conflict == 'lead':
+        f.events[1] = [dict(start=2.2, end=2.7, midi=64)]
+    if conflict == 'pitch':
+        f.events[0][1]['midi'] += 12
+    if conflict == 'onset':
+        f.events[0][1]['start'] += .08
+    if conflict == 'drone':
+        for e in f.events[0] + f.events[2]:
+            e['midi'] = 65
+    if conflict == 'guard':
+        ns[0]['slurTo'] = ns[1]['id']
+    monkeypatch.setattr(sung_answers, '_series',
+                        lambda reader, a, b, tones: {m: .25 if conflict == 'faint' else 2 for m in tones})
+    monkeypatch.setattr(sung_answers.sf, 'SoundFile', lambda _: nullcontext())
+    scored, timing, proof = sung_answers.resolve(Path('.'), f, ns, rows, lambda: None)
+    if conflict != 'none':
+        assert (scored, timing, proof) == (ns, rows, [])
+        return
+    assert [n['midi'] for n in scored] == [62, 64, 66, 69, 64]
+    assert all(len(u['sourceIds']) == 2 for u in timing[1:4])
+    assert proof[0]['before'] == [] and _plain_take(f, scored, timing)
+    # The ownership pass must retain this whole response, even though
+    # it originates on the backing branch. Never endorse a stale edit.
+    from server import lead_ownership, lead_recovery, sung_returns
+    audit = dict(version=lead_recovery.VERSION, events=[], phrases=[], referenceNotesUsed=False)
+    saved = sung_returns._answer_receipt(audit, proof, scored, timing)
+    project = {'source': {'analysis': {'quality': {
+        'leadRecoveryVersion': lead_recovery.VERSION, 'leadRecoveredNotes': 3}}}}
+    evidence = {'phraseRecovery': saved, 'timing': timing}
+    assert lead_ownership._recovered(project, {'notes': scored}, evidence) == {n['id'] for n in scored[1:4]}
+    assert not audit['events'] and len(saved['phrases']) == 1
+    changed = deepcopy(timing)
+    changed[2]['sourceStartSeconds'] += .01
+    assert not sung_returns._answer_receipt(audit, proof, scored, changed)
+    assert not lead_ownership._recovered(project, {'notes': scored}, dict(evidence, timing=changed))
+    assert not sung_returns._answer_receipt(audit, proof, [*scored[:2], *scored[3:]], [*timing[:2], *timing[3:]])
+
+
+@pytest.mark.parametrize('cue', ['repeated', 'vowel', 'boundary', 'carrier', 'other'])
+def test_repeat_in_an_accented_entry_needs_a_consonant_and_stable_voice(cue):
+    from server.sung_returns import resolve
+    f, ns, ts = voice((60, 0, .5), (64, 1, 1), (66, 2, .5))
+    f.activity[:2, 4] = 20
+    f.novel[:2, 6] = 4
+    curve = (np.array([1.21]), np.array([.04]))
+    if cue == 'vowel':
+        f.novel[0, 6] = 0
+    if cue == 'boundary':
+        curve[1][0] = .001
+    if cue == 'carrier':
+        ts[1]['sourceEndSeconds'] = 1.22
+    if cue == 'other':
+        f.voiced[1, 6] = 59
+    out, timing, changes = resolve(f, ns, ts, curve, [])
+    if cue == 'repeated':
+        assert [a['start'] for a in out] == [0, 1, 1.5, 2]
+        assert timing[2]['sourceStartSeconds'] == timing[1]['sourceEndSeconds'] == 1.21
+        assert _plain_take(f, out, timing)
+    else:
+        assert (out, timing, changes) == (ns, ts, [])
+
+
+def test_a_soft_run_must_be_audible_on_both_sides_of_the_written_attack():
+    from server.sung_returns import resolve
+    f, ns, ts = voice((62, 0, .5), (67, 1, .75), (64, 1.75, .5), (64, 2.25, .25), (65, 2.5, .5))
+    f.core[:2, 6] = f.voiced[:2, 6] = 64
+    f.activity[:2, 4] = 16
+    f.novel[:2, 6] = 14
+    curve = np.array([1.20, 1.6]), np.array([.045, .06])
+    out, timing, _ = resolve(f, ns, ts, curve, [])
+    assert [n['midi'] for n in out] == [62, 67, 64, 64, 64, 64, 65]
+    assert _plain_take(f, out, timing)
+    curve[1][1] = .002
+    assert resolve(f, ns, ts, curve, [])[:2] == (ns, ts)
+
+
+def test_transposed_rhythm_checks_two_local_consonants_before_splitting_a_run():
+    from server.sung_returns import resolve
+    f, ns, ts = voice((70, 0, .5), (70, .5, .5), (70, 1, .25), (68, 1.25, .5))
+    f.raw = np.zeros_like(f.core)
+    f.raw[:2, [0, 2, 4, 5]] = [70, 70, 70, 68]
+    curve = np.array([.2, .6]), np.array([.04, .04])
+    assert resolve(f, ns, ts, curve, [])[:2] == (ns, ts)
+    for i in [20, 40]:
+        f.raw[:2, i:i+6] = [65, 65, 65, 65, 65, 63]
+        f.core[:2, i:i+6] = f.raw[:2, i:i+6]
+    out, clock, moves = resolve(f, ns, ts, curve, [])
+    assert [n['midi'] for n in out] == [70, 70, 70, 70, 70, 68]
+    assert _plain_take(f, out, clock) and len(moves) == 2
+    curve[1][1] = .001
+    assert resolve(f, ns, ts, curve, [])[:2] == (ns, ts)
+    curve[1][1] = .04
+    f.raw[1, 25] = 62
+    assert resolve(f, ns, ts, curve, [])[:2] == (ns, ts)
+
+
+def test_delayed_vowel_after_breath_needs_two_sustained_centres():
+    from server.sung_returns import resolve
+    f, ns, ts = voice((72, 0, .5), (67, 1.5, 1), (70, 2.5, .5))
+    f.core[:2, 6] = f.voiced[:2, 6] = 0
+    f.core[:2, 7] = f.voiced[:2, 7] = 65
+    f.novel[:2, 8] = 8
+    curve = np.array([1.61]), np.array([.05])
+    out, clock, _ = resolve(f, ns, ts, curve, [])
+    assert [n['midi'] for n in out] == [72, 65, 67, 70]
+    assert clock[1]['sourceIds'] == clock[2]['sourceIds'] == ts[1]['sourceIds']
+    assert _plain_take(f, out, clock)
+    f.voiced[1, 7] = 66.4
+    assert resolve(f, ns, ts, curve, [])[:2] == (ns, ts)

@@ -148,29 +148,137 @@ def _turns(f, notes, rows, locked):
     return out
 
 
+def _pulse_witnesses(f):
+    """Index fully articulated runs by the step out of the unison, in any key."""
+    starts = defaultdict(list)
+    if not hasattr(f, 'raw'):
+        return starts
+    pitch = np.rint(f.raw[0]).astype(int)
+    sounded = (pitch > 0) & (abs(f.raw[:2] - pitch) < .55).all(axis=0)
+    sounded &= (abs(f.core[:2] - pitch) < .7).all(axis=0)
+    changes = np.diff(pitch)
+    for k in np.flatnonzero((abs(changes) <= 4) & (changes != 0)):
+        if k >= 4 and sounded[k-4:k+2].all() and not changes[k-4:k].any():
+            starts[changes[k]].append(k - 4)
+    return starts
+
+
+def _soft_entries(f, notes, rows, curve, locked):
+    """Check consonants inside sustained attacks without imposing a grid on every vowel."""
+    found = {}
+    witnesses = _pulse_witnesses(f)
+
+    def boundary(idx, slot, pitch):
+        n, row = notes[idx], rows[idx]
+        if (n['id'] in locked or row.get('onsetEvidence') == 'spectral'
+                or slot >= len(f.t) or max(abs(f.core[:2, slot] - pitch)) > .6
+                or min((abs(f.voiced[:2, slot] - pitch) < .65).sum(axis=1)) < 7):
+            return
+        t, p = peaks(curve, f.t[slot] + f.shift, f.step / 3)
+        # A consonant edge can slightly precede the onset of the vowel.
+        # Use the measured attack if both tracks place it just after that edge.
+        attacks = f.peak[:2, slot]
+        if np.all((attacks >= t) & (attacks <= t + .045)) and np.ptp(attacks) < .025:
+            t = float(attacks.mean())
+        if row['sourceStartSeconds'] + .08 < t < row['sourceEndSeconds'] - .08:
+            return t, p
+
+    # A repeated rhythmic figure only proposes boundaries. Verify the
+    # actual local pitch, vowel change and consonant in each carrier.
+    for i, (a, b, c, d) in enumerate(zip(notes, notes[1:], notes[2:], notes[3:])):
+        m = a['midi']
+        k = round(4 * a['start'])
+        if (not witnesses or a['start'] * 4 != k or k + 5 >= len(f.t)
+                or a['duration'] != .5 or b['duration'] != .5 or c['duration'] != .25
+                or b['start'] != a['start'] + .5 or c['start'] != b['start'] + .5
+                or d['start'] != c['start'] + .25 or b['midi'] != m or c['midi'] != m
+                or any(n['id'] in locked for n in (a, b, c, d))
+                or sum(abs(s - k) >= 8 for s in witnesses.get(d['midi'] - m, [])) < 2
+                or np.max(abs(f.raw[:2, k:k+5:2] - m)) > .55):
+            continue
+        x, y = boundary(i, k + 1, m), boundary(i + 1, k + 3, m)
+        if (x and y and min(x[1], y[1]) >= .025 and np.min(f.novel[:2, k+1:k+4:2]) >= 3):
+            found[i] = (*x, k + 1, m, m)
+            found[i + 1] = (*y, k + 3, m, m)
+
+    for i in range(1, len(notes) - 1):
+        left, n, right = notes[i - 1:i + 2]
+        if (n['start'] % .25 or n['duration'] not in (.75, 1)
+                or left.get('vocalDelivery') or right.get('vocalDelivery')):
+            continue
+        j = round(n['start'] * 4) + 2
+        if j >= len(f.t):
+            continue
+        m, target = n['midi'], right['midi']
+        breath = left['start'] + left['duration'] + .5 <= n['start']
+        # A breath/noise at entry can obscure the pitch of the first vowel.
+        # Require sustained, different plateaus either side of the change.
+        before = round(f.core[:2, j - 1].mean())
+        if (breath and n['duration'] == 1 and 1 <= abs(before - m) <= 4
+                and min(abs(f.core[:2, j - 2] - m)) > 1
+                and max(abs(f.core[:2, j - 1] - before)) < .5
+                and min((abs(f.voiced[:2, j - 1] - before) < .65).sum(axis=1)) >= 10
+                and min(f.novel[:2, j]) >= 6):
+            change = boundary(i, j, m)
+            if change and change[1] >= .025:
+                found[i] = (*change, j, int(before), m)
+            continue
+        if min(f.activity[:2, j - 2]) < 12:
+            continue
+        if not breath and not (n['duration'] == 1 and hasattr(f, 'raw')
+                               and max(abs(f.raw[:2, j] - m)) < .55
+                               and min(f.novel[:2, j]) >= 4):
+            continue
+        if n['duration'] == 1:
+            hit = boundary(i, j, m)
+            if (not hit or hit[1] < .035 or min(f.novel[:2, j]) < 3
+                    or max(abs(f.core[:2, j - 1] - m)) > .6
+                    or (m == target and right['duration'] > .25)):
+                continue
+            found[i] = (*hit, j, m, m)
+        elif (right['duration'] == .5 and right['start'] == n['start'] + .75 and i + 2 < len(notes)
+              and notes[i + 2]['start'] == right['start'] + .5
+              and notes[i + 2]['midi'] == target and 1 <= abs(target - m) <= 5
+              and min(f.novel[:2, j]) >= 10):
+            a, b = boundary(i, j, target), boundary(i + 1, j + 2, target)
+            if a and b and a[1] >= .03 and b[1] >= .04:
+                found[i] = (*a, j, m, target)
+                found[i + 1] = (*b, j + 2, target, target)
+    return found
+
+
 def resolve(f, notes, rows, curve, registers):
     if not _plain_take(f, notes, rows) or notes[-1]['start'] * 4 >= len(f.t):
         return notes, rows, []
     locked = _linked(notes) | {n['id'] for n in notes if n.get('vocalDelivery')}
     chosen = _turns(f, notes, rows, locked)
+    entries = {}
     if curve is not None:
         chosen.update(_runs(f, notes, rows, curve, locked))
         chosen.update(_layered(f, notes, rows, curve, locked, registers))
+        entries = _soft_entries(f, notes, rows, curve, locked | {notes[i]['id'] for i in chosen})
     out = []
     timing = []
     moves = []
     for i, (n, y) in enumerate(zip(notes, rows)):
-        if i not in chosen:
+        if i not in chosen and i not in entries:
             out.append(n)
             timing.append(y)
             continue
-        t, v, kind, *turn = chosen[i]
-        j = round(n['start'] * 4) + 1
+        if i in entries:
+            t, v, j, first, pitch = entries[i]
+            kind, turn = 'soft-entry', []
+        else:
+            t, v, kind, *turn = chosen[i]
+            j = round(n['start'] * 4) + 1
         if not y['sourceStartSeconds'] + 0.070 < t < y['sourceEndSeconds'] - 0.070:
             out.append(n)
             timing.append(y)
             continue
         children, clocks = _split(n, y, j / 4, float(f.t[j]), t, '-syllable')
+        if i in entries:
+            children[0]['midi'] = first
+            children[1]['midi'] = pitch
         if turn:
             children[0].update(midi=int(turn[0]), slurTo=children[1]['id'])
             clocks[1]['onsetEvidence'] = 'spectral'
@@ -180,6 +288,44 @@ def resolve(f, notes, rows, curve, registers):
     if not _plain_take(f, out, timing):
         return notes, rows, []
     return out, timing, moves
+
+
+def _answer_receipt(recovery, responses, notes, clock):
+    """Carry a verified response through the ordinary ownership check.
+
+    The backing branch is expected to dominate an exposed answer. Only
+    certify a whole line that survived subsequent edits exactly as heard.
+    Neither a spectral pickup nor a held-over note inherits this evidence.
+    """
+    from .lead_recovery import VERSION
+
+    if (not recovery or recovery.get('version') != VERSION
+            or recovery.get('referenceNotesUsed') is not False):
+        return
+    active = {n['id']: (n, t) for n, t in zip(notes, clock, strict=True)}
+    events = {e['noteId']: e for e in recovery['events']}
+    phrases = list(recovery['phrases'])
+    for proof in responses:
+        if proof.get('kind') != 'exposed-answer' or proof['before'] or len(proof['after']) < 3:
+            continue
+        group = []
+        for n, e in zip(proof['after'], proof['observations'], strict=True):
+            key = n['id']
+            current, t = active.get(key, (None, None))
+            if (current != n or key in events or n['midi'] != e['midi']
+                    or t['sourceIds'] != [e['mixed'], e['source']] or t.get('fallback') is not False
+                    or t['sourceStartSeconds'] != e['start'] or t['sourceEndSeconds'] != e['end']):
+                break
+            group.append(dict(noteId=key, midi=n['midi'], startBeat=n['start'],
+                              endBeat=n['start'] + n['duration'], startSeconds=e['start'],
+                              endSeconds=e['end'], sourceIds=t['sourceIds'], exposedAnswer=True))
+        else:
+            events.update((e['noteId'], e) for e in group)
+            phrases.append(dict(startSeconds=group[0]['startSeconds'], endSeconds=group[-1]['endSeconds'],
+                                noteCount=len(group), kind='exposed-answer'))
+    if len(phrases) > len(recovery['phrases']):
+        return dict(recovery, events=[events[k] for k in active if k in events],
+                    phrases=sorted(phrases, key=lambda p: p['startSeconds']))
 
 
 def review(directory, notes, clock, grid, mixed, lead, report, pair, check):
@@ -217,7 +363,7 @@ def review(directory, notes, clock, grid, mixed, lead, report, pair, check):
     updated, times, repeats = voice_landings.reattacks(f, updated, times, (mixed, lead))
     landings.extend(repeats)
     decisions = {
-        'version': 'sung-returns-3',
+        'version': 'sung-returns-4',
         'landings': landings,
         'responses': responses,
         'syllables': syllables,
@@ -230,6 +376,11 @@ def review(directory, notes, clock, grid, mixed, lead, report, pair, check):
     carried = _receipts(
         report, {n['id']: n for n in notes}, {w['noteId']: w for w in clock}, updated, times, {}
     )
+    if responses:
+        receipt = _answer_receipt(carried.get('phraseRecovery', report.get('phraseRecovery')),
+                                  responses, updated, times)
+        if receipt:
+            carried['phraseRecovery'] = receipt
     if carried:
         decisions.update(
             beforeRecovery=report['phraseRecovery'], beforeSwitches=report.get('refrainSwitches', [])

@@ -144,8 +144,16 @@ export function createEngravingPlan(
       const sourceVoices = [...new Set(notes.map((note) => note.voice ?? ''))];
       const namedVoices = sourceVoices.some(Boolean);
       const rawLanes = groupNoteLanes(notes);
+      // Generated replies can carry an explicit voice 1 from their source
+      // while generated backing on the same singer's staff leaves it implicit.
+      const sharedGeneratedVoice = project.arrangement && definitions.length === 1
+        && (part.role === 'harmony' || part.role === 'bass')
+        && sourceVoices.length === 2 && sourceVoices.includes('') && sourceVoices.includes('1')
+        && notes.every((note) => note.origin === 'arranged')
+        && rawLanes.length === 1 && rawLanes[0].every((group) => group.notes.length === 1);
       let voices: Array<{ groups: EngravingGroup[]; sourceVoice?: string }>;
-      if (namedVoices) {
+      if (sharedGeneratedVoice) voices = [{ groups: rawLanes[0], sourceVoice: '1' }];
+      else if (namedVoices) {
         voices = sourceVoices.flatMap((sourceVoice) => {
           const subset = notes.filter((note) => (note.voice ?? '') === sourceVoice);
           const lanes = groupNoteLanes(subset);

@@ -3,6 +3,7 @@ import { currentVocalLayers } from './independentVocals';
 import { beatsPerBar } from './music';
 import { recordingBasis } from './recordingArrangement';
 import { strummedPulse } from './recordingBass';
+import { vocalPulse } from './recordingPulse';
 import { recurringStrums } from './strumSection';
 import { hasPitch } from './vocalDelivery';
 import type { EnsembleProfile, ScorePart, ScoreProject } from './types';
@@ -57,12 +58,46 @@ export function recordingChoir(p: ScoreProject, lead: ScorePart) {
   // A low pulse plus a recurring, syncopated chord needs both hands.
   // Give the downbeat to Bar and the offbeats to divided upper desks.
   const strum = gestures.length >= Math.max(4, activeBars / 3);
+  if (!strum && band?.driven && bass && vocalPulse(p, lead, bass)) {
+    const profile: EnsembleProfile = { Solo: 1, S: 2, A: 2, T: 2, B: 1, VP: 0 };
+    return {
+      profile,
+      rhythm: kit ? { ...profile, T: 1, VP: 1 as const } : undefined,
+      reason: '录音里有反复的短和弦和持续铺底。女高、女低和男高分组接唱，低音带节奏，主唱保留完整旋律。',
+    };
+  }
   const lowLine =
     strum &&
     gestures.filter((g) => g.chords.some((c) => new Set(c.pitches.map((m) => m % 12)).size >= 4)).length >=
       gestures.length / 2;
   const answers = new Set(layers.flatMap((l) => l.notes.map((n) => Math.floor(n.start / bar))));
-  const split = pair || strum || (kit && answers.size >= Math.max(3, activeBars / 6));
+  // A sparse second line may still require a dedicated singer. Look for
+  // both jobs: a sustained overlap and replies that recur between phrases.
+  // Don't count a doubled octave, a lone pickup or echoes of the same bar.
+  const replyBars = new Set(
+    layers
+      .filter((l) => l.kind === 'response' && l.notes.length >= 2)
+      .map((l) => Math.floor(l.notes[0].start / bar)),
+  );
+  const counterBars = new Set(
+    layers
+      .filter((l) => l.kind !== 'response')
+      .flatMap((l) =>
+        l.notes
+          .filter((n) =>
+            l.anchors.some(
+              (m) =>
+                m.midi != null &&
+                m.vocalDelivery !== 'spoken' &&
+                (m.midi - n.midi) % 12 !== 0 &&
+                Math.min(m.start + m.duration, n.start + n.duration) - Math.max(m.start, n.start) >= 0.5,
+            ),
+          )
+          .map((n) => Math.floor(n.start / bar)),
+      ),
+  );
+  const independent = replyBars.size >= 2 && counterBars.size >= 3 && sustained > 0;
+  const split = pair || strum || (kit && (independent || answers.size >= Math.max(3, activeBars / 6)));
   const profile: EnsembleProfile = {
     Solo: pair ? 2 : 1,
     S: split ? 2 : 1,
@@ -79,9 +114,11 @@ export function recordingChoir(p: ScoreProject, lead: ScorePart) {
       ? lowLine
         ? '男中音唱正拍，分部接吉他扫弦的弱拍。'
         : '分部轮流接吉他的弱拍。'
-      : split
-        ? '两条女高轮流接答句和高音。'
-        : '合唱用四条声线托住主旋律。',
+      : independent && kit && !pair
+        ? '长音上有独立和声，句间又有多次应答，女高分成两部接唱。'
+        : split
+          ? '两条女高轮流接答句和高音。'
+          : '合唱用四条声线托住主旋律。',
     profile.VP ? 'VP 跟低音一起带节奏。' : '',
   ].join('');
   return { profile, rhythm, reason };

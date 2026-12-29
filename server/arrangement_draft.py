@@ -24,6 +24,9 @@ from .stem_harmony import resolve_accompaniment
 from .storage import JobStatus, atomic_json, read_json
 from .vocal_focus import resolve_foreground
 from .vocal_pair_review import attach as attach_vocal_pair_review
+from .vocal_plateau import recover_repeated_attacks
+from .vocal_recovery import refine_attacks
+from .release_turns import attach_release_turns
 
 VERSION = 'recording-arrangement-draft-1'
 
@@ -137,6 +140,18 @@ def transcribe_arrangement_draft(directory: Path, project: dict, request: dict, 
     set_draft_levels(project)
     project = attach_lead_phrase_review(directory, project, status)
     project = attach_lead_event_anchors(directory, project, request.get('uploadSha256'))
+    # Use the decoder's clock before binding either pair review or words to a pitch.
+    corrections = []
+    project = recover_repeated_attacks(directory, project, corrections)
+    if corrections:
+        receipt['repeatedAttackCorrections'] = corrections
     project = attach_vocal_pair_review(directory, project, request.get('uploadSha256'))
     project = attach_sung_words(directory, project, request, status)
+    # Word recognition uses the original decoder clock. Only now is it safe
+    # to separate two pitches of one syllable or reject a wordless echo.
+    refinements = []
+    project = refine_attacks(directory, project, refinements)
+    project = attach_release_turns(directory, project)
+    if refinements:
+        receipt['leadAttackRefinements'] = refinements
     return project, receipt

@@ -101,6 +101,74 @@ def substitute_models(tmp_path, monkeypatch):
     return request, status, conversions
 
 
+def test_worker_recovers_a_short_turn_before_pair_review_and_lyrics(tmp_path, substitute_models, monkeypatch):
+    from server.lead_event_anchors import attach_lead_event_anchors
+    request, status, _ = substitute_models
+    request['uploadSha256'] = 'a' * 64
+    monkeypatch.setattr(draft, 'attach_lead_event_anchors', attach_lead_event_anchors)
+    notes = [dict(id=f'g{i}', start=4+i, duration=1, midi=64, velocity=.7, origin='transcribed')
+             for i in range(2)]
+    monkeypatch.setattr(draft, 'transcribe_lead',
+                        lambda d, p, req, st: replace_lead(p, notes, {'lyricsProvided': False}, req['id']))
+    t = np.arange(150) / 100
+    for branch in ('game', 'branch-scores', 'backing'):
+        path = tmp_path / branch
+        path.mkdir()
+        hz = 440 * 2**((np.where((t >= .54) & (t < .74), 61, 64) - 69) / 12)
+        np.savez(path / 'vocals-fcpe.npz', time=t, f0=hz, activation=t * 0 + (branch != 'backing'))
+    atomic_json(tmp_path / 'game/score-evidence.json', {'details': {'timing': [
+        dict(noteId='g1', sourceStartSeconds=.54, sourceEndSeconds=.74, fallback=False),
+    ]}})
+    seen = []
+
+    def check_bound_pitch(directory, project, *args):
+        anchor = project['source']['analysis']['leadEventAnchors']['notes'][0]
+        assert anchor['midi'] == project['parts'][0]['notes'][1]['midi'] == 61
+        seen.append(anchor['startMs'])
+        return project
+
+    monkeypatch.setattr(draft, 'attach_vocal_pair_review', check_bound_pitch)
+    monkeypatch.setattr(draft, 'attach_sung_words', check_bound_pitch)
+    pipeline.analyze_audio(tmp_path, request, status)
+    assert seen == [540, 540]
+    evidence = read_json(tmp_path / 'analysis-evidence.json')['rawNoteEventsSeconds']['arrangementDraft']
+    assert evidence['repeatedAttackCorrections'] == [
+        dict(noteId='g1', midi=64, newMidi=61, startMs=540, endMs=740)
+    ]
+
+
+def test_worker_resolves_waveform_repeats_after_checking_words(tmp_path, substitute_models, monkeypatch):
+    from server.lead_event_anchors import attach_lead_event_anchors
+    request, status, _ = substitute_models
+    request['uploadSha256'] = 'b' * 64
+    monkeypatch.setattr(draft, 'attach_lead_event_anchors', attach_lead_event_anchors)
+    notes = [dict(id=f'n{i}', midi=58, start=3+i, duration=.5, velocity=.7, origin='transcribed')
+             for i in range(3)]
+    monkeypatch.setattr(draft, 'transcribe_lead',
+                        lambda d, p, req, st: replace_lead(p, notes, {'lyricsProvided': False}, req['id']))
+    pulse = np.random.default_rng(2).normal(0, .08, 1800)
+    audio = np.zeros(80000)
+    for i in range(3):
+        at = 12000 + 4000*i
+        audio[at:at+len(pulse)] = pulse * .6**i
+    sf.write(tmp_path/'stem-vocals.wav', audio, 8000)
+    audio[16000:] = 0
+    sf.write(tmp_path/'stem-lead.wav', audio, 8000)
+    (tmp_path/'game').mkdir()
+    atomic_json(tmp_path/'game/score-evidence.json', {'details': {'timing': [
+        dict(noteId=f'n{i}', sourceStartSeconds=1.5+i*.5, sourceEndSeconds=1.75+i*.5, fallback=False)
+        for i in range(3)
+    ]}})
+    def words(directory, project, *args):
+        assert len(project['parts'][0]['notes']) == 3
+        return project
+    monkeypatch.setattr(draft, 'attach_sung_words', words)
+    pipeline.analyze_audio(tmp_path, request, status)
+    proof = read_json(tmp_path/'analysis-evidence.json')['rawNoteEventsSeconds']['arrangementDraft']
+    assert [row['noteId'] for row in proof['leadAttackRefinements']] == ['n1', 'n2']
+    assert [n['id'] for n in read_json(tmp_path/'project.json')['parts'][0]['notes']] == ['n0']
+
+
 def test_worker_builds_draft_with_missing_optional_layers(tmp_path, substitute_models):
     request, status, conversions = substitute_models
     project = pipeline.analyze_audio(tmp_path, request, status)
