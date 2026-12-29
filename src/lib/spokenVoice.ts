@@ -41,7 +41,8 @@ function mouth(note: NoteEvent) {
  * Fixed-rate generation also keeps real-time and offline renders in sync. */
 export function speakRhythm(note: NoteEvent, gate: number): Float32Array {
   const joined = joinedVowels(note.lyric ?? '');
-  const length = Math.max(0, Math.floor(Math.min(joined ? .78 : .42, gate * .985) * SPEECH_RATE));
+  const air = note.vocalDelivery === 'spoken' && note.unvoicedPickup === true;
+  const length = Math.max(0, Math.floor(Math.min(air ? .18 : joined ? .78 : .42, gate * .985) * SPEECH_RATE));
   const wave = new Float32Array(length);
   if (length < 3) return wave;
   const { from, to, open, close } = mouth(note);
@@ -65,7 +66,7 @@ export function speakRhythm(note: NoteEvent, gate: number): Float32Array {
       phase--;
     }
     const pulse = phase < .5 ? Math.sin(phase * 4 * Math.PI) : 0;
-    body[i] = pulse * (.51 - .32 * u) + random() * (.15 + .23 * u * u);
+    body[i] = air ? random() * (.45 - .3 * u) : pulse * (.51 - .32 * u) + random() * (.15 + .23 * u * u);
   }
   function resonance(frequency: number, width: number, gain: number, start?: number, band?: number) {
     const burst = start === undefined;
@@ -104,7 +105,7 @@ export function speakRhythm(note: NoteEvent, gate: number): Float32Array {
     wave[i] *= Math.min(1, i / 108, t * 16, 4.6 * (1 - t)) * (1 - .43 * t);
     power += wave[i] * wave[i];
   }
-  const scale = .05 / Math.sqrt(Math.max(power / length, 1e-8));
+  const scale = (air ? .025 : .05) / Math.sqrt(Math.max(power / length, 1e-8));
   for (let i = 0; i < length; i++) wave[i] *= scale;
   return wave;
 }

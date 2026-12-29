@@ -179,7 +179,7 @@ def _clusters(words):
     return [tuple(c) for peers in groups.values() for c in peers]
 
 
-def _attacks(notes, timing):
+def _attacks(notes, timing, pickups=frozenset()):
     count = Counter(n.get('id') for n in notes if isinstance(n.get('id'), str))
     clock = {}
     for row in timing:
@@ -201,7 +201,7 @@ def _attacks(notes, timing):
         writable = (
             type(note.get('midi')) is int
             and 0 <= note['midi'] <= 127
-            and note.get('vocalDelivery') != 'spoken'
+            and (note.get('vocalDelivery') != 'spoken' or note_id in pickups)
             and not note.get('lyric')
             and note_id not in tied
         )
@@ -487,22 +487,95 @@ def _close_word_gaps(matches, attacks, streams):
     return out + [matches[-1]]
 
 
+def _phrase_groups(clusters, attacks, onsets):
+    """Recover a misplaced internal word boundary, never a missing syllable.
+
+    After silence, two consecutive unsplit words can be one attack short
+    and one over. Require the same channels to hear the whole expression
+    and an uninterrupted run with exactly one attack per unit.
+    """
+    groups = sorted((g for g in clusters if len(g) >= 2), key=lambda g: g[0].start)
+    for left, right in zip(groups, groups[1:]):
+        count = len(left[0].units)
+        if (min(count, len(right[0].units)) < 2 or any(w.clocks for w in left+right)):
+            continue
+        pairs = [(a, b) for a in left for b in right
+                 if a.channel == b.channel and a.line == b.line and abs(a.end-b.start) < .08]
+        if len(pairs) < 2:
+            continue
+        start = median(a.start for a, _ in pairs)
+        edge = median(b.start for _, b in pairs)
+        stop = median(b.end for _, b in pairs)
+        i = bisect_left(onsets, start-.1)
+        j = bisect_left(onsets, stop-.035)
+        if (j-i != count+len(right[0].units) or (i and onsets[i]-attacks[i-1].end < .25)
+                or abs(onsets[i+count-1]-edge) > .08 or not 0 < onsets[i+count]-edge < .35
+                or any(abs(b.start-a.end) > .09 for a, b in zip(attacks[i:j-1], attacks[i+1:j]))):
+            continue
+        yield tuple(Word(a.channel, a.line, a.units+b.units, max(a.start, onsets[i]), b.end,
+                         min(a.probability, b.probability), a.clean and b.clean) for a, b in pairs)
+
+
+def _after_breath(placed, attacks):
+    """A long ASR word can start on the last vowel *before* a breath.
+
+    Only move an unsplit group if the following word also has another
+    supported attack in its own window. Explicit syllable times win.
+    """
+    rows = [row for m in placed for row in m.rows]
+    pos = 0
+    for current, following in zip(placed, placed[1:]):
+        pos += len(current.rows)
+        if (len(current.rows) < 2 or current.rows[0]['basis'] != 'note-within-asr-word'
+                or len(following.rows) != 1 or following.rows[0]['basis'] != 'asr-word'
+                or min(len(current.words), len(following.words)) < 2
+                or following.indices[0] != current.indices[-1]+1):
+            continue
+        i, j = current.indices[0], following.indices[0]+1
+        if (not i or j >= len(attacks) or not attacks[j].writable
+                or (pos+1 < len(rows) and rows[pos+1]['onset'] <= attacks[j].start)):
+            continue
+        old = attacks[i]
+        new = attacks[i+1:j+1]
+        word = following.rows[0]
+        if (old.start-attacks[i-1].end > .08 or new[0].start-old.end < .24
+                or new[0].score_start-old.score_start < old.end-old.start+.12
+                or not word['start'] <= new[-1].start <= word['end']-.08
+                or any(not -.001 <= b.start-a.end <= .1 or b.score_start <= a.score_start
+                       for a, b in zip(new, new[1:]))):
+            continue
+        start = pos-len(current.rows)
+        rows[start:pos+1] = [dict(r, noteId=a.id, onset=a.start, start=a.start, end=a.end,
+                                  basis='after-breath') for r, a in zip(rows[start:pos+1], new)]
+    return rows
+
+
 def align_words(notes: list[dict], timing: list[dict], streams: dict[str, dict]) -> list[dict]:
     """Return monotonic annotations without changing the score, timing or ASR."""
     if not notes or not streams or not timing:
         return []
-    attacks = _attacks(notes, timing)
+    # An isolated aspirated pickup still carries a word. Only make its
+    # text eligible when all three channels can confirm a single unit.
+    pickups = {n['id'] for n in notes
+               if len(streams) == 3 and n.get('id') and n.get('origin') == 'transcribed'
+               and n.get('vocalDelivery') == 'spoken' and n.get('unvoicedPickup') is True
+               and not n.get('lyric') and not n.get('locked')}
+    attacks = _attacks(notes, timing, pickups)
     onsets = [a.start for a in attacks]
     clusters = _clusters(w for w in _words(streams) if w.probability >= 0.54)
+    clusters.extend(list(_phrase_groups(clusters, attacks, onsets)))
     matched = [
         m
         for words in clusters
         if len(words) > 1 or words[0].probability >= 0.97
         for m in _match(words, attacks, onsets)
+        if not any(r['noteId'] in pickups for r in m.rows)
+        or (len(m.rows) == 1 and len(m.words) == 3 and m.rows[0]['probability'] >= .95)
     ]
     agreed = list(_filter_competition([m for m in matched if len(m.words) >= 2]))
     trusted = _best_path(agreed, attacks)
     singles = [m for m in matched if len(m.words) == 1 and _strong_single(m, trusted, attacks)]
     candidates = _best_path(list(_filter_competition(agreed + singles)), attacks)
     placed = _close_word_gaps(candidates, attacks, streams)
-    return [row for match in placed for row in match.rows]
+    return [row for row in _after_breath(placed, attacks) if row['noteId'] not in pickups
+            or (row['basis'] == 'asr-word' and row['support'] == 3 and row['probability'] >= .95)]

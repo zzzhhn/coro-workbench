@@ -354,6 +354,9 @@ def refine_attacks(directory, project, audit):
     slurred = {n['slurTo'] for n in notes if n.get('slurTo')}
     protected.update(a.get('vowelFrom') for a in clock.values())
     for k, data in analysis.items():
+        if k == 'independentVocals' and isinstance(data, dict):
+            # Optional arrangement cues must never veto a better lead reading.
+            data = {key: value for key, value in data.items() if key != 'stackedTurns'}
         if k not in ('leadEventAnchors', 'sungWords', 'leadOnsetPreview'):
             protected.update(ids.intersection(_references(data)))
     plain = {n['id'] for n in notes if n['id'] not in protected and n['id'] in clock
@@ -425,6 +428,11 @@ def refine_attacks(directory, project, audit):
         if a:
             timing.append(a)
     updated = {**analysis, 'leadEventAnchors': {**anchors, 'notes': timing}}
+    layers = analysis.get('independentVocals')
+    if isinstance(layers, dict) and layers.get('stackedTurns'):
+        touched = echoes.keys() | changed.keys() | releases.keys() | graces.keys()
+        updated['independentVocals'] = {**layers, 'stackedTurns': [
+            turn for turn in layers['stackedTurns'] if touched.isdisjoint(_references(turn))]}
     if words and changed:
         updated['sungWords'] = {**words, 'words': [
             {**w, 'midi': changed[w['noteId']]['midi'], 'duration': changed[w['noteId']]['duration']} if w['noteId'] in changed else w

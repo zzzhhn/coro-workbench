@@ -4,8 +4,8 @@ import { recordingChoir } from '../src/lib/recordingChoir';
 import { recommendDraft } from '../src/lib/arrangementAdvisor';
 import { generateArrangementVersion, generateRecommendedVersion } from '../src/lib/arrangementVersions';
 import { validateProject } from '../src/lib/music';
-import { backingPickup, repeatedHarmony } from '../src/lib/recordingFigure';
-import { pulsePass, releaseTurn, writePulseChoir } from '../src/lib/recordingPulse';
+import { backingPickup, repeatedHarmony, stackedHarmony } from '../src/lib/recordingFigure';
+import { pulsePass, releaseTurn, sustainedUnison, writePulseChoir } from '../src/lib/recordingPulse';
 import { inspectArrangement } from '../src/lib/arrange';
 
 it('assigns a measured turnaround only while the same backing anchor and lead gap survive', () => {
@@ -113,6 +113,47 @@ function vamp(shift = 0, slots = [1, 4]) {
   };
   return p;
 }
+
+it.each([0, 2])('reserves a one-off descant only for a measured lower line and a current lead (%i)', (shift) => {
+  const p = vamp(shift);
+  const [lead, guide] = p.parts;
+  const cell = lead.notes.filter(n => n.start >= 24 && n.start < 28);
+  cell.forEach((n, i) => n.midi = [61, 63, 65][i] + shift);
+  const a = p.source.analysis!;
+  const lower = cell.map(({ start, duration }, i) => ({
+    start, duration, midi: [58, 59, 60][i] + shift, observed: true,
+  }));
+  a.backingPhrases = { version: 'sung-phrases-1', partId: lead.id,
+    phrases: [{ kind: 'parallel', anchors: structuredClone(cell), notes: lower }] };
+  const notes = cell.map(({ start, duration, id }, i) => ({
+    start, duration, id: 'stack-' + id, midi: [65, 67, 67][i] + shift,
+    sourceStartMs: Math.round(start*60000/p.tempo), sourceEndMs: Math.round((start+duration)*60000/p.tempo),
+    supportFrames: 4, independentFrames: 3,
+  }));
+  a.independentVocals!.stackedTurns = [{ notes, anchors: structuredClone(cell), backingAnchors: [] }];
+  const read = () => stackedHarmony(p, lead);
+  const arrange = () => generateRecommendedVersion(p, recommendDraft(p, lead)).project.parts
+    .find(v => v.id === 'voice-s2')!.notes.filter(n => n.id.startsWith('pulse-stack-'));
+  const before = structuredClone(p);
+  expect(read()[0].map(n => n.duration)).toEqual([.5, 1.5]);
+  expect(arrange().map(n => n.midi)).toEqual([65 + shift, 67 + shift]);
+  expect(p).toEqual(before);
+  const repeated = a.independentVocals!.stackedTurns[0].notes[2];
+  repeated.reattack = true;
+  expect(arrange().map(n => n.midi)).toEqual([65 + shift, 67 + shift, 67 + shift]);
+  delete repeated.reattack;
+  lower[0].observed = lower[1].observed = false;
+  expect(read()).toEqual([]);
+  lower[0].observed = lower[1].observed = true;
+  notes[0].independentFrames = 0;
+  expect(read()).toEqual([]);
+  notes[0].independentFrames = 3;
+  guide.muted = true;
+  expect(arrange()).toEqual([]);
+  guide.muted = false;
+  cell[0].midi = 63 + shift;
+  expect(read()).toEqual([]);
+});
 
 it('sustains across the last barline from the measured accent only under a continuing chord', () => {
   const p = vamp();
@@ -310,6 +351,36 @@ it('keeps passing responses distinct from sustained, edited and chromatic crossi
   moving.duration = 0.5;
   moving.origin = 'manual';
   expect(issues()).toHaveLength(1);
+});
+
+it('keeps a pad through separate passing tones but yields to a continuous unison', () => {
+  const tone = (start: number) => ({ id: 't-' + start, midi: 64, start, duration: .5, velocity: .7 });
+  const pair = [tone(2), tone(1)];
+  expect(sustainedUnison(pair, 64, 0, 4)).toBeUndefined();
+  expect(sustainedUnison([...pair, { ...tone(1.5), vocalDelivery: 'spoken' }], 64, 0, 4)).toBeUndefined();
+  expect(sustainedUnison([...pair, tone(1.5)], 64, 0, 4)).toEqual({ start: 1, end: 2.5 });
+  expect(sustainedUnison([...pair, tone(1.5)], 64, 2, 3)).toBeUndefined();
+  expect(sustainedUnison([tone(4), tone(4.5), ...pair], 64, 0, 4.75)).toEqual({ start: 4, end: 4.75 });
+  expect(pair[0].start).toBe(2);
+});
+
+it.each([0, 1])('keeps a tenor below a low alto during a divided answer (%i)', (shift) => {
+  const source = vamp(shift);
+  const { project } = generateRecommendedVersion(source, recommendDraft(source, source.parts[0]));
+  const notes = (id: string) => project.parts.find(v => v.id === id)!.notes;
+  for (const n of project.parts.find(v => v.role === 'lead')!.notes) {
+    if (n.start >= 24 && n.start < 28) n.midi = 63 + shift;
+  }
+  const reply = project.parts.find(v => v.id === 'voice-s2')!;
+  reply.notes = [0, 1, 2.5].map((offset, j) => ({
+    start: 24 + offset, duration: .5, midi: [70, 72, 70][j] + shift, velocity: .65,
+    id: 'answer-' + j, sourceRef: 'test-' + j, origin: 'arranged', vocalTask: 'upper-answer',
+  }));
+  expect(writePulseChoir(source, project)).toBe(true);
+  for (const beat of [25, 26.5]) {
+    const pitch = (id: string) => notes(id).find(n => n.start <= beat && n.start + n.duration > beat)!.midi!;
+    expect(pitch('voice-t2')).toBeLessThan(pitch('voice-a2'));
+  }
 });
 
 it('opens space only for a real handoff and treats an explicit alto ceiling as absolute', () => {

@@ -90,3 +90,81 @@ def upper_turns(melody, guides, tracks, contours, origin, beat, floor, check):
                         supportFrames=len(body), independentFrames=apart))
     flush()
     return groups
+
+
+def stacked_turns(melody, tracks, origin, beat, floor, scale, check):
+    """Look above a sung line when the monophonic guide may follow a lower part.
+
+    Stay on the singer's attacks. Require both a separate fundamental and
+    partial in the backing and unsplit vocals. Never interpolate a missing
+    attack, or infer an upper pitch from the chord or the interval alone.
+    """
+    names = ('lead', 'vocals', 'backing', 'original', 'instrument')
+    if not scale or not all(k in tracks for k in names):
+        return []
+    lead, vocals, backing, mix, instruments = (tracks[k] for k in names)
+    if any(tracks[k].shape != (len(lead), TOP-BASE+1) for k in names):
+        return []
+    groups, run = [], []
+
+    def flush():
+        if (len(run) >= 3 and len({n['midi'] for n in run}) >= 2
+                and sum(n['independentFrames'] for n in run) >= 6):
+            groups.append(run.copy())
+        run.clear()
+
+    for index, n in enumerate(melody):
+        if index % 64 == 0:
+            check()
+        pitch, start, length = n['midi'], n['start'], n['duration']
+        if (n.get('origin') != 'transcribed' or n.get('vocalDelivery') or not BASE <= pitch <= TOP
+                or start*4 % 1 or length*4 % 1 or not .25 <= length <= 2):
+            flush()
+            continue
+        stop = start+length
+        a = max(0, round((origin+start*beat+min(.06, length*beat*.24))*FPS))
+        b = min(len(lead), round((origin+stop*beat)*FPS))
+        if b-a < 2:
+            continue
+        lead_live = (lead[a:b, pitch-BASE] > floor) & (vocals[a:b, pitch-BASE] > floor)
+        best = None
+        for m in range(max(BASE+12, pitch+2), min(pitch+10, TOP-11)):
+            if m % 12 not in scale:
+                continue
+            i = m-BASE
+            u = backing[a:b, i]
+            mask = (lead_live & (u > .75*floor) & (u > 1.2*lead[a:b, i])
+                    & (u > 1.4*backing[a:b, i-12]) & (mix[a:b, i] > .55*floor)
+                    & (vocals[a:b, i] > .6*floor) & (u > instruments[a:b, i]))
+            support = int(mask.sum())
+            if support < max(2, .4*(b-a)):
+                continue
+            partial = backing[a:b, i+12]
+            independent = int((mask & (partial > .6*floor) & (vocals[a:b, i+12] > .5*floor)).sum())
+            strength = np.sqrt(u[mask].sum()*partial[mask].sum())/(b-a)
+            if independent >= 2 and strength >= floor and (not best or strength > best[0]):
+                best = strength, m, support, independent
+        if not best:
+            continue
+        _, m, support, independent = best
+        if run and (not 0 <= start-run[-1]['start']-run[-1]['duration'] <= .5
+                    or abs(m-run[-1]['midi']) > 5 or stop-run[0]['start'] > 8):
+            flush()
+        note = dict(id='stack-'+n['id'], midi=m, start=start, duration=length,
+                    sourceStartMs=a*1000//FPS, sourceEndMs=b*1000//FPS,
+                    supportFrames=support, independentFrames=independent)
+        # A fresh syllable below a held vowel isn't another soprano attack.
+        # Split a repeated pitch only on a release and return in both stems.
+        if run and run[-1]['midi'] == m and start == run[-1]['start']+run[-1]['duration']:
+            boundary = round((origin+start*beat)*FPS)
+            def separated(bank):
+                span = bank[max(0, boundary-3):boundary+3, m-BASE]
+                if len(span) != 6:
+                    return False
+                shoulder = min(max(span[:2]), max(span[-2:]))
+                return shoulder > 2*floor and min(span[2:4]) < .5*shoulder
+            if separated(backing) and separated(vocals):
+                note['reattack'] = True
+        run.append(note)
+    flush()
+    return groups

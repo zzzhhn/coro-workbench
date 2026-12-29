@@ -34,6 +34,17 @@ def voices(tmp_path, repeats=(1., .65, .35), lead_repeats=False, different=False
         sf.write(tmp_path / f'stem-{f}.wav', x, 8000)
 
 
+def test_optional_arrangement_cue_cannot_protect_an_echo(tmp_path):
+    voices(tmp_path)
+    p = project([57, 57, 57, 58], [.5, 1.5, 2.5, 3.5])
+    cues = [{'anchors': [{'id': key}]} for key in ('n0', 'n2')]
+    p['source']['analysis']['independentVocals'] = {'stackedTurns': cues}
+    result = refine_attacks(tmp_path, p, [])
+    assert [n['id'] for n in result['parts'][0]['notes']] == ['n0', 'n3']
+    assert result['source']['analysis']['independentVocals']['stackedTurns'] == cues[:1]
+    assert len(cues) == 2
+
+
 def test_rejects_only_the_quiet_echo_train(tmp_path):
     voices(tmp_path)
     p = project([57, 57, 57, 58], [.5, 1.5, 2.5, 3.5])

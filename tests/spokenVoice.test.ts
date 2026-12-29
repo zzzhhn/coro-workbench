@@ -6,6 +6,15 @@ const rms = (samples: Float32Array) =>
   Math.sqrt(samples.reduce((sum, x) => sum + x * x, 0) / samples.length);
 
 describe('pop rhythm cues', () => {
+  it('keeps an unvoiced consonant short and soft without suppressing ordinary speech', () => {
+    const pickup = { ...note, unvoicedPickup: true };
+    const air = speakRhythm(pickup, .35);
+    expect(air.length).toBeLessThan(.2 * SPEECH_RATE);
+    expect(rms(air)).toBeGreaterThan(.01);
+    expect(rms(air)).toBeLessThan(.65 * rms(speakRhythm(note, .35)));
+    expect(air).toEqual(speakRhythm({ ...pickup, midi: 73 }, .35));
+    expect(speakRhythm({ ...pickup, vocalDelivery: undefined }, .35)).toEqual(speakRhythm(note, .35));
+  });
   it('moves through the glide of a joined vowel in one unpitched breath, without a second attack', () => {
     for (const [start, lyric] of [['eh', 'eh-weh'], ['ah', 'ah-yah'], ['oh', 'oh-wa']]) {
       const single = speakRhythm({ ...note, lyric: start }, .28);

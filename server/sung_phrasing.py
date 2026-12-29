@@ -16,7 +16,7 @@ import numpy as np
 from . import sung_edges, vocal_grid
 from .lead_recovery import _rows
 
-VERSION = 'sung-phrasing-7'
+VERSION = 'sung-phrasing-8'
 
 
 def _end(n):
@@ -73,6 +73,19 @@ def _late_landing(field, prev, a, b, timing, protected):
             and np.max(abs(field.core[:2, j:j + 2] - pitches)) < .6)
 
 
+def _sung_pickup(field, a, b, after):
+    """A neighbour and its return can start within one decoder event."""
+    j = round(4*a['start'])
+    if (a['duration'] != .25 or a['start']*4 != j or j < 0 or j+1 >= len(field.t)
+            or abs(a['midi']-b['midi']) < 2 or min(field.activity[:2, j]) < 10
+            or after.get('vocalDelivery') or _end(b) != after['start'] or after['midi'] != a['midi']):
+        return False
+    # A new attack and two plateaus must be audible on *both* contours.
+    # Do not keep the unstable start of a scoop or a carry from the last word.
+    target = np.array([a['midi'], b['midi']])[:, None]
+    return np.min(np.mean(abs(field.voiced[:2, j:j+2]-target) < .65, axis=2)) >= .7
+
+
 def _landing(notes, timing, moves, field=None, *, steady=False, protected=()):
     """Use the landing for a two-plateau pickup within one decoded vowel.
 
@@ -105,6 +118,13 @@ def _landing(notes, timing, moves, field=None, *, steady=False, protected=()):
             or (not returns and a['duration'] > 0.25)
             or y['sourceEndSeconds'] - y['sourceStartSeconds'] < 0.21
             or x['sourceEndSeconds'] - x['sourceStartSeconds'] > (0.26 if returns else 0.23)
+            # A rapidly scooped consonant is still a single written note.
+            # Use seconds as well as the grid so a short, fast cell doesn't
+            # qualify just because the singer filled that entire cell.
+            or (steady and field is not None and i+1 < len(notes) and len(x['sourceIds']) == 1
+                and x['sourceEndSeconds']-x['sourceStartSeconds'] >= .15
+                and (len(result) == 1 or _end(result[-2]) < a['start'])
+                and _sung_pickup(field, a, b, notes[i+1]))
             or i + 1 < len(notes)
             and b['duration'] <= 0.25
             and _end(b) == notes[i + 1]['start']
@@ -1153,15 +1173,30 @@ def _echo_turns(field, notes, clock, moves):
 def _low_asides(field, notes, linked):
     """Isolated low interjections can map to one nominal note on a slide.
 
-    Keep the pitch for undo. Require more than one unsettled gesture,
-    separated by air and well outside the sustained singing register.
+    Keep the pitch for undo. Distinguish a noisy pickup on the next
+    vowel from two low spoken gestures separated by air.
     """
     body = [n['midi'] for n in notes if not n.get('vocalDelivery') and n['duration'] >= .5]
     if len(body) < 20:
-        return set()
+        return set(), set()
     floor = np.percentile(body, 10) - 6
-    marked = set()
+    marked, air = set(), set()
     for i, (a, b) in enumerate(zip(notes, notes[1:])):
+        # A single aspirated pickup may get a low nominal pitch on both
+        # decoders. Missing pitch alone isn't speech: require an audible
+        # attack, a mostly unvoiced gap, then a clear new sung onset.
+        if (a['midi'] <= floor and b['midi']-a['midi'] >= 7 and a['id'] not in linked
+                and not a.get('vocalDelivery') and not b.get('vocalDelivery')
+                and i and a['start']-_end(notes[i-1]) >= 1 and _end(a) == b['start']
+                and a['duration'] in (.25, .5) and a['start']*4 % 1 == 0):
+            start, stop = round(a['start']*4), round(b['start']*4)
+            if (0 <= start < stop < len(field.t) and np.min(field.activity[:2, [start, stop]]) > 10
+                    and max(abs(field.raw[:2, start]-a['midi'])) < .6
+                    and np.min(np.mean(abs(field.voiced[:2, stop]-b['midi']) < .75, axis=1)) > .6):
+                curve = field.voiced[:2, start:stop].reshape(2, -1)
+                if (not np.any(abs(curve-a['midi']) < 1) and np.mean(curve[1] > 0) < .25
+                        and np.mean(curve[0] > 0) < .5):
+                    air.add(a['id'])
         if (max(a['midi'], b['midi']) > floor or abs(a['midi']-b['midi']) > 2
                 or not .5 <= b['start']-_end(a) <= 3
                 or (i and a['start']-_end(notes[i-1]) < 1)
@@ -1185,7 +1220,7 @@ def _low_asides(field, notes, linked):
                 break
         else:
             marked.update((a['id'], b['id']))
-    return marked
+    return marked | air, air
 
 
 def _stressed_pitch(field, i, left, n, right, row):
@@ -1271,7 +1306,7 @@ def articulate(field, notes, clock, report, isolated):
     # foreground-only vote below would follow the ad lib back again.
     recovered = report.get('phraseRecovery', {}).get('events', [])
     linked.update(e['noteId'] for e in recovered if e.get('pairedAttack'))
-    asides = _low_asides(field, notes, linked | {e['noteId'] for e in recovered})
+    asides, air = _low_asides(field, notes, linked | {e['noteId'] for e in recovered})
     scale = _common(notes)
     protected = asides | {e['noteId'] for e in recovered}
     revised = _landing([r['note'] for r in line], timing, moves, field, steady=True, protected=protected)
@@ -1285,6 +1320,8 @@ def articulate(field, notes, clock, report, isolated):
         key = n['id']
         if key in asides:
             spoken = dict(n, vocalDelivery='spoken')
+            if key in air:
+                spoken['unvoicedPickup'] = True
             moves.append(dict(kind='unpitched-aside', notes=[n], times=[timing[key]], after=spoken))
             out.append(spoken)
             continue
@@ -1431,6 +1468,16 @@ def articulate(field, notes, clock, report, isolated):
             and min(field.curve[:2, i - 1, 5] - field.curve[:2, i, 5]) >= 4
         )
         pulse = _repeated_pulse(out, n)
+        # Two soft syllables just after a breath can lead into a louder
+        # bend. Count independent decoder onsets, not the slur's two heads.
+        if (connected and run and i > 0 and t*4 == i and prev['duration'] == n['duration'] == .25
+                and prev['midi'] == m == after['midi'] and after.get('slurTo')
+                and (len(out) == 1 or prev['start']-_end(out[-2]) >= .5)
+                and x['sourceIds'] and y['sourceIds'] and set(x['sourceIds']).isdisjoint(y['sourceIds'])
+                and np.max(abs(field.raw[:2, i-1:i+1]-m)) < .55
+                and np.min(field.novel[:2, i]) > 2
+                and np.max(abs(field.core[:2, i-1:i+1]-m)) < .65):
+            pulse = True
         micro = min(n['duration'], prev['duration']) < 0.25
         quiet = attack < 8 and (
             novelty < 4

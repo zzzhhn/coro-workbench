@@ -48,6 +48,75 @@ def single_voice(line):
     return field, notes, clock
 
 
+@pytest.mark.parametrize('issue', ['none', 'no-return', 'scoop', 'continuation', 'fast'])
+def test_two_independent_centres_on_a_return_after_a_breath(issue):
+    from server.sung_phrasing import _landing
+    field, notes, clock = single_voice([(62, 0, 1 if issue == 'continuation' else .5),
+                                        (60, 1, .25), (63, 1.25, .5), (60, 1.75, .5)])
+    notes[1]['slurTo'] = notes[2]['id'] = clock[2]['noteId'] = 'n-1-turn'
+    clock[2]['sourceIds'] = ['n-1']
+    if issue == 'no-return':
+        notes[3]['midi'] = 65
+    if issue == 'scoop':
+        field.voiced[1, 4] = np.linspace(60, 63, 14)
+    if issue == 'fast':
+        clock[1]['sourceStartSeconds'] = clock[1]['sourceEndSeconds']-.12
+    result = _landing(notes, {n['noteId']: n for n in clock}, [], field, steady=True)
+    assert len(result) == (4 if issue == 'none' else 3)
+
+
+@pytest.mark.parametrize('issue', ['none', 'vowel', 'locked', 'weak'])
+def test_noise_before_a_sung_onset_keeps_its_clock_without_a_false_low_note(issue):
+    from server.sung_phrasing import _low_asides
+    f, notes, ts = single_voice([(64, 0, .5), (48, 2, .5)] + [(60, 2.5+j*.5, .5) for j in range(20)])
+    f.raw[:2, 8] = 48
+    f.voiced[:2, 8:10] = 0
+    if issue == 'vowel':
+        f.voiced[1, 8, :4] = 48
+    if issue == 'weak':
+        f.activity[1, 8] = 1
+    protected = {'n-1'} if issue == 'locked' else set()
+    expected = {'n-1'} if issue == 'none' else set()
+    assert _low_asides(f, notes, protected) == (expected, expected)
+    if expected:
+        out, clock, _ = articulate(f, notes, ts, {}, ([], []))
+        assert out[1] == dict(notes[1], vocalDelivery='spoken', unvoicedPickup=True)
+        assert clock[1] == ts[1]
+
+
+@pytest.mark.parametrize('issue', ['none', 'one-channel', 'no-breath', 'second-vowel'])
+def test_a_neighbour_can_release_before_the_next_attack(issue):
+    from server.vocal_articulation import _releases
+    field, _, _ = single_voice([(59, 0, .5), (61, .5, .5), (59, 1, .5)])
+    field.raw[:2, 2] = 61
+    field.voiced[:2, 2, :5] = 59
+    field.voiced[:2, 3] = 0
+    if issue == 'one-channel':
+        field.voiced[1, 2] = 59
+    if issue == 'no-breath':
+        field.voiced[1, 3] = 61
+    if issue == 'second-vowel':
+        field.raw[1, 3] = 61
+    line = [SimpleNamespace(start=i*2, end=i*2+2, midi=p, reason='', spoken=False)
+            for i, p in enumerate([59, 61, 59])]
+    _releases(field, SimpleNamespace(ordered=lambda: line))
+    assert line[1].end == (3 if issue == 'none' else 4)
+
+
+@pytest.mark.parametrize('measured', [True, False])
+def test_two_quiet_same_pitch_syllables_before_a_bend_need_two_decoders(measured):
+    field, notes, clock = single_voice([(55, 0, 1), (62, 2, .25), (62, 2.25, .25),
+                                        (62, 2.5, .25), (64, 2.75, .25)])
+    field.raw[:2, 8:10] = 62
+    if not measured:
+        field.raw[1, 9] = 0
+    field.activity[:2, 9] = 4
+    field.novel[:2, 9] = 3
+    notes[3]['slurTo'] = notes[4]['id']
+    out, _, _ = articulate(field, notes, clock, {}, None)
+    assert any(n['id'] == 'n-2' for n in out) == measured
+
+
 def test_recurring_text_pulse_keeps_quiet_last_syllable_before_pitch_change():
     f, notes, clock = single_voice(
         [(64, 0.25 + i / 2, 0.5) for i in range(4)] + [(64, 2.25, 0.25), (65, 2.5, 0.5)]

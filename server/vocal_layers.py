@@ -15,7 +15,7 @@ import soundfile as sf
 from .backing_spectrum import BASE, FPS, TOP, pitch_at
 from .branch_score_review import VERSION as PAIR_VERSION
 from .storage import read_json
-from .upper_turns import upper_turns
+from .upper_turns import stacked_turns, upper_turns
 
 VERSION = 'independent-vocals-1'
 EPS = 1e-5
@@ -646,6 +646,14 @@ def decode(project, pair, tracks, contours, check=lambda: None, *, registers=Non
                               backingAnchors=_anchors(backing['notes'], a, b)))
         if turns:
             result['upperTurns'] = turns
+        from .backing_phrases import _scale
+        stacked = []
+        for line in stacked_turns(melody, tracks, origin, beat, floor, _scale(project.get('key', '')), check):
+            a, b = line[0]['start'], _end(line[-1])
+            stacked.append(dict(notes=line, anchors=_anchors(melody, a, b),
+                                backingAnchors=_anchors(backing['notes'], a, b)))
+        if stacked:
+            result['stackedTurns'] = stacked
     result['withheld'] = dict(+withheld)
     return result
 

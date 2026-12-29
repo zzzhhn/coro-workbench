@@ -54,7 +54,6 @@ export function placeSungWords(
         n.midi == null ||
         n.lyric ||
         n.lyricReading ||
-        n.vocalDelivery === 'spoken' ||
         n.origin !== 'transcribed' ||
         tied.has(n.id) ||
         n.vocalTask
@@ -69,7 +68,9 @@ export function placeSungWords(
         !original ||
         !note ||
         note.origin !== 'transcribed' ||
-        note.vocalDelivery === 'spoken' ||
+        (note.vocalDelivery === 'spoken') !== (word.spoken === true) ||
+        (n.vocalDelivery === 'spoken') !== (word.spoken === true) ||
+        (word.spoken && word.support !== 3) ||
         note.lyric ||
         note.lyricReading ||
         note.midi !== word.midi ||
