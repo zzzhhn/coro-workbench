@@ -142,7 +142,7 @@ def project():
 def test_an_isolated_spoken_pickup_needs_three_matching_channels_and_retains_its_delivery():
     p, t, s = project()
     notes = p['parts'][0]['notes']
-    notes[2].update(vocalDelivery='spoken', duration=.5, start=2.5)
+    notes[2].update(vocalDelivery='spoken', unvoicedPickup=True, duration=.5, start=2.5)
     notes[1]['duration'] = .5
     assert not any(r['noteId'] == '2' for r in local.suggestions(p, UPLOAD, 'vocal', t, s))
     s['analysis'] = deepcopy(s['lead'])
@@ -150,6 +150,8 @@ def test_an_isolated_spoken_pickup_needs_three_matching_channels_and_retains_its
     label = local.with_suggestions(p, rows)['source']['analysis']['sungWords']
     assert next(w for w in label['words'] if w['noteId'] == '2')['spoken']
     assert notes[2]['vocalDelivery'] == 'spoken'
+    del notes[2]['unvoicedPickup']
+    assert not any(r['noteId'] == '2' for r in local.suggestions(p, UPLOAD, 'vocal', t, s))
 
 
 def test_upload_stem_event_binding_and_no_music_changes():

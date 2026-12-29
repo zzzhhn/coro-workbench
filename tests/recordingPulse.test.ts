@@ -353,6 +353,25 @@ it('keeps passing responses distinct from sustained, edited and chromatic crossi
   expect(issues()).toHaveLength(1);
 });
 
+it.each([0, 1])('keeps a tenor below a low alto during a divided answer (%i)', (shift) => {
+  const source = vamp(shift);
+  const { project } = generateRecommendedVersion(source, recommendDraft(source, source.parts[0]));
+  const notes = (id: string) => project.parts.find(v => v.id === id)!.notes;
+  for (const n of project.parts.find(v => v.role === 'lead')!.notes) {
+    if (n.start >= 24 && n.start < 28) n.midi = 63 + shift;
+  }
+  const reply = project.parts.find(v => v.id === 'voice-s2')!;
+  reply.notes = [0, 1, 2.5].map((offset, j) => ({
+    start: 24 + offset, duration: .5, midi: [70, 72, 70][j] + shift, velocity: .65,
+    id: 'answer-' + j, sourceRef: 'test-' + j, origin: 'arranged', vocalTask: 'upper-answer',
+  }));
+  expect(writePulseChoir(source, project)).toBe(true);
+  for (const beat of [25, 26.5]) {
+    const pitch = (id: string) => notes(id).find(n => n.start <= beat && n.start + n.duration > beat)!.midi!;
+    expect(pitch('voice-t2')).toBeLessThan(pitch('voice-a2'));
+  }
+});
+
 it('opens space only for a real handoff and treats an explicit alto ceiling as absolute', () => {
   function write(key: number, limit?: number, handoff = true) {
     const source = vamp(key);

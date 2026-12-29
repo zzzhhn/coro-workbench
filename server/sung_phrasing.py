@@ -1173,14 +1173,14 @@ def _echo_turns(field, notes, clock, moves):
 def _low_asides(field, notes, linked):
     """Isolated low interjections can map to one nominal note on a slide.
 
-    Keep the pitch for undo. Require more than one unsettled gesture,
-    separated by air and well outside the sustained singing register.
+    Keep the pitch for undo. Distinguish a noisy pickup on the next
+    vowel from two low spoken gestures separated by air.
     """
     body = [n['midi'] for n in notes if not n.get('vocalDelivery') and n['duration'] >= .5]
     if len(body) < 20:
-        return set()
+        return set(), set()
     floor = np.percentile(body, 10) - 6
-    marked = set()
+    marked, air = set(), set()
     for i, (a, b) in enumerate(zip(notes, notes[1:])):
         # A single aspirated pickup may get a low nominal pitch on both
         # decoders. Missing pitch alone isn't speech: require an audible
@@ -1196,7 +1196,7 @@ def _low_asides(field, notes, linked):
                 curve = field.voiced[:2, start:stop].reshape(2, -1)
                 if (not np.any(abs(curve-a['midi']) < 1) and np.mean(curve[1] > 0) < .25
                         and np.mean(curve[0] > 0) < .5):
-                    marked.add(a['id'])
+                    air.add(a['id'])
         if (max(a['midi'], b['midi']) > floor or abs(a['midi']-b['midi']) > 2
                 or not .5 <= b['start']-_end(a) <= 3
                 or (i and a['start']-_end(notes[i-1]) < 1)
@@ -1220,7 +1220,7 @@ def _low_asides(field, notes, linked):
                 break
         else:
             marked.update((a['id'], b['id']))
-    return marked
+    return marked | air, air
 
 
 def _stressed_pitch(field, i, left, n, right, row):
@@ -1306,7 +1306,7 @@ def articulate(field, notes, clock, report, isolated):
     # foreground-only vote below would follow the ad lib back again.
     recovered = report.get('phraseRecovery', {}).get('events', [])
     linked.update(e['noteId'] for e in recovered if e.get('pairedAttack'))
-    asides = _low_asides(field, notes, linked | {e['noteId'] for e in recovered})
+    asides, air = _low_asides(field, notes, linked | {e['noteId'] for e in recovered})
     scale = _common(notes)
     protected = asides | {e['noteId'] for e in recovered}
     revised = _landing([r['note'] for r in line], timing, moves, field, steady=True, protected=protected)
@@ -1320,6 +1320,8 @@ def articulate(field, notes, clock, report, isolated):
         key = n['id']
         if key in asides:
             spoken = dict(n, vocalDelivery='spoken')
+            if key in air:
+                spoken['unvoicedPickup'] = True
             moves.append(dict(kind='unpitched-aside', notes=[n], times=[timing[key]], after=spoken))
             out.append(spoken)
             continue

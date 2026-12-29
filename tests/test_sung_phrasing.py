@@ -68,7 +68,7 @@ def test_two_independent_centres_on_a_return_after_a_breath(issue):
 @pytest.mark.parametrize('issue', ['none', 'vowel', 'locked', 'weak'])
 def test_noise_before_a_sung_onset_keeps_its_clock_without_a_false_low_note(issue):
     from server.sung_phrasing import _low_asides
-    f, notes, _ = single_voice([(64, 0, .5), (48, 2, .5)] + [(60, 2.5+j*.5, .5) for j in range(20)])
+    f, notes, ts = single_voice([(64, 0, .5), (48, 2, .5)] + [(60, 2.5+j*.5, .5) for j in range(20)])
     f.raw[:2, 8] = 48
     f.voiced[:2, 8:10] = 0
     if issue == 'vowel':
@@ -76,7 +76,12 @@ def test_noise_before_a_sung_onset_keeps_its_clock_without_a_false_low_note(issu
     if issue == 'weak':
         f.activity[1, 8] = 1
     protected = {'n-1'} if issue == 'locked' else set()
-    assert _low_asides(f, notes, protected) == ({'n-1'} if issue == 'none' else set())
+    expected = {'n-1'} if issue == 'none' else set()
+    assert _low_asides(f, notes, protected) == (expected, expected)
+    if expected:
+        out, clock, _ = articulate(f, notes, ts, {}, ([], []))
+        assert out[1] == dict(notes[1], vocalDelivery='spoken', unvoicedPickup=True)
+        assert clock[1] == ts[1]
 
 
 @pytest.mark.parametrize('issue', ['none', 'one-channel', 'no-breath', 'second-vowel'])

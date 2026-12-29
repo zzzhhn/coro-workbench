@@ -179,7 +179,7 @@ def _clusters(words):
     return [tuple(c) for peers in groups.values() for c in peers]
 
 
-def _attacks(notes, timing):
+def _attacks(notes, timing, pickups=frozenset()):
     count = Counter(n.get('id') for n in notes if isinstance(n.get('id'), str))
     clock = {}
     for row in timing:
@@ -201,7 +201,7 @@ def _attacks(notes, timing):
         writable = (
             type(note.get('midi')) is int
             and 0 <= note['midi'] <= 127
-            and note.get('vocalDelivery') != 'spoken'
+            and (note.get('vocalDelivery') != 'spoken' or note_id in pickups)
             and not note.get('lyric')
             and note_id not in tied
         )
@@ -556,13 +556,11 @@ def align_words(notes: list[dict], timing: list[dict], streams: dict[str, dict])
         return []
     # An isolated aspirated pickup still carries a word. Only make its
     # text eligible when all three channels can confirm a single unit.
-    pickups = {n['id'] for prev, n, nxt in zip(notes, notes[1:], notes[2:])
+    pickups = {n['id'] for n in notes
                if len(streams) == 3 and n.get('id') and n.get('origin') == 'transcribed'
-               and n.get('vocalDelivery') == 'spoken' and n.get('duration', 1) <= .5
-               and not n.get('lyric') and not n.get('locked') and not nxt.get('vocalDelivery')
-               and n['start']-prev['start']-prev['duration'] >= 1
-               and n['start']+n['duration'] == nxt['start']}
-    attacks = _attacks([dict(n, vocalDelivery=None) if n.get('id') in pickups else n for n in notes], timing)
+               and n.get('vocalDelivery') == 'spoken' and n.get('unvoicedPickup') is True
+               and not n.get('lyric') and not n.get('locked')}
+    attacks = _attacks(notes, timing, pickups)
     onsets = [a.start for a in attacks]
     clusters = _clusters(w for w in _words(streams) if w.probability >= 0.54)
     clusters.extend(list(_phrase_groups(clusters, attacks, onsets)))

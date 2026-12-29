@@ -48,6 +48,8 @@ export interface NoteEvent {
   /** A spoken attack has rhythm and text but no pitch target. midi retains
    * the reversible pitch proposal. null is reserved for a genuine rest. */
   vocalDelivery?: 'spoken';
+  /** The recording had an unvoiced consonant before a sung onset. Only affects spoken playback. */
+  unvoicedPickup?: boolean;
   writtenPitch?: WrittenPitch;
   /** Last pitch of a manually converted rest, restored when it becomes a note. */
   restMidi?: number;

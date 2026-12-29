@@ -953,7 +953,10 @@ function revoice(
             ...peers.map(({ n, h }) =>
               desks[h] !== i && !responses[h].includes(n) && pc(n.midi) === pc(m)
                 ? n.midi === m
-                  ? 4
+                  // With a high reply the lower alto can already be on the
+                  // tenor target. Prefer another chord tone over a sustained
+                  // three-singer unison. Keep pickups and the cadence free.
+                  ? 4 + (divided && i === 2 && desks[h] === 1 && !finish ? 8 * Math.min(1, overlap(n, at, stop)) : 0)
                   : 2
                 : 0,
             ),
