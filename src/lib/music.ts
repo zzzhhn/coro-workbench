@@ -5,6 +5,7 @@ import { frozenFormPlan } from './auditionPlan';
 import { arrangementMethods, validEnsemble, validRecordingIntro, validWrittenSections } from './arrangementEngines';
 import * as ToneMidi from '@tonejs/midi';
 import { normalizeMidiNotation, projectArrangementNotation } from './midiNotation';
+import { writtenGroove } from './sungGrid';
 import { musicXmlKind, parseChord, withoutSlashBass } from './chordSymbols';
 import type { Midi as MidiType } from '@tonejs/midi';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
@@ -950,7 +951,10 @@ export function toAbc(
   const measuredParts = new Map<string, Map<string, NoteEvent>>();
   project.parts.forEach((part, i) => {
     const original = rawProject.parts[i];
-    if (part !== original) measuredParts.set(part.id, new Map(original.notes.map(note => [note.id, note])));
+    // MIDI imports keep their performance timing. An audio arrangement's
+    // sung grid is shared with score playback, including seek and highlights.
+    if (part !== original && rawProject.source.kind !== 'audio')
+      measuredParts.set(part.id, new Map(original.notes.map(note => [note.id, note])));
   });
   const { start: firstMeasure, end: lastMeasure } = layout.measureRange ?? {
     start: 1,
@@ -2773,6 +2777,7 @@ function decodeMidiText(text: string): string {
 
 export function toMidi(project: ScoreProject, partIds?: string[]): Uint8Array {
   assertValid(project);
+  project = writtenGroove(project);
   const parts = project.parts.filter((part) => !partIds || partIds.includes(part.id));
   if (!parts.length) throw new Error('请至少选择一个声部。');
   if (parts.filter((part) => part.role !== 'percussion').length > 15)

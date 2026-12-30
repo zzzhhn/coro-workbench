@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { createServer } from 'vite';
+import { loadAuditionNotationAudit } from './audit-audition-notation.mjs';
 import { backendMismatch, corePorts, runtimeIdentity } from './runtime.mjs';
 import { frontendIdentity, frontendMismatch, frontendRuntimePath } from './frontend-runtime.mjs';
 
@@ -146,6 +147,20 @@ try {
     );
   }
   const score = fingerprint(project);
+  let rhythm;
+  if (source.source.kind === 'audio' && options.engine !== 'written-choir') {
+    const audit = await loadAuditionNotationAudit(vite);
+    const { report, failures } = audit(project);
+    const counts = ({ counts }) => ({
+      notes: counts['sub-sixteenth-note'] ?? 0,
+      rests: counts['sub-sixteenth-rest'] ?? 0,
+    });
+    const grid = project.arrangement.sungGrid;
+    if (grid !== 'vocal-sixteenth') failures.push({ check: 'missing-vocal-grid' });
+    rhythm = { grid, abc: counts(report.abc), xml: counts(report.xml),
+      failures: failures.length, firstFailure: failures[0] };
+    if (failures.length) process.exitCode = 1;
+  }
   // Read a separately exported result only after generating and sealing this score.
   // A task ID, filename or local storage history cannot steer the arrangement.
   let exportMatches;
@@ -154,6 +169,7 @@ try {
     if (!actual?.arrangement?.options || 'workspace' in actual || validateProject(actual).length)
       throw new Error('请提供工作台单独导出的阿卡贝拉工程 JSON。');
     exportMatches = fingerprint(actual) === score
+      && actual.arrangement.sungGrid === project.arrangement.sungGrid
       && validEnsemble(actual.arrangement.options.ensemble) && sameChoir(actual.arrangement.options.ensemble,ensemble)
       && actual.arrangement.options.engine === project.arrangement.options.engine
       && actual.arrangement.options.vocalWriting === project.arrangement.options.vocalWriting
@@ -197,6 +213,7 @@ try {
         } : {}),
         score,
         exportMatches,
+        rhythm,
         lines: parts.map((p) => ({ role: p.role, events: p.notes.length })),
       },
       null,

@@ -49,6 +49,12 @@ test('check the same recorded material across jobs, and reject a changed exporte
   }
   const first = check(0);
   assert.equal(first.exportMatches, true);
+  assert.deepEqual(first.rhythm, {
+    grid: 'vocal-sixteenth', abc: { notes: 0, rests: 0 }, xml: { notes: 0, rests: 0 }, failures: 0,
+  });
+  delete project.arrangement.sungGrid;
+  assert.equal(check(1).exportMatches, false);
+  project.arrangement.sungGrid = 'vocal-sixteenth';
   const automatic = JSON.parse(execFileSync(process.execPath, ['scripts/arrangement-check.mjs', '--source', input], { encoding:'utf8' }));
   assert.equal(automatic.ensemble.Solo, 1);
   assert.equal(automatic.ensemble.VP, 1);
@@ -185,6 +191,89 @@ test('audition publishing audits timing before staging and preserves older versi
   const cues = JSON.parse(await readFile(path.join(take, 'ensemble-entrances.json'), 'utf8'));
   assert.deepEqual(cues, [{ bar: 2, vpAttacks: [0, 5, 5], attacks: ['second'],
     carried: [lead.id], pickups: [], samePitches: [60], leaps: [] }]);
+});
+
+test('audition publishing rejects short written notes and rests even when both exporters agree', async t => {
+  const folder = mkdtempSync(path.join(tmpdir(), 'coro-rhythm-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const vite = await createServer({
+    configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, watch: null, ws: false },
+  });
+  t.after(() => vite.close());
+  const { recording } = await vite.ssrLoadModule('/tests/fixtures/vocalRecording.ts');
+  const audit = await loadAuditionNotationAudit(vite);
+  const source = recording(120);
+  const project = structuredClone(source);
+  project.measures = 1;
+  project.chords = [];
+  project.parts = [project.parts[2]];
+  project.arrangement = { sungGrid: 'vocal-sixteenth',
+    options: { preset: 'solo-satb', style: 'pop', difficulty: 'medium', percussion: false, transpose: 0 }, report: { warnings: [], changes: [], ranges: [] } };
+  const bass = project.parts[0];
+  const hit = (start, duration, origin = 'arranged') => ({
+    id: 'hit-' + start, start, duration, origin, velocity: .7, midi: 43,
+  });
+  // A 32nd note, a 64th rest, a dotted 32nd, then a 32nd rest.
+  bass.notes = [hit(0, .125), hit(.1875, .1875), hit(.5, .5)];
+  const clean = audit(project);
+  assert.deepEqual(clean.failures, []);
+  for (const format of ['abc', 'xml']) {
+    assert.equal(clean.report[format].counts['sub-sixteenth-note'] ?? 0, 0);
+    assert.equal(clean.report[format].counts['sub-sixteenth-rest'] ?? 0, 0);
+  }
+  // Emulate both renderers and the performance projection accidentally
+  // using the same unquantized schedule. Semantic agreement cannot catch it.
+  const raw = structuredClone(project);
+  delete raw.arrangement.sungGrid;
+  assert.deepEqual(audit(raw).failures, []);
+  const broken = {
+    async ssrLoadModule(id) {
+      const module = await vite.ssrLoadModule(id);
+      if (id === '/src/lib/music.ts') return { ...module, toAbc: () => module.toAbc(raw), toMusicXml: () => module.toMusicXml(raw) };
+      if (id === '/src/lib/midiNotation.ts') return { ...module, projectArrangementNotation: () => raw };
+      return module;
+    },
+  };
+  const { failures } = (await loadAuditionNotationAudit(broken))(project);
+  for (const format of ['abc', 'xml']) {
+    const rows = failures.filter(f => f.format === format && f.part === bass.id && f.measure === 1);
+    assert.ok(rows.some(f => f.check === 'sub-sixteenth-note' && f.written === .125 && f.beat === 1));
+    assert.ok(rows.some(f => f.check === 'sub-sixteenth-rest' && f.written === .0625));
+    assert.ok(rows.some(f => f.check === 'sub-sixteenth-note' && f.written === .1875));
+  }
+  assert.ok(failures.every(f => f.check.startsWith('sub-sixteenth-')));
+  const dir = path.join(folder, 'draft');
+  await assert.rejects(publishScore(broken, dir, source, project, {}), /第 1 小节.*sub-sixteenth/);
+  await assert.rejects(access(dir), { code: 'ENOENT' });
+  bass.notes = bass.notes.map(n => ({ ...n, origin: 'manual' }));
+  assert.deepEqual(audit(project).failures, []);
+
+  // Performed duration is shorter than the written value in a tuplet.
+  bass.notes = [0, 1, 2].map(index => ({
+    ...hit(index / 6, 1 / 6),
+    sourceTuplet: { group: 'triplet', index, count: 3, actual: 3, normal: 2, type: '16th', dots: 0 },
+  }));
+  const triplet = audit(project);
+  assert.deepEqual(triplet.failures, []);
+  for (const format of ['abc', 'xml']) assert.equal(triplet.report[format].allRatios['3:2'], 3);
+
+  // A grace group decorates a regular note. The host's old release
+  // must not force a 32nd or hide a lost grace in either format.
+  bass.notes = [hit(0, 1), hit(1, .125), hit(1.125, .625), hit(2, 1)];
+  bass.notes[1].graceBefore = [45, 47].map(midi => ({ midi, hostMidi: 43, type: 'eighth', slash: true }));
+  const grace = audit(project);
+  assert.deepEqual(grace.failures, []);
+  assert.equal(grace.notation.parts[0].notes[1].duration, .25);
+  assert.equal(grace.report.semantic[0].preparedAbcGraces.expected, 1);
+  const stripped = structuredClone(project);
+  delete stripped.parts[0].notes[1].graceBefore;
+  const lost = await loadAuditionNotationAudit({
+    async ssrLoadModule(id) {
+      const mod = await vite.ssrLoadModule(id);
+      return id === '/src/lib/music.ts' ? { ...mod, toAbc: () => mod.toAbc(stripped), toMusicXml: () => mod.toMusicXml(stripped) } : mod;
+    },
+  });
+  assert.deepEqual(lost(project).failures.map(f => f.check).sort(), ['preparedAbcGraces', 'rawAbcGraces', 'xmlGraces']);
 });
 
 test('notation audit checks spoken rhythms alongside sung notes and kit pitches', async (t) => {

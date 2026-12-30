@@ -1,3 +1,4 @@
+import { writtenVoice } from './sungGrid';
 import { placeSungWords } from './sungWords';
 import { assignGroupResponse, groupMelody } from './groupResponse';
 import { writtenChoirAnswer } from './writtenChoir';
@@ -70,10 +71,13 @@ export function musicalContent(project: ScoreProject) {
   return settingsKey(project.parts.map(p => {
     const index = new Map(p.notes.map((n, i) => [n.id, i]));
     const link = (id?: string) => id === undefined ? undefined : index.get(id) ?? id;
+    // Same recording evidence can yield different sounding placements.
+    const written = writtenVoice(project, p);
     return [p.id, p.program, p.instrument, p.clef,
       p.notes.map(({ id: _id, tieTo, slurTo, ...event }) => ({
         ...event, tieTo: link(tieTo), slurTo: link(slurTo),
-      }))];
+      })),
+      ...(written === p ? [] : [written.notes.map(n => [n.start, n.duration])])];
   }));
 }
 
@@ -202,6 +206,7 @@ export function generateArrangementVersion(source: ScoreProject, options: Arrang
         part.notes = [...base, ...partner].sort((a,b)=>a.start-b.start);
       } else part.notes = restoreNotes(kept, part.notes, relay ? leadRanges : mappedRanges);
     }
+    if (previous.sungGrid === 'vocal-sixteenth') draft.sungGrid = previous.sungGrid;
     draft.locks = mappedRanges.map(({ start, end }) => ({ first: Math.round(start / bar) + 1, last: Math.round(end / bar) }));
     const report = inspectArrangement(next);
     draft.report = { ...report, changes: draft.report.changes };

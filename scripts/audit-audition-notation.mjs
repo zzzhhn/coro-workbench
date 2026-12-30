@@ -186,6 +186,9 @@ function scan(rows, format, measureBeats) {
         if (rests.length >= 3) for (const rest of rests) rest.flags.push('rest-run');
         rests.length = 0;
       }
+      // Judge the printed value, including fragments of ties and rests.
+      // A sixteenth in a triplet sounds shorter but is written as a sixteenth.
+      if (row.written < 0.25 - 1e-6) row.flags.push(`sub-sixteenth-${row.type}`);
       if (row.duration < 1 / 8 - 1e-6) row.flags.push(`short-${row.type}`);
       if (row.duration < 1 / 16 - 1e-6) row.flags.push(`shorter-than-64th-${row.type}`);
       if (row.duration < 1 / 32 - 1e-6) row.flags.push(`shorter-than-128th-${row.type}`);
@@ -274,6 +277,12 @@ const ticks = (events, usePitch = true) => events.map(([midi, start, duration]) 
   ...(usePitch ? [midi] : []), Math.round(start * 960),
   Math.round((start + duration) * 960) - Math.round(start * 960),
 ]);
+const graceGroup = (beat, pitches) => [Math.round(beat * 960), ...pitches];
+function graceGroups(part) {
+  return (part?.notes ?? []).filter(n => n.graceBefore?.length).map(n =>
+    graceGroup(n.start, n.graceBefore.map(g => g.midi + (n.midi != null && g.hostMidi != null ? n.midi - g.hostMidi : 0))));
+}
+
 function abcAudio(tune, abc, percussion) {
   const decoded = new Map();
   const tracks = tune.setUpAudio({ chordsOff: true }).tracks;
@@ -281,9 +290,18 @@ function abcAudio(tune, abc, percussion) {
   // Read the printed x from the parsed ABC, even in a mixed chord. An x on
   // the kit still has a specific GM pitch that must be checked.
   const spoken = new Set();
+  const hosts = new Map();
+  const graces = new Map();
   for (const line of tune.lines) for (const staff of line.staff ?? []) {
     for (const voice of staff.voices) for (const note of voice) {
+      // abcjs steals time from the host in its synthesizer. Recover the
+      // written attack, and check the ordered grace pitches separately.
+      const group = note.midiGraceNotePitches;
       note.midiPitches?.forEach((event, i) => {
+        if (group?.length) hosts.set(event, {
+          stolen: group.reduce((n, g) => n + g.durationInMeasures, 0),
+          pitches: i === 0 ? group.map(g => g.pitch) : undefined,
+        });
         if (note.style === 'x' || note.pitches?.[i]?.style === 'x') spoken.add(event);
       });
     }
@@ -293,13 +311,17 @@ function abcAudio(tune, abc, percussion) {
   for (const [index, track] of tracks.entries()) {
     const part = mapping[index];
     if (!decoded.has(part)) decoded.set(part, []);
+    if (!graces.has(part)) graces.set(part, []);
     for (const event of track) {
-      if (event.cmd !== 'note') continue;
+      if (event.cmd !== 'note' || event.style === 'grace') continue;
+      const { stolen = 0, pitches } = hosts.get(event) ?? {};
+      const attack = (event.start - stolen) * 4;
+      if (pitches) graces.get(part).push(graceGroup(attack, pitches));
       const pitch = !percussion.has(part) && spoken.has(event) ? 'spoken' : event.pitch;
-      decoded.get(part).push([pitch, rounded(event.start * 4), rounded(event.duration * 4)]);
+      decoded.get(part).push([pitch, rounded(attack), rounded((event.duration + stolen) * 4)]);
     }
   }
-  return decoded;
+  return { decoded, graces };
 }
 
 // Use the caller's Vite instance and return the same MusicXML bytes just audited.
@@ -335,8 +357,8 @@ export async function loadAuditionNotationAudit(vite) {
       // Compare sounding attacks, including explicit links that survive XML import.
       // Keep the written comparison separate so a spelling change is still visible.
       const expected = attacks({ notes: connections.tiedPerformanceNotes(written.notes) });
-      const raw = decodedRaw.get(part.id) ?? [];
-      const prepared = decodedRendered.get(part.id) ?? [];
+      const raw = decodedRaw.decoded.get(part.id) ?? [];
+      const prepared = decodedRendered.decoded.get(part.id) ?? [];
       const xmlEvents = attacks({ notes: connections.tiedPerformanceNotes(fromXml.parts[index]?.notes ?? []) });
       // ABC percussion symbols outside the explicit GM map retain their
       // display pitch until prepared. Check their pitch in prepared ABC and XML.
@@ -344,6 +366,9 @@ export async function loadAuditionNotationAudit(vite) {
         expected.every(([midi]) => midi >= 35 && midi <= 81);
       return {
         part: part.id, rawAbcPitchCompared,
+        rawAbcGraces: compare(graceGroups(written), decodedRaw.graces.get(part.id) ?? []),
+        preparedAbcGraces: compare(graceGroups(written), decodedRendered.graces.get(part.id) ?? []),
+        xmlGraces: compare(graceGroups(written), graceGroups(fromXml.parts[index])),
         writtenProjectionVsRaw: compare(attacks(part), attacks(written)),
         rawAbcVsProjection: compare(expected, raw),
         preparedAbcVsProjection: compare(expected, prepared),
@@ -365,7 +390,7 @@ export async function loadAuditionNotationAudit(vite) {
       abcParseWarnings: tune.warnings ?? [], xmlImportWarnings: fromXml.source.warnings ?? [],
       semantic,
     };
-    return { notation, report, xml, failures: notationFailures(report) };
+    return { notation, report, xml, failures: notationFailures(report, project) };
   };
 }
 
@@ -409,8 +434,30 @@ export async function auditAuditionNotation({ manifests, snapshotRef, allowVersi
   }
 }
 
-function notationFailures(score) {
-  const checks = ['rawAbcVsProjectionTicks', 'preparedAbcVsProjectionTicks', 'xmlVsProjectionTicks', 'preparedAbcVsXmlTicks'];
+function rhythmFailures(score, project) {
+  if (project.source.kind !== 'audio' || project.arrangement?.sungGrid !== 'vocal-sixteenth') return [];
+  const bar = wholeBar(project);
+  const failures = [];
+  for (const format of ['abc', 'xml']) {
+    for (const {part, measure, events} of score[format].measures) {
+      const fragments = events.filter(e => e.flags.includes(`sub-sixteenth-${e.type}`));
+      if (!fragments.length) continue;
+      // Intentional manual subdivisions remain in the audit. Only exempt
+      // their local note/rest boundaries, not other parts or whole measures.
+      const manual = project.parts.find(p => p.id === part).notes.filter(n => n.origin === 'manual');
+      for (const {beat, type, duration, written} of fragments) {
+        const start = (measure - 1) * bar + beat - 1;
+        if (manual.some(n => n.start <= start + duration + 1e-6 && n.start + n.duration >= start - 1e-6)) continue;
+        failures.push({check: `sub-sixteenth-${type}`, format, part, measure, beat, written});
+      }
+    }
+  }
+  return failures;
+}
+
+function notationFailures(score, project) {
+  const checks = ['rawAbcVsProjectionTicks', 'preparedAbcVsProjectionTicks', 'xmlVsProjectionTicks', 'preparedAbcVsXmlTicks',
+    'rawAbcGraces', 'preparedAbcGraces', 'xmlGraces'];
   const clocks = [
     ['abc-measure-clock', score.abcClockErrors.length],
     ['xml-measure-clock', score.xmlClockErrors.length],
@@ -420,7 +467,7 @@ function notationFailures(score) {
     const { missing, extra } = part[check];
     return missing || extra ? [{ part: part.part, check, missing, extra }] : [];
   }));
-  return [...clocks, ...notes];
+  return [...clocks, ...notes, ...rhythmFailures(score, project)];
 }
 
 export function summarizeNotation(report) {
@@ -444,7 +491,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === script) {
   if (values.help) {
     console.log('Usage: node scripts/audit-audition-notation.mjs --manifest path/to/manifest.json [--manifest path/to/other.json] --out path/to/report.json [--revision <git-sha>] [--check]');
     console.log('Each manifest lists songs with id, title and versions. Each version has label and a dir containing arrangement.json, relative to the manifest.');
-    console.log('--check exits 1 for measure clock or note-event mismatches. Short values and unusual tuplet ratios are reported for review.');
+    console.log('--check exits 1 for measure clock or note-event mismatches. For new recording arrangements it also rejects generated notes and rests written below a sixteenth.');
   } else {
     if (!values.out) throw new Error('Supply --out to save the detailed measure audit.');
     const report = await auditAuditionNotation({ manifests: values.manifest?.map((input) => path.resolve(input)), snapshotRef: values.revision });
