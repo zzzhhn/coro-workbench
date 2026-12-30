@@ -5,6 +5,7 @@ import { frozenFormPlan } from './auditionPlan';
 import { arrangementMethods, validEnsemble, validRecordingIntro, validWrittenSections } from './arrangementEngines';
 import * as ToneMidi from '@tonejs/midi';
 import { normalizeMidiNotation, projectArrangementNotation } from './midiNotation';
+import { writtenGroove } from './sungGrid';
 import { musicXmlKind, parseChord, withoutSlashBass } from './chordSymbols';
 import type { Midi as MidiType } from '@tonejs/midi';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
@@ -122,7 +123,14 @@ function parseKey(key: string): string | undefined {
     .replace(/\s*(minor|min|小调)$/i, 'm')
     .replace(/\s+/g, '');
   const canonical = normalized.charAt(0).toUpperCase() + normalized.slice(1);
-  return canonical in FIFTHS ? canonical : undefined;
+  if (Object.hasOwn(FIFTHS, canonical)) return canonical;
+  // Pitch-class estimators can use one set of tonic names for both modes.
+  // Spell unsupported signatures with their enharmonic tonic, preserving mode.
+  const minor = canonical.endsWith('m');
+  const tonic = minor ? canonical.slice(0, -1) : canonical;
+  const pc = (minor ? FLAT_NAMES : SHARP_NAMES).indexOf(tonic);
+  if (pc < 0) return;
+  return minor ? SHARP_NAMES[pc] + 'm' : FLAT_NAMES[pc];
 }
 
 export const normalizeKey = (key: string): string => parseKey(key) ?? 'C';
@@ -943,7 +951,10 @@ export function toAbc(
   const measuredParts = new Map<string, Map<string, NoteEvent>>();
   project.parts.forEach((part, i) => {
     const original = rawProject.parts[i];
-    if (part !== original) measuredParts.set(part.id, new Map(original.notes.map(note => [note.id, note])));
+    // MIDI imports keep their performance timing. An audio arrangement's
+    // sung grid is shared with score playback, including seek and highlights.
+    if (part !== original && rawProject.source.kind !== 'audio')
+      measuredParts.set(part.id, new Map(original.notes.map(note => [note.id, note])));
   });
   const { start: firstMeasure, end: lastMeasure } = layout.measureRange ?? {
     start: 1,
@@ -1769,7 +1780,8 @@ export function toMusicXml(project: ScoreProject, partIds?: string[]): string {
     .join('');
   const barLength = beatsPerBar(project);
   const beatUnit = notationBeatUnit(project.timeSignature);
-  const fifths = FIFTHS[normalizeKey(project.key)] ?? 0;
+  const writtenKey = normalizeKey(project.key);
+  const fifths = FIFTHS[writtenKey] ?? 0;
   const displayedHarmony = harmonyChanges(project);
   const body = parts
     .map((part, partIndex) => {
@@ -1806,7 +1818,7 @@ export function toMusicXml(project: ScoreProject, partIds?: string[]): string {
         const key =
           part.role === 'percussion' || part.clef === 'percussion'
             ? '<key print-object="no"><fifths>0</fifths></key>'
-            : `<key><fifths>${fifths}</fifths><mode>${project.key.endsWith('m') ? 'minor' : 'major'}</mode></key>`;
+            : `<key><fifths>${fifths}</fifths><mode>${writtenKey.endsWith('m') ? 'minor' : 'major'}</mode></key>`;
         let content =
           bar === 0
             ? `<attributes><divisions>${divisions}</divisions>${key}<time${project.meterDisplay === 'common' ? ' symbol="common"' : project.meterDisplay === 'cut' ? ' symbol="cut"' : project.meterDisplay === 'hidden' ? ' print-object="no"' : ''}><beats>${project.timeSignature[0]}</beats><beat-type>${project.timeSignature[1]}</beat-type></time>${staves.length > 1 ? `<staves>${Math.max(...staves.map((staff) => staff.number))}</staves>` : ''}${clefs}</attributes>`
@@ -2765,6 +2777,7 @@ function decodeMidiText(text: string): string {
 
 export function toMidi(project: ScoreProject, partIds?: string[]): Uint8Array {
   assertValid(project);
+  project = writtenGroove(project);
   const parts = project.parts.filter((part) => !partIds || partIds.includes(part.id));
   if (!parts.length) throw new Error('请至少选择一个声部。');
   if (parts.filter((part) => part.role !== 'percussion').length > 15)

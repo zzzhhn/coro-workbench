@@ -25,7 +25,7 @@ import { narrationBoundary } from './recordingOutro';
 import { settleHeldOutro } from './recordingRelease';
 import { closeBeforeNarration } from './narrationCadence';
 import { relayAnswerTail } from './answerRelay';
-import { measuredGroove, singableGrid } from './sungGrid';
+import { rhythmWarnings } from './sungGrid';
 import type {
   ArrangementOptions,
   ArrangementReport,
@@ -598,20 +598,12 @@ export function arrangeIndependentParts(source: ScoreProject, options: Arrangeme
   const form=shortenOpening(source, compactKeyboardBreaks(source,draft,context), context?.protectedSpans);
   const settled=settleHeldOutro(source,form,context?.protectedSpans);
   const shortened=closeBeforeNarration(settled, context?.protectedSpans, options.policy === 'local-1');
-  const grid = !context?.protectedSpans?.length &&
-    (shortened.arrangement?.sungGrid === 'straight-sixteenth' || measuredGroove(shortened));
-  if (shortened!==draft || pads.size || grid) {
+  if (shortened!==draft || pads.size) {
     const {report}=shortened.arrangement!;
     const prior=new Set(inspectArrangement(draft).warnings);
     // Let singers trade whole pads on the final score clock. A phrase
     // discarded in the middle of the break cannot relieve a long rest.
     if (pads.size) sharePads(shortened,pads);
-    if (grid) {
-      shortened.parts = shortened.parts.map(v => v.role === 'lead' ? v :
-        singableGrid(v, 4 * shortened.measures,shortened.tempo));
-      shortened.arrangement!.sungGrid = 'straight-sixteenth';
-      report.changes.push('低音和鼓的细碎时差按十六分音符整理，保留三连音与原主唱录音落点。');
-    }
     const next=inspectArrangement(shortened);
     Object.assign(report,next,{changes:report.changes,
       warnings:[...report.warnings.filter(w=>!prior.has(w)), ...next.warnings]});
@@ -631,7 +623,15 @@ export function finishVocalDraft(draft: ScoreProject, options: ArrangementOption
   if (meta?.options.engine === 'lyrical' && meta.plan) {
     meta.report.changes.push(...lyricalSectionChanges(meta.plan.sections, meta.measureMap));
   }
-  return applySectionUnison(draft, options);
+  const result = applySectionUnison(draft, options);
+  const arrangement = result.arrangement;
+  // A locked draft inherits its original timing contract from the version
+  // generator. Never retroactively quantize a locked, hand-authored score.
+  if (result.source.kind === 'audio' && arrangement && !arrangement.locks?.length && options.engine !== 'written-choir') {
+    arrangement.sungGrid = 'vocal-sixteenth';
+    arrangement.report.warnings.push(...rhythmWarnings(result));
+  }
+  return result;
 }
 
 export function applySectionUnison(draft: ScoreProject, options: ArrangementOptions) {
@@ -998,7 +998,7 @@ function arrangeMaterial(source: ScoreProject, options: ArrangementOptions, inte
 }
 
 export function inspectArrangement(project: ScoreProject): ArrangementReport {
-  const warnings = new Set<string>();
+  const warnings = new Set(rhythmWarnings(project));
   const meta = project.arrangement;
   const ownership = meta?.report.leadOwnership;
   if (ownership) warnings.add(leadOwnershipWarning(ownership, !!meta.locks?.length));

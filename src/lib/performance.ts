@@ -1,7 +1,8 @@
 import { symbolPerformance, symbolPedalSpans } from './symbolPerformance';
 import { noteGateRatio, notesWithActiveDynamics } from './dynamics';
 import { tiedPerformanceNotes } from './noteConnections';
-import type { NoteEvent, ScorePart } from './types';
+import type { NoteEvent, ScorePart, ScoreProject } from './types';
+import { writtenVoice } from './sungGrid';
 import { lookupSymbol, signatureAt } from './symbolTools';
 import { ornamentNeighbour } from './music';
 import { GRACE_ATTACK, graceAttack, graceFromPrevious, type PerformedNote } from './graceNotes';
@@ -87,6 +88,12 @@ function realizeOrnament(note: NoteEvent, original: NoteEvent, part: ScorePart, 
     // The final principal note sustains any remaining tie or pedal tail.
     duration: index === pitches.length - 1 ? note.duration - index * pulse : pulse,
   }));
+}
+
+/** Score-clock events before the sampler joins two pitches into one sung vowel. */
+export function scoreEvents(project: ScoreProject, part: ScorePart): NoteEvent[] {
+  const [beats, unit] = project.timeSignature;
+  return performanceNotes(writtenVoice(project, part), project.tempo, project.measures * beats * 4 / unit, project.key);
 }
 
 export function performanceNotes(part: ScorePart, tempo: number, scoreEnd?: number, key = 'C'): NoteEvent[] {

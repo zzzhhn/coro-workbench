@@ -2,7 +2,6 @@ import { carriesReprise, currentVocalLayers, vocalAnchorsMatch } from './indepen
 import { keyPitchNames, pitchName } from './music';
 import { currentColours, ends, pc, type Colour } from './recordingColours';
 import { backingPickup, recurringFigures, repeatedHarmony, stackedHarmony } from './recordingFigure';
-import { measuredGroove } from './sungGrid';
 import type { ChordEvent, NoteEvent, ScorePart, ScoreProject } from './types';
 import { hasPitch } from './vocalDelivery';
 import { MIN_BREATH_SECONDS, phraseLimitSeconds, planVocalBreaths } from './vocalBreathing';
@@ -1147,13 +1146,6 @@ export function writePulseChoir(source: ScoreProject, p: ScoreProject) {
   const plan = revoice(source, lead, p, pulse, voices, bass);
   if (!plan) return false;
   ground(original, bass, p);
-  if (
-    measuredGroove({
-      ...p,
-      parts: [bass, ...source.parts.filter((v) => v.role === 'percussion' && v.volume && !v.muted)],
-    })
-  )
-    meta.sungGrid = 'straight-sixteenth';
   const reaches: string[] = [];
   voices.forEach((v, j) => {
     v.notes = plan.parts[j].sort((a, b) => a.start - b.start);

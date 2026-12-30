@@ -15,7 +15,8 @@ export async function publishScore(vite, dir, source, project, evidence) {
   if (failures.length) {
     const first = failures[0];
     const part = first.part ? `，声部 ${first.part}` : '';
-    throw new Error(`试听谱语义检查失败：${project.title}${part}（${first.check}，共 ${failures.length} 项）`);
+    const where = first.measure ? `，${first.format} 第 ${first.measure} 小节第 ${first.beat} 拍` : '';
+    throw new Error(`试听谱语义检查失败：${project.title}${part}${where}（${first.check}，共 ${failures.length} 项）`);
   }
   const { createProjectBundle } = await vite.ssrLoadModule('/src/lib/projectBundle.ts');
   const { ensembleEntrances } = await vite.ssrLoadModule('/src/lib/ensembleEntrances.ts');

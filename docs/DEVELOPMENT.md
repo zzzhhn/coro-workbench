@@ -644,6 +644,12 @@ a five-part listening preference does not validate those cases.
 
 ### 编配试听谱的节奏复核
 
+录音新编配默认用十六分音符作为最小书写单位。直接编配和推荐编配都在分工、裁段和锁段恢复后采用 `vocal-sixteenth`。统一在 `src/lib/sungGrid.ts` 处理起音、收音和中间休止。网页谱、试听、MIDI 和 MusicXML 共用这套时间，识别底稿保留原始落点。不要在单个编配引擎或导出器内单独吸附。已有手写谱、原曲总谱、旧版锁段工程不自动升级。
+
+运行 `npm run check:arrangement -- --source <录音底稿.json> --verify-export <编配.json>`，查验 `exportMatches` 和 `rhythm`。新录音自动编配的网页谱和 MusicXML 应各有 0 个短于十六分的音符和休止符，包含跨小节延音拆出的碎片。按写出的符值检查，十六分三连音的实际播放时间可以更短。倚音按所附主音和音高顺序单独核对。手改边界会留在报告里。无法排下的密集起音应留给听校，不能删音凑数。试听打包前 `publishScore` 拒绝含自动碎拍的版本，并报告第一处声部、小节和拍位。
+
+改动节奏时运行 `npm test -- tests/sungGrid.test.ts --maxWorkers=1` 和 `npm run test:scripts`。前者覆盖不同编制、锁段重编及工程回读，后者故意让两个导出器和播放时钟一起出错，防止只比较三者是否相同。
+
 在项目根目录运行 `npm run audit:notation -- --manifest <试听清单.json> --out <本地报告.json>`。可以重复传入 `--manifest`，相同编配只检查一次。加上 `--revision <提交 SHA>` 可用同一批工程复查旧导出器。清单、成谱和报告保存在本地。
 
 报告逐声部对照书面音符、ABC 实际解码出的播放事件和 MusicXML 回读结果，检查每小节总长、音高、起音与收音。报告也标出极短音符、休止与孤立连音的位置，方便回到源谱判断。遇到碎音先追查原始起音、收音和附近声部的节拍，再看谱面是否把一个发声事件拆成了多枚记号。原有起音、实际断奏和有依据的三连音都应单独复核。

@@ -657,8 +657,9 @@ export interface ScoreProject {
     feedback?: ArrangementFeedback[];
     /** Locked ranges use the displayed arrangement's measure numbers. */
     locks?: MeasureLock[];
-    /** Playback of one measured vowel after cuts. Score positions only, without recording data. */
-    sungGrid?: 'straight-sixteenth';
+    /** Read-only rehearsal timing shared by notation, playback and MIDI. The straight grid is legacy. */
+    sungGrid?: 'straight-sixteenth' | 'vocal-sixteenth';
+    /** Verified vowels on the condensed score before optional intro trimming. No recording data. */
     recordedTurns?: Array<{ head: string; tail: string; start: number; pivot: number; end: number; from: number; to: number }>;
     /** Source measure by displayed bar; null or a missing tail entry marks a newly added bar. */
     measureMap?: Array<number | null>;

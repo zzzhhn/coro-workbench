@@ -7,6 +7,7 @@ import {
   beatsPerBar,
   fromMidi,
   fromMusicXml,
+  normalizeKey,
   pitchName,
   toAbc,
   toMidi,
@@ -34,6 +35,18 @@ const note = (
 ): NoteEvent => ({ id, midi, start, duration, velocity: 0.8, origin: 'manual', ...extra });
 
 describe('symbolic score contract', () => {
+  it('keeps the pitch and mode when an audio estimate needs an enharmonic key signature', () => {
+    for (const [estimated, written] of [['Dbm', 'C#m'], ['G♭ minor', 'F#m'], ['D#', 'Eb'], ['Ebm', 'Ebm']]) {
+      const p = createDemoProject();
+      p.key = estimated;
+      expect(validateProject(p)).toEqual([]);
+      expect(normalizeKey(p.key)).toBe(written);
+      expect(toAbc(p).abc).toContain('K:' + written);
+      expect(fromMusicXml(toMusicXml(p)).key).toBe(written);
+      expect(fromMidi(midiBuffer(toMidi(p))).key).toBe(written);
+    }
+    expect(validateProject({ ...createDemoProject(), key: '??' }).length).toBeGreaterThan(0);
+  });
   it('keeps fractional invisible voice spacers exact without unrenderable tuplet anchors', () => {
     const project = createBlankProject();
     project.parts[0].notes = [note('held', 60, 0, 4, { voice: '1' }), note('enter', 64, 1 / 3, 1 / 3, { voice: '2' })];

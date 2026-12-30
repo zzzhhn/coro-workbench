@@ -2,6 +2,7 @@ import { beatsPerBar } from './music';
 import { isBaritone, sectionOf } from './sectionUnison';
 import { sourceMeasureNumbers } from './arrangementForm';
 import { scoreClock } from './scoreClock';
+import { writtenVoice } from './sungGrid';
 import { assetDigest } from './projectBundle';
 import type { ScorePart, ScoreProject } from './types';
 
@@ -175,7 +176,7 @@ export function contextNotes(project: ScoreProject, point: ListeningPoint) {
     .map((part) => ({
       part: part.id,
       name: part.shortName,
-      notes: part.notes
+      notes: writtenVoice(project, part).notes
         .filter((n) => n.start < point.to && n.start + n.duration > point.from)
         .map((n) => ({
           id: n.id,

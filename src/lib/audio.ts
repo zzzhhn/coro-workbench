@@ -3,7 +3,8 @@ import { GRACE_ATTACK, ORIGINAL_ATTACK, type PerformedNote } from './graceNotes'
 import { validateProject } from './music';
 import { noteAttackAccent, noteGateRatio, notePlaybackLevel } from './dynamics';
 import { closingRelease, heldExpression } from './symbolPerformance';
-import { performanceNotes } from './performance';
+import { scoreEvents } from './performance';
+import { writtenVoice } from './sungGrid';
 import { scoreClock } from './scoreClock';
 import { prepareChoirLoop } from './choirSustain';
 import { scheduleDrumHit } from './drumKitAudio';
@@ -110,7 +111,7 @@ function sampleFor(part: ScorePart, midi: number, lyric?: string): [string, numb
 }
 
 function soundingNotes(project: ScoreProject, part: ScorePart, joinTurns = true) {
-  const events = performanceNotes(part, project.tempo, project.measures * quarterBeats(project), project.key);
+  const events = scoreEvents(project, part);
   if (part.instrument !== 'pop_voice') return events;
   // Carrying text first would turn an inherited vowel into a second written word.
   return carryVowels(joinTurns ? connectVowelTurns(project, part, events) : events);
@@ -184,7 +185,7 @@ export function sampleRequests(
     if (part.role === 'percussion') continue;
     const notes = part.instrument === 'pop_voice' || part.notes.some(note => note.ornament || note.graceBefore?.length)
       ? soundingNotes(project, part)
-      : part.notes;
+      : writtenVoice(project, part).notes;
     for (const note of notes) {
       if (note.midi === null || note.vocalDelivery === 'spoken') continue;
       if (window && (note.start >= window.to || note.start + note.duration <= window.from)) continue;
